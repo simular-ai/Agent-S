@@ -68,6 +68,13 @@ function Capture([string]$name) {
     }
     finally { $graphics.Dispose(); $bitmap.Dispose() }
 }
+function Complete-Smoke {
+    $null = $process.CloseMainWindow()
+    if (-not $process.WaitForExit(10000)) { throw 'Agent S did not close cleanly.' }
+    Assert-State ($process.ExitCode -eq 0) 'Native window exits cleanly'
+    $report = @{ result = 'passed'; checks = @($checks); revision = $env:GITHUB_SHA; os = [Environment]::OSVersion.VersionString }
+    $report | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $EvidenceDirectory 'smoke.json')
+}
 try {
     $env:AGENT_S_STARTUP_DIAGNOSTICS = Join-Path $EvidenceDirectory 'startup-error.txt'
     # Start past first-launch setup with its own data folder and no keys.
@@ -129,6 +136,8 @@ try {
             Start-Sleep -Milliseconds 100
         }
         Assert-State ([Math]::Abs($restoredPrompt.Right - $openPrompt.Right) -le 3) 'Prompt returns to its original position when the computer view reopens'
+        Complete-Smoke
+        return
     }
     $newAgent.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     # With a saved Sai key and no Private computer, the dialog starts on Cloud; choose This PC explicitly.
@@ -197,11 +206,7 @@ try {
     $cancel.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     Start-Sleep -Milliseconds 300
     Assert-State (Find-Element 'AccountsButton').Current.IsEnabled 'Settings closes back to the native window'
-    $null = $process.CloseMainWindow()
-    if (-not $process.WaitForExit(10000)) { throw 'Agent S did not close cleanly.' }
-    Assert-State ($process.ExitCode -eq 0) 'Native window exits cleanly'
-    $report = @{ result = 'passed'; checks = @($checks); revision = $env:GITHUB_SHA; os = [Environment]::OSVersion.VersionString }
-    $report | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $EvidenceDirectory 'smoke.json')
+    Complete-Smoke
 }
 catch {
     Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $startedAt } -ErrorAction SilentlyContinue |

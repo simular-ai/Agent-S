@@ -32,7 +32,13 @@ jobs:
         timeout-minutes: 3
         shell: powershell
         run: |
-          & powershell.exe -NoProfile -STA -File app/windows/scripts/smoke.ps1 -Executable "${{ runner.temp }}/agent-s-windows/AgentS.Windows.exe" -EvidenceDirectory "${{ runner.temp }}/agent-s-evidence" -CheckChatLayout
+          & powershell.exe -NoProfile -STA -File app/windows/scripts/smoke.ps1 -Executable "${{ runner.temp }}/agent-s-windows/AgentS.Windows.exe" -EvidenceDirectory "${{ runner.temp }}/agent-s-evidence"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Native chat layout smoke test (no credentials)
+        timeout-minutes: 3
+        shell: powershell
+        run: |
+          & powershell.exe -NoProfile -STA -File app/windows/scripts/smoke.ps1 -Executable "${{ runner.temp }}/agent-s-windows/AgentS.Windows.exe" -EvidenceDirectory "${{ runner.temp }}/agent-s-evidence/layout" -CheckChatLayout
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Test per-user installer and in-place upgrade
         shell: pwsh
