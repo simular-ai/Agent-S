@@ -1276,9 +1276,11 @@ public sealed partial class MainWindow : Window
             panel.Children.Add(buttons);
             surface.Approvals[entry.Id] = buttons;
         }
-        var following = surface.Following;
+        bool following = surface.Following;
         surface.Panel.Children.Add(element);
-        if (following) DispatcherQueue.TryEnqueue(() => surface.Scroll.ChangeView(null, surface.Scroll.ScrollableHeight, null, true));
+        if (surface == activityChat && entry.LocalAnswer is not null && !entry.Answered)
+            ScrollChatToEnd(surface);
+        else if (following) DispatcherQueue.TryEnqueue(() => surface.Scroll.ChangeView(null, surface.Scroll.ScrollableHeight, null, true));
     }
     private void Add(Conversation owner, ChatEntry entry)
     {
