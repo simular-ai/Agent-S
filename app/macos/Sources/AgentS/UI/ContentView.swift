@@ -7,10 +7,6 @@ import AgentSCore
 struct ContentView: View {
     @EnvironmentObject private var model: AppModel
     @State private var showComputer = false
-    @State private var showSettings = false
-    @State private var takeOverSandbox = false
-    /// The computer's screen fills the window: sidebar, chat and context are hidden.
-    @State private var maximized = false
 
     var body: some View {
         if model.needsFirstAgentSetup {
@@ -22,13 +18,28 @@ struct ContentView: View {
                 .frame(minWidth: 641)
                 .background(Theme.canvas)
         } else {
-            content.environmentObject(model.agent)
+            ConversationWorkspace(showComputer: $showComputer)
+                .environmentObject(model.agent)
+                .environmentObject(model.taskChats)
         }
     }
+}
 
-    private var content: some View {
+private struct ConversationWorkspace: View {
+    @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var taskChats: TaskChats
+    @Binding var showComputer: Bool
+    @State private var showSettings = false
+    @State private var takeOverSandbox = false
+    /// The computer's screen fills the window: sidebar, chat and context are hidden.
+    @State private var maximized = false
+
+    private var showsTask: Bool { taskChats.selectedID != nil }
+    private var showsAgentComputer: Bool { showComputer && !showsTask }
+
+    var body: some View {
         Group {
-            if maximized, showComputer {
+            if maximized, showsAgentComputer {
                 ComputerPanel(showComputer: $showComputer, showSettings: $showSettings, maximized: $maximized,
                               takeOver: $takeOverSandbox)
             } else {
@@ -49,7 +60,12 @@ struct ContentView: View {
         .onChange(of: model.vm.machine == nil) { _, stopped in
             if stopped { takeOverSandbox = false }
         }
-        .onChange(of: model.sandboxSignInRequest) { showComputer = true }
+        .onChange(of: showsTask) { _, opened in
+            if opened { showComputer = false }
+        }
+        .onChange(of: model.sandboxSignInRequest) {
+            if !showsTask { showComputer = true }
+        }
         .sheet(isPresented: $showSettings) {
             VStack(spacing: 0) {
                 SetupView()
@@ -72,21 +88,32 @@ struct ContentView: View {
             Divider()
             HSplitView {
                 // Split panes host their own views and reapply the window's title bar inset.
-                ChatView(showComputer: $showComputer)
-                    .ignoresSafeArea(.container, edges: .top)
-                    .frame(minWidth: 380, maxWidth: .infinity)
+                ZStack {
+                    ChatView(showComputer: $showComputer)
+                        .opacity(showsTask ? 0 : 1)
+                        .disabled(showsTask)
+                        .allowsHitTesting(!showsTask)
+                        .accessibilityHidden(showsTask)
+                    TaskChatView()
+                        .opacity(showsTask ? 1 : 0)
+                        .disabled(!showsTask)
+                        .allowsHitTesting(showsTask)
+                        .accessibilityHidden(!showsTask)
+                }
+                .ignoresSafeArea(.container, edges: .top)
+                .frame(minWidth: 380, maxWidth: .infinity)
                 // Keep a zero-width pane when closed so HSplitView updates the minimum width.
                 // Its height must stay flexible so the empty pane doesn't constrain the chat.
                 ZStack {
-                    if showComputer {
+                    if showsAgentComputer {
                         ComputerPanel(showComputer: $showComputer, showSettings: $showSettings, maximized: $maximized,
                                       takeOver: $takeOverSandbox)
                     }
                 }
                 .ignoresSafeArea(.container, edges: .top)
-                .frame(minWidth: showComputer ? 420 : 0,
-                       idealWidth: showComputer ? Self.panelWidth : 0,
-                       maxWidth: showComputer ? .infinity : 0,
+                .frame(minWidth: showsAgentComputer ? 420 : 0,
+                       idealWidth: showsAgentComputer ? ContentView.panelWidth : 0,
+                       maxWidth: showsAgentComputer ? .infinity : 0,
                        minHeight: 0, maxHeight: .infinity)
             }
         }
@@ -276,6 +303,8 @@ struct Sidebar: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
+                    TaskChatSidebarSection()
+                    Divider().padding(.horizontal, 6).padding(.vertical, 4)
                     ForEach(AgentLocation.allCases) { location in
                         AgentSection(location: location, creating: $creating, renaming: $renaming, newName: $newName, agentSettings: $agentSettings)
                     }
@@ -369,6 +398,7 @@ private struct DiscordMark: Shape {
 /// One side of the sidebar: its header and its agents, with Rename / New conversation / Delete.
 struct AgentSection: View {
     @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var taskChats: TaskChats
     let location: AgentLocation
     @Binding var creating: AgentLocation?
     @Binding var renaming: AgentSession?
@@ -387,7 +417,9 @@ struct AgentSection: View {
                 .padding(.horizontal, 14).padding(.vertical, 6)
         }
         ForEach(list) { session in
-            ConversationRow(session: session, selected: session.id == model.selectedAgentID) { model.select(session) }
+            ConversationRow(session: session, selected: taskChats.selectedID == nil && session.id == model.selectedAgentID) {
+                model.select(session)
+            }
                 .contextMenu { menu(for: session) }
                 .onDrag {
                     dragging = session.id

@@ -9,7 +9,7 @@ struct ComposerPasteShortcut: NSViewRepresentable {
     func makeNSView(context: Context) -> MonitorView { MonitorView() }
 
     func updateNSView(_ view: MonitorView, context: Context) {
-        view.isEnabled = isEnabled
+        view.isEnabled = isEnabled && context.environment.isEnabled
         view.paste = paste
     }
 

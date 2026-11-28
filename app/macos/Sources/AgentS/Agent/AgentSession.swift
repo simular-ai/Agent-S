@@ -143,6 +143,7 @@ final class AgentSession: ObservableObject, Identifiable {
     @Published private var sandboxSessions: [String: String] = [:]
     private var accountSessions: [ModelProvider: String] = [:]
     private var boxSessions: [String: String] = [:]
+    private let isTaskRun: Bool
     /// Called when something worth saving changed (the definition, or a finished turn).
     var onChange: (() -> Void)?
     var onTurnEnded: ((AgentSession, Bool) -> Void)?
@@ -153,10 +154,11 @@ final class AgentSession: ObservableObject, Identifiable {
 
     nonisolated var id: UUID { MainActor.assumeIsolated { config.id } }
 
-    init(config: AgentConfig, items: [ChatItem] = [], sessions: [Harness: String] = [:]) {
+    init(config: AgentConfig, items: [ChatItem] = [], sessions: [Harness: String] = [:], isTaskRun: Bool = false) {
         self.config = config
         self.items = items
         self.sessions = sessions
+        self.isTaskRun = isTaskRun
     }
 
     convenience init(saved: SavedAgent) {
@@ -531,6 +533,10 @@ final class AgentSession: ObservableObject, Identifiable {
     }
 
     private func setVerifiedRoute(_ route: AgentMemoryRoute?, expected: AgentMemoryRoute?) -> Bool {
+        if isTaskRun, route != expected {
+            notice("The model route changed before the task could start.", isError: true)
+            return false
+        }
         if activeHandoffTurn != nil, route != expected || route?.canRouteHandoff != true {
             reportUnsentHandoff("The model route changed before the handoff could start.")
             return false
@@ -713,6 +719,12 @@ final class AgentSession: ObservableObject, Identifiable {
             .joined(separator: "\n\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return reply.isEmpty ? nil : reply
+    }
+
+    var taskReply: String? { visibleReply(in: items[...]) }
+
+    var taskFailure: String? {
+        items.last(where: { $0.kind == .notice(isError: true) })?.text
     }
 
     private func noteTurnResult(success: Bool) {
