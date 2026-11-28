@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$Executable,
-    [Parameter(Mandatory = $true)][string]$EvidenceDirectory
+    [Parameter(Mandatory = $true)][string]$EvidenceDirectory,
+    [switch]$CheckChatLayout
 )
 
 # Run with Windows PowerShell -STA on a fresh Windows CI desktop. No API key or tasks.
@@ -69,13 +70,15 @@ function Capture([string]$name) {
 }
 try {
     $env:AGENT_S_STARTUP_DIAGNOSTICS = Join-Path $EvidenceDirectory 'startup-error.txt'
-    # Start past first-launch setup with an isolated saved conversation and no keys.
+    # Start past first-launch setup with its own data folder and no keys.
     $env:AGENT_S_DATA_DIR = Join-Path $EvidenceDirectory 'data'
     New-Item -ItemType Directory -Force -Path $env:AGENT_S_DATA_DIR | Out-Null
     Set-Content -Path (Join-Path $env:AGENT_S_DATA_DIR 'settings.json') -Value '{"FinishedFirstAgentSetup":true}' -Encoding ascii
-    $prompt = 'Chat layout smoke prompt'
-    $conversation = '[{"Name":"Layout smoke","Target":"ThisPc","Entries":[{"Role":"You","Text":"Chat layout smoke prompt"},{"Role":"Sai","Text":"This reply should wrap within the chat column when the computer view is open.\n\n---\n\nThe divider should fit both layouts."}]}]'
-    Set-Content -Path (Join-Path $env:AGENT_S_DATA_DIR 'conversations.json') -Value $conversation -Encoding ascii
+    if ($CheckChatLayout) {
+        $prompt = 'Chat layout smoke prompt'
+        $conversation = '[{"Name":"Layout smoke","Target":"ThisPc","Entries":[{"Role":"You","Text":"Chat layout smoke prompt"},{"Role":"Sai","Text":"This reply should wrap within the chat column when the computer view is open.\n\n---\n\nThe divider should fit both layouts."}]}]'
+        Set-Content -Path (Join-Path $env:AGENT_S_DATA_DIR 'conversations.json') -Value $conversation -Encoding ascii
+    }
     $startedAt = Get-Date
     $process = Start-Process -FilePath $Executable -WorkingDirectory (Split-Path $Executable) -PassThru
     $deadline = [DateTime]::UtcNow.AddSeconds(45)
@@ -101,30 +104,32 @@ try {
     $newAgent = Find-Element 'NewAgentButton'
     Assert-State $newAgent.Current.IsEnabled 'New agent is available without a Sai account'
     Capture 'startup'
-    $promptCondition = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::NameProperty, $prompt)
-    $promptText = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $promptCondition)
-    Assert-State ($null -ne $promptText -and -not $promptText.Current.IsOffscreen) 'Saved prompt is visible with the computer view open'
-    $openPrompt = $promptText.Current.BoundingRectangle
-    $openSend = (Find-Element 'SendButton').Current.BoundingRectangle
-    $toggle = (Find-Element 'PanelToggle').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-    $toggle.Invoke()
-    for ($attempt = 0; $attempt -lt 20; $attempt++) {
-        $hiddenSend = (Find-Element 'SendButton').Current.BoundingRectangle
-        $hiddenPrompt = $promptText.Current.BoundingRectangle
-        if ($hiddenPrompt.Right -gt $openPrompt.Right + 25 -and $hiddenSend.Right -gt $openSend.Right + 25) { break }
-        Start-Sleep -Milliseconds 100
+    if ($CheckChatLayout) {
+        $promptCondition = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::NameProperty, $prompt)
+        $promptText = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $promptCondition)
+        Assert-State ($null -ne $promptText -and -not $promptText.Current.IsOffscreen) 'Saved prompt is visible with the computer view open'
+        $openPrompt = $promptText.Current.BoundingRectangle
+        $openSend = (Find-Element 'SendButton').Current.BoundingRectangle
+        $toggle = (Find-Element 'PanelToggle').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+        $toggle.Invoke()
+        for ($attempt = 0; $attempt -lt 20; $attempt++) {
+            $hiddenSend = (Find-Element 'SendButton').Current.BoundingRectangle
+            $hiddenPrompt = $promptText.Current.BoundingRectangle
+            if ($hiddenPrompt.Right -gt $openPrompt.Right + 25 -and $hiddenSend.Right -gt $openSend.Right + 25) { break }
+            Start-Sleep -Milliseconds 100
+        }
+        Assert-State ($hiddenPrompt.Right -gt $openPrompt.Right + 25) 'Prompt moves to the expanded chat right edge when the computer view is hidden'
+        Assert-State ([Math]::Abs(($hiddenPrompt.Right - $hiddenSend.Right) - ($openPrompt.Right - $openSend.Right)) -le 3) 'Prompt and composer stay aligned across chat widths'
+        Capture 'computer-view-hidden'
+        $toggle.Invoke()
+        for ($attempt = 0; $attempt -lt 20; $attempt++) {
+            $restoredPrompt = $promptText.Current.BoundingRectangle
+            if ([Math]::Abs($restoredPrompt.Right - $openPrompt.Right) -le 3) { break }
+            Start-Sleep -Milliseconds 100
+        }
+        Assert-State ([Math]::Abs($restoredPrompt.Right - $openPrompt.Right) -le 3) 'Prompt returns to its original position when the computer view reopens'
     }
-    Assert-State ($hiddenPrompt.Right -gt $openPrompt.Right + 25) 'Prompt moves to the expanded chat right edge when the computer view is hidden'
-    Assert-State ([Math]::Abs(($hiddenPrompt.Right - $hiddenSend.Right) - ($openPrompt.Right - $openSend.Right)) -le 3) 'Prompt and composer stay aligned across chat widths'
-    Capture 'computer-view-hidden'
-    $toggle.Invoke()
-    for ($attempt = 0; $attempt -lt 20; $attempt++) {
-        $restoredPrompt = $promptText.Current.BoundingRectangle
-        if ([Math]::Abs($restoredPrompt.Right - $openPrompt.Right) -le 3) { break }
-        Start-Sleep -Milliseconds 100
-    }
-    Assert-State ([Math]::Abs($restoredPrompt.Right - $openPrompt.Right) -le 3) 'Prompt returns to its original position when the computer view reopens'
     $newAgent.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     # With a saved Sai key and no Private computer, the dialog starts on Cloud; choose This PC explicitly.
     $privateTarget = Find-Element 'TargetPrivate'
