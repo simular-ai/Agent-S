@@ -1,6 +1,12 @@
 import Foundation
 import AgentSCore
 
+fileprivate struct TaskSaiSession: Codable {
+    let id: String
+    let machineID: String
+    let keyFingerprint: String
+}
+
 struct TaskChatRoom: Identifiable, Codable {
     let id: UUID
     var title: String
@@ -10,6 +16,7 @@ struct TaskChatRoom: Identifiable, Codable {
     fileprivate var routes: [UUID: AgentConfig]
     fileprivate var unfinishedRuns = 0
     fileprivate var reservedHandles: Set<String> = []
+    fileprivate var saiSessions: [UUID: TaskSaiSession]?
 
     func recipients(in text: String) -> [UUID]? {
         TaskChatRouting.userRecipients(in: text, members: members, reservedHandles: reservedHandles)
@@ -95,7 +102,7 @@ final class TaskChats: ObservableObject {
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { error = "Enter a task name."; return false }
         let selected = Set(memberIDs)
-        let bots = model.agents.filter { selected.contains($0.id) && $0.config.harness != .sai }
+        let bots = model.agents.filter { selected.contains($0.id) }
         guard bots.count == selected.count else { error = "One of the selected bots is unavailable for tasks."; return false }
         let botNames = bots.map { (id: $0.id, name: $0.config.name) }
         let routes = Dictionary(uniqueKeysWithValues: bots.map { ($0.id, Self.routingConfig($0.config)) })
@@ -104,10 +111,14 @@ final class TaskChats: ObservableObject {
             guard let index = updated.firstIndex(where: { $0.id == id }) else { return false }
             let existing = updated[index].members
             let reserved = updated[index].reservedHandles.union(existing.map(\.handle))
+            let oldRoutes = updated[index].routes
             updated[index].title = name
             updated[index].members = TaskChatRouting.members(for: botNames, retaining: existing, reservedHandles: reserved)
             updated[index].routes = routes
             updated[index].reservedHandles = reserved
+            updated[index].saiSessions = updated[index].saiSessions?.filter {
+                routes[$0.key] != nil && routes[$0.key] == oldRoutes[$0.key]
+            }
             guard persist(updated) else { return false }
             cancelQueued { $0.taskID == id && !selected.contains($0.botID) }
             if let active, active.taskID == id, !selected.contains(active.member.id) {
@@ -173,6 +184,7 @@ final class TaskChats: ObservableObject {
             updated[index].reservedHandles.insert(member.handle)
             updated[index].members.removeAll { $0.id == id }
             updated[index].routes.removeValue(forKey: id)
+            updated[index].saiSessions?.removeValue(forKey: id)
             changed = true
         }
         if changed { persistResult(updated) }
@@ -313,6 +325,48 @@ final class TaskChats: ObservableObject {
     private func closeRoundIfFinished(_ id: UUID) {
         guard currentRequest?.rootID != id, !queue.contains(where: { $0.rootID == id }) else { return }
         rounds.removeValue(forKey: id)
+    }
+
+    func isCurrentSaiRun(_ session: AgentSession) -> Bool {
+        guard !stopRequested, active?.session === session, let request = currentRequest,
+              let approvedRoute = rounds[request.rootID]?.routes[request.botID],
+              let room = rooms.first(where: { $0.id == request.taskID }),
+              room.routes[request.botID] == approvedRoute,
+              let bot = model?.agents.first(where: { $0.id == request.botID }) else { return false }
+        return Self.routingConfig(bot.config) == approvedRoute
+    }
+
+    func saiSession(for session: AgentSession, apiKey: String) async throws -> String {
+        let unavailable = SaiAPI.Failure(message: "The task’s Sai connection changed before it could start.")
+        guard isCurrentSaiRun(session), let request = currentRequest,
+              let room = rooms.first(where: { $0.id == request.taskID }) else { throw unavailable }
+        let keyFingerprint = SaiAPI.keyFingerprint(apiKey)
+        let machine = session.config.saiMachine
+        if let saved = room.saiSessions?[request.botID], saved.machineID == machine, saved.keyFingerprint == keyFingerprint {
+            return saved.id
+        }
+
+        let id = try await SaiAPI.startSession(machine: machine, apiKey: apiKey)
+        try Task.checkCancellation()
+        guard isCurrentSaiRun(session), SaiAPI.key() == apiKey,
+              let index = rooms.firstIndex(where: { $0.id == request.taskID }) else { throw unavailable }
+        var updated = rooms
+        var sessions = updated[index].saiSessions ?? [:]
+        sessions[request.botID] = TaskSaiSession(id: id, machineID: machine, keyFingerprint: keyFingerprint)
+        updated[index].saiSessions = sessions
+        guard persist(updated) else {
+            throw SaiAPI.Failure(message: "Couldn’t save the Sai session for this task.")
+        }
+        return id
+    }
+
+    func invalidateSaiSession(_ id: String, for session: AgentSession) {
+        guard active?.session === session, let request = currentRequest,
+              let index = rooms.firstIndex(where: { $0.id == request.taskID }),
+              rooms[index].saiSessions?[request.botID]?.id == id else { return }
+        var updated = rooms
+        updated[index].saiSessions?.removeValue(forKey: request.botID)
+        persistResult(updated)
     }
 
     private func prompt(for request: Request, in room: TaskChatRoom, member: TaskChatMember) -> String? {

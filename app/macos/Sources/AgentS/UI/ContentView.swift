@@ -286,6 +286,7 @@ struct Sidebar: View {
     @EnvironmentObject private var model: AppModel
     @Binding var showSettings: Bool
     @State private var creating: AgentLocation?
+    @State private var createsTask = false
     @State private var renaming: AgentSession?
     @State private var newName = ""
     @State private var agentSettings = false
@@ -295,7 +296,7 @@ struct Sidebar: View {
             HStack {
                 WindowHeaderSpace()
                     .padding(.leading, 64)
-                CircleButton(systemImage: "plus", help: "New agent") { creating = .linuxVM }
+                createMenu
             }
             .padding(.horizontal, 16)
             .frame(height: Theme.titleBarHeight)
@@ -335,12 +336,33 @@ struct Sidebar: View {
             if model.hasOllamaAgents, !model.ollamaChecked { await model.refreshOllama() }
         }
         .sheet(item: $creating) { NewAgentSheet(.newAgent($0)) }
+        .sheet(isPresented: $createsTask) { TaskChatEditor(room: nil) }
         .sheet(isPresented: $agentSettings) { AgentSettings() }
         .alert("Rename agent", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $newName)
             Button("Rename") { if let renaming { model.rename(renaming, to: newName) }; renaming = nil }
             Button("Cancel", role: .cancel) { renaming = nil }
         }
+    }
+
+    private var createMenu: some View {
+        Menu {
+            Button("Create agent", systemImage: "person.badge.plus") { creating = .linuxVM }
+            Button("Create task", systemImage: "checklist") { createsTask = true }
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(Color.primary)
+                .frame(width: 34, height: 34)
+                .background(Theme.card, in: Circle())
+                .overlay { Circle().strokeBorder(Theme.hairline).allowsHitTesting(false) }
+                .contentShape(Circle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .accessibilityLabel("Create")
+        .help("Create an agent or task")
     }
 }
 

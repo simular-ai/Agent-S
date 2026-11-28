@@ -1064,6 +1064,10 @@ final class AppModel: ObservableObject {
             if !hasSaiKey { return "Add your Sai API key in Settings" }
             if config.saiMachine == SaiAPI.localMachine { return "This Mac's computer isn't available to Sai yet: pick a Sai computer" }
             if config.saiMachine.isEmpty { return saiMachines.isEmpty ? "Finding your Sai computers…" : "Choose a Sai computer above" }
+            if let task = taskChats.active?.session, task !== session, task.isRunning,
+               task.config.harness == .sai, task.config.saiMachine == config.saiMachine {
+                return "A shared task is using this Sai computer"
+            }
             return nil
         }
         if isSavingSandbox { return "Saving the sandbox…" }
@@ -1951,8 +1955,10 @@ final class AppModel: ObservableObject {
         guard config == config.enforcingPrivacy else {
             return .unavailable("The task’s model or computer is no longer supported.")
         }
-        guard config.harness != .sai else {
-            return .unavailable("Choose a sandbox, This Mac, or Simular Box agent for this task.")
+        if config.harness == .sai, agents.contains(where: {
+            $0.isRunning && $0.config.harness == .sai && $0.config.saiMachine == config.saiMachine
+        }) {
+            return .wait
         }
         if config.usesLocalComputer, phase == .ready, !isSavingSandbox, sandboxHasOtherTurn(than: session) {
             if sandboxTurnLease?.cleanupUnconfirmed != true || sandboxTurnLease?.verifyingCleanup == true {
@@ -1983,9 +1989,20 @@ final class AppModel: ObservableObject {
         let harness = config.harness
         if harness == .sai {
             let keyRevision = saiKeyRevision
-            session.sendToSai(prompt, machine: config.saiMachine, model: config.saiModel, memoryRoute: route) { [weak self, weak session] in
-                guard let self, let session, self.agents.contains(where: { $0 === session }) else { return false }
-                return self.saiKeyRevision == keyRevision && self.memoryRoute(for: session) == route
+            let isTask = taskChats.active?.session === session
+            let prepareSession: ((String) async throws -> String)? = isTask ? { [weak self, weak session] key in
+                guard let self, let session else { throw CancellationError() }
+                return try await self.taskChats.saiSession(for: session, apiKey: key)
+            } : nil
+            let invalidateSession: ((String) -> Void)? = isTask ? { [weak self, weak session] id in
+                guard let session else { return }
+                self?.taskChats.invalidateSaiSession(id, for: session)
+            } : nil
+            session.sendToSai(prompt, machine: config.saiMachine, model: config.saiModel, memoryRoute: route,
+                              prepareSession: prepareSession, invalidateSession: invalidateSession) { [weak self, weak session] in
+                guard let self, let session, self.saiKeyRevision == keyRevision,
+                      self.memoryRoute(for: session) == route else { return false }
+                return isTask ? self.taskChats.isCurrentSaiRun(session) : self.agents.contains(where: { $0 === session })
             }
             return true
         }

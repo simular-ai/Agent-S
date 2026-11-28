@@ -4,25 +4,10 @@ import AgentSCore
 
 struct TaskChatSidebarSection: View {
     @EnvironmentObject private var taskChats: TaskChats
-    @State private var createsTask = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                SideHeader(title: "Tasks", symbol: "checklist")
-                Spacer()
-                Button { createsTask = true } label: {
-                    Image(systemName: "plus")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("New task")
-                .help("New task")
-                .padding(.trailing, 4)
-            }
+            SideHeader(title: "Tasks", symbol: "checklist")
             ForEach(taskChats.rooms, id: \.id) { room in
                 let selected = taskChats.selectedID == room.id
                 Button { taskChats.select(room.id) } label: {
@@ -47,7 +32,6 @@ struct TaskChatSidebarSection: View {
                 .accessibilityAddTraits(selected ? [.isSelected] : [])
             }
         }
-        .sheet(isPresented: $createsTask) { TaskChatEditor(room: nil) }
     }
 }
 
@@ -379,7 +363,7 @@ private struct TaskChatLiveRun: View {
     }
 }
 
-private struct TaskChatEditor: View {
+struct TaskChatEditor: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var taskChats: TaskChats
     @Environment(\.dismiss) private var dismiss
@@ -408,7 +392,6 @@ private struct TaskChatEditor: View {
                             TaskChatMemberLine(name: session.config.name, handle: handle, session: session)
                         }
                         .toggleStyle(.checkbox)
-                        .disabled(session.config.harness == .sai && !memberIDs.contains(session.id))
                     }
                     ForEach(unavailableMembers, id: \.id) { member in
                         Toggle(isOn: membership(member.id)) {
@@ -465,9 +448,7 @@ private struct TaskChatMemberLine: View {
     let session: AgentSession?
 
     var body: some View {
-        let route = if let session, session.config.harness == .sai {
-            "Unavailable for shared tasks"
-        } else if let session {
+        let route = if let session {
             model.memoryRoute(for: session).displayName
         } else {
             "Agent unavailable"

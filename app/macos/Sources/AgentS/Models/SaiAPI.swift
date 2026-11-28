@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// The Sai API (platform.simular.ai), bring-your-own-key: Simular's Sai agent runs a task on one
@@ -59,11 +60,13 @@ enum SaiAPI {
     struct Failure: LocalizedError {
         let message: String
         let isMachineNotRunning: Bool
+        let isSessionUnavailable: Bool
         var errorDescription: String? { message }
 
-        init(message: String, isMachineNotRunning: Bool = false) {
+        init(message: String, isMachineNotRunning: Bool = false, isSessionUnavailable: Bool = false) {
             self.message = message
             self.isMachineNotRunning = isMachineNotRunning
+            self.isSessionUnavailable = isSessionUnavailable
         }
     }
 
@@ -75,6 +78,10 @@ enum SaiAPI {
 
     static func key() -> String? { keychain.read() }
 
+    static func keyFingerprint(_ key: String) -> String {
+        SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
     static func save(key: String) -> Bool { keychain.save(key) }
 
     @discardableResult
@@ -83,8 +90,8 @@ enum SaiAPI {
     // MARK: Calls
 
     private static func request(_ path: String, method: String = "GET", body: [String: Any]? = nil,
-                                accept: String = "application/json") throws -> URLRequest {
-        guard let key = key() else { throw Failure(message: "Add your Sai API key in Settings.") }
+                                accept: String = "application/json", apiKey: String? = nil) throws -> URLRequest {
+        guard let key = apiKey ?? key(), !key.isEmpty else { throw Failure(message: "Add your Sai API key in Settings.") }
         var request = URLRequest(url: URL(string: base.absoluteString + path)!)
         request.httpMethod = method
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
@@ -99,10 +106,14 @@ enum SaiAPI {
     }
 
     private static func json(_ path: String, method: String = "GET", body: [String: Any]? = nil,
-                             timeout: TimeInterval = 30) async throws -> [String: Any] {
-        var request = try request(path, method: method, body: body)
+                             timeout: TimeInterval = 30, apiKey: String? = nil) async throws -> [String: Any] {
+        var request = try request(path, method: method, body: body, apiKey: apiKey)
         request.timeoutInterval = timeout
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let transport = apiKey == nil ? URLSession.shared : directSession
+        let (data, response) = try await transport.data(for: request)
+        if apiKey != nil, response.url != request.url {
+            throw Failure(message: "Sai didn’t confirm the request.")
+        }
         let object = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else { throw failure(status: status, body: object) }
@@ -114,8 +125,21 @@ enum SaiAPI {
         let detail = (body["message"] as? String) ?? (body["error"] as? String) ?? "HTTP \(status)"
         let isMachineNotRunning = status == 409 && (code == "machine_not_running" ||
             detail.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("the computer is not running right now"))
+        let isSessionUnavailable = (status == 404 && code == "session_not_found")
+            || (status == 400 && code == "session_machine_mismatch")
         return Failure(message: status == 401 ? "Sai rejected the API key (it may be revoked)." : "Sai: \(detail)",
-                       isMachineNotRunning: isMachineNotRunning)
+                       isMachineNotRunning: isMachineNotRunning, isSessionUnavailable: isSessionUnavailable)
+    }
+
+    static func startSession(machine: String, apiKey: String) async throws -> String {
+        try Task.checkCancellation()
+        let response = try await json("/v1/agents/new-session", method: "POST",
+                                      body: ["machineId": machine, "channel": "api"], apiKey: apiKey)
+        guard let session = response["sessionId"] as? String,
+              !session.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw Failure(message: "Sai didn’t return a session ID.")
+        }
+        return session
     }
 
     static func machines() async throws -> [Machine] {
@@ -166,11 +190,12 @@ enum SaiAPI {
         return url
     }
 
-    static func approve(_ approvalId: String, response: String) async throws {
+    static func approve(_ approvalId: String, response: String, apiKey: String? = nil) async throws {
         guard let wireResponse = approvalWireResponse(response) else {
             throw Failure(message: "Sai couldn’t use that approval answer.")
         }
-        _ = try await json("/v1/agents/approve", method: "POST", body: ["approvalId": approvalId, "response": wireResponse])
+        _ = try await json("/v1/agents/approve", method: "POST",
+                           body: ["approvalId": approvalId, "response": wireResponse], apiKey: apiKey)
     }
 
     static func approvalWireResponse(_ response: String) -> String? {
@@ -182,14 +207,14 @@ enum SaiAPI {
         }
     }
 
-    static func abort(session: String) async {
-        _ = try? await requestAbort(session: session)
+    static func abort(session: String, apiKey: String? = nil) async {
+        _ = try? await requestAbort(session: session, apiKey: apiKey)
     }
 
     /// Wait until Sai reports that this session has no running task.
-    static func abortConfirmed(session: String) async throws {
+    static func abortConfirmed(session: String, apiKey: String? = nil) async throws {
         guard !session.isEmpty else { throw Failure(message: "Sai hasn’t reported a session to stop yet.") }
-        let reply = try await requestAbort(session: session, timeout: 5)
+        let reply = try await requestAbort(session: session, timeout: 5, apiKey: apiKey)
         let alreadyStopping = ["no active session", "session already idle or aborting"]
         guard reply["ok"] as? Bool == true, let aborted = reply["aborted"] as? Bool,
               aborted || alreadyStopping.contains(reply["reason"] as? String ?? "") else {
@@ -208,7 +233,7 @@ enum SaiAPI {
             var components = URLComponents()
             components.queryItems = query
             guard let encoded = components.percentEncodedQuery else { throw unconfirmed }
-            let events = try await json("/v1/agents/events?\(encoded)", timeout: 3)
+            let events = try await json("/v1/agents/events?\(encoded)", timeout: 3, apiKey: apiKey)
             guard events["sessionId"] as? String == session else { throw unconfirmed }
             switch events["status"] as? String {
             case "idle", "error": return
@@ -220,8 +245,9 @@ enum SaiAPI {
         throw unconfirmed
     }
 
-    private static func requestAbort(session: String, timeout: TimeInterval = 30) async throws -> [String: Any] {
-        try await json("/v1/agents/abort", method: "POST", body: ["sessionId": session], timeout: timeout)
+    private static func requestAbort(session: String, timeout: TimeInterval = 30,
+                                     apiKey: String? = nil) async throws -> [String: Any] {
+        try await json("/v1/agents/abort", method: "POST", body: ["sessionId": session], timeout: timeout, apiKey: apiKey)
     }
 
     struct ChatUpload {
@@ -230,10 +256,10 @@ enum SaiAPI {
     }
 
     /// Uploads staged files for one turn. Sai's message endpoint takes the returned objects unchanged.
-    static func uploadChatAttachments(_ files: [URL]) async throws -> ChatUpload? {
+    static func uploadChatAttachments(_ files: [URL], apiKey: String? = nil) async throws -> ChatUpload? {
         guard !files.isEmpty else { return nil }
         let inputs = try files.map(attachmentInput)
-        var upload = try request("/v1/agents/upload", method: "POST")
+        var upload = try request("/v1/agents/upload", method: "POST", apiKey: apiKey)
         upload.timeoutInterval = 120
         guard let authorization = upload.value(forHTTPHeaderField: "Authorization") else {
             throw Failure(message: "Add your Sai API key in Settings.")
@@ -241,7 +267,7 @@ enum SaiAPI {
         var attachments: [[String: Any]] = []
         for (file, input) in zip(files, inputs) {
             try Task.checkCancellation()
-            guard key().map({ "Bearer \($0)" }) == authorization else {
+            guard apiKey != nil || key().map({ "Bearer \($0)" }) == authorization else {
                 throw Failure(message: "The Sai API key changed during attachment upload.")
             }
             upload.setValue(input.name, forHTTPHeaderField: "x-filename")
@@ -262,7 +288,7 @@ enum SaiAPI {
             }
             attachments.append(try uploadedAttachment(data, expectedSize: input.size))
         }
-        guard key().map({ "Bearer \($0)" }) == authorization else {
+        guard apiKey != nil || key().map({ "Bearer \($0)" }) == authorization else {
             throw Failure(message: "The Sai API key changed during attachment upload.")
         }
         return ChatUpload(files: attachments, authorization: authorization)
@@ -314,10 +340,9 @@ enum SaiAPI {
         }
     }
 
-    static func messageBody(message: String, machine: String, session: String?, model: String?,
+    static func messageBody(message: String, machine: String, session: String, model: String?,
                             autonomous: Bool, attachments: [[String: Any]]) -> [String: Any] {
-        var body: [String: Any] = ["message": message, "machineId": machine]
-        if let session { body["sessionId"] = session }
+        var body: [String: Any] = ["message": message, "machineId": machine, "sessionId": session]
         // Sai retains the previous session model unless we send the new choice, including "auto".
         if let model { body["model"] = model }
         if autonomous { body["autonomous"] = true }
@@ -326,12 +351,16 @@ enum SaiAPI {
     }
 
     /// Runs one message as a task and hands each stream event (a JSON object) to `event`.
-    static func run(message: String, machine: String, session: String?, model: String?,
+    static func run(message: String, machine: String, session: String, model: String?, apiKey: String,
                     autonomous: Bool = false, approvalKey: String? = nil, attachments: ChatUpload? = nil,
                     event: @escaping @MainActor ([String: Any]) -> Void) async throws {
+        guard !session.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw Failure(message: "Sai needs a session before sending a message.")
+        }
         let body = messageBody(message: message, machine: machine, session: session, model: model,
                                autonomous: autonomous, attachments: attachments?.files ?? [])
-        var request = try request("/v1/agents/message", method: "POST", body: body, accept: "text/event-stream")
+        var request = try request("/v1/agents/message", method: "POST", body: body,
+                                  accept: "text/event-stream", apiKey: apiKey)
         let authorization = request.value(forHTTPHeaderField: "Authorization")
         if autonomous {
             guard let approvalKey, authorization == "Bearer \(approvalKey)" else {
@@ -341,9 +370,10 @@ enum SaiAPI {
         if let attachments, authorization != attachments.authorization {
             throw Failure(message: "The Sai API key changed after attachment upload.")
         }
+        try Task.checkCancellation()
         request.timeoutInterval = 60 * 60
-        let transport = attachments == nil && !autonomous ? URLSession.shared : directSession
-        let (bytes, response) = try await transport.bytes(for: request)
+        let (bytes, response) = try await directSession.bytes(for: request)
+        guard response.url == request.url else { throw Failure(message: "Sai didn’t confirm the message request.") }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
             var data = Data()
@@ -355,7 +385,15 @@ enum SaiAPI {
             let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
             if payload == "[DONE]" { break }
             guard let object = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any] else { continue }
+            try verifySessionEvent(object, session: session)
             await event(object)
+        }
+    }
+
+    static func verifySessionEvent(_ object: [String: Any], session: String) throws {
+        guard object["type"] as? String == "data-session" else { return }
+        guard let data = object["data"] as? [String: Any], data["sessionId"] as? String == session else {
+            throw Failure(message: "Sai returned a different session for this message.")
         }
     }
 
