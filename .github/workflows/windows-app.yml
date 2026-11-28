@@ -28,6 +28,12 @@ jobs:
             dotnet msbuild app/windows/AgentS.Windows -p:Configuration=Release -p:Platform=x64 -p:RuntimeIdentifier=win-x64 -getProperty:AppxGeneratePriEnabled,EnablePriGenTooling,EnableCoreMrtTooling,ProjectPriFullPath,ProjectPriFileName,MsixPackageSupport,ShouldImportMsixCommonTargets,TargetPlatformIdentifier -getItem:Page,ApplicationDefinition
             throw "Published XAML resource index is missing."
           }
+      - name: Report bundled .NET runtime version
+        shell: pwsh
+        run: |
+          $coreclr = Join-Path $env:RUNNER_TEMP 'agent-s-windows/coreclr.dll'
+          $version = (Get-Item -LiteralPath $coreclr -ErrorAction Stop).VersionInfo
+          Write-Host "Bundled CoreCLR file version $($version.FileVersion), product version $($version.ProductVersion)"
       - name: Native startup and Accounts smoke test (no credentials)
         timeout-minutes: 3
         shell: powershell
@@ -53,6 +59,15 @@ jobs:
           ./app/windows/scripts/package-installer.ps1 -PublishDirectory $inputDirectory -OutputDirectory $first -Version 0.0.1 -Development
           ./app/windows/scripts/package-installer.ps1 -PublishDirectory $inputDirectory -OutputDirectory $second -Version 0.0.2 -Development
           ./app/windows/scripts/installer-smoke.ps1 -Setup (Join-Path $first 'AgentS-Windows-x64-Setup.exe') -UpgradeSetup (Join-Path $second 'AgentS-Windows-x64-Setup.exe') -EvidenceDirectory (Join-Path $env:RUNNER_TEMP 'agent-s-evidence/installer') -Development
+      - name: Upload Windows development installers
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: windows-dev-installer-smoke-builds
+          path: |
+            ${{ runner.temp }}/installer-first/AgentS-Windows-x64-Setup.exe
+            ${{ runner.temp }}/installer-second/AgentS-Windows-x64-Setup.exe
+          retention-days: 7
+          if-no-files-found: error
       - name: Upload Windows build
         uses: actions/upload-artifact@v4.6.2
         with:
