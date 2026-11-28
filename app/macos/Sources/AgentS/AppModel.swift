@@ -61,6 +61,7 @@ final class AppModel: ObservableObject {
         let id = UUID()
         let agentID: UUID
         var cleanupUnconfirmed = false
+        var verifyingCleanup = false
     }
 
     /// The preselected Ollama model for new agents.
@@ -132,6 +133,7 @@ final class AppModel: ObservableObject {
 
     let files = GuestFiles.standard
     let vm: LinuxVM
+    let taskChats: TaskChats
     var hasSavedSandbox: Bool { vm.hasSavedState }
 
     // MARK: Agents
@@ -259,7 +261,7 @@ final class AppModel: ObservableObject {
         try files.ensureFolders()
         try writeAgents(agents.map(\.saved) + [session.saved], to: agentsFile)
         adopt(session)
-        if selectAfterCreation { selectedAgentID = config.id }
+        if selectAfterCreation { select(session) }
     }
 
     func completeFirstAgentSetup(_ config: AgentConfig) throws {
@@ -321,12 +323,21 @@ final class AppModel: ObservableObject {
         openRouterProxy.revokeToken(for: session.id)
         macTurnPanel.remove(session)
         agents.removeAll { $0.id == session.id }
+        taskChats.agentWasDeleted(session.id)
         invalidateHandoffs(involving: session)
         if selectedAgentID == session.id { selectedAgentID = agents[0].id }
         saveAgents()
     }
 
-    func select(_ session: AgentSession) { selectedAgentID = session.id }
+    func select(_ session: AgentSession) {
+        taskChats.clearSelection()
+        selectedAgentID = session.id
+    }
+
+    private func runtimeSession(id: UUID) -> AgentSession? {
+        let taskSession = taskChats.active?.session
+        return taskSession?.id == id ? taskSession : agents.first { $0.id == id }
+    }
 
     /// Reorder within the agent's computer group and save the new sidebar order.
     func moveAgent(_ sourceID: UUID, relativeTo target: AgentSession, after: Bool) {
@@ -403,7 +414,9 @@ final class AppModel: ObservableObject {
             self?.showMacTurnPanel(for: session, presentation: .macUI(needsApproval: needsApproval))
         }
         session.onTurnEnded = { [weak self] session, _ in
-            self?.sendReadyQueuedFollowUps(preferring: session)
+            guard let self else { return }
+            self.sendReadyQueuedFollowUps(preferring: session)
+            self.scheduleTaskChatAdvance()
         }
         session.onForcedFollowUpReady = { [weak self] session, id in
             self?.sendQueuedFollowUp(for: session, forcedID: id)
@@ -505,6 +518,7 @@ final class AppModel: ObservableObject {
 
     init() {
         vm = LinuxVM(files: files)
+        taskChats = TaskChats(files: files)
         phase = files.isPrepared ? .stopped : .needsSetup
         selectedAgentID = UUID()
         needsFirstAgentSetup = isFreshInstallation
@@ -522,8 +536,9 @@ final class AppModel: ObservableObject {
         }
         vm.onStateChange = { [weak self] state in self?.vmChanged(state) }
         openRouterProxy.onCharge = { [weak self] agentID, amount in
-            self?.agents.first { $0.id == agentID }?.recordOpenRouterSpend(amount)
+            self?.runtimeSession(id: agentID)?.recordOpenRouterSpend(amount)
         }
+        taskChats.attach(to: self)
     }
 
     var shell: GuestShell { GuestShell(files: files, mac: vm.macAddress, forwardedSSHPort: vm.forwardedSSHPort) }
@@ -804,6 +819,7 @@ final class AppModel: ObservableObject {
         for handoff in sandboxHandoffs {
             finishHandoff(handoff.id, message: "The handoff ended when the sandbox was turned off.", shareState: .canceled)
         }
+        taskChats.stopSandboxRuns()
         agents.forEach { $0.stop() }
         await vm.stop()
     }
@@ -816,6 +832,7 @@ final class AppModel: ObservableObject {
 
         isSavingSandbox = true
         for (route, task) in accountSignIns where route.inSandbox { task.cancel() }
+        taskChats.stopSandboxRuns()
         agents.filter { $0.config.usesLocalComputer }.forEach { $0.stop() }
 
         do {
@@ -856,6 +873,7 @@ final class AppModel: ObservableObject {
     var hasWorkToFinishBeforeUpdate: Bool {
         if case .preparing = phase { return true }
         return isSavingSandbox || sandboxIsBusyForSave || agents.contains(where: \.isRunning)
+            || taskChats.active?.session.isRunning == true
     }
 
     private var sandboxIsBusyForSave: Bool {
@@ -877,6 +895,7 @@ final class AppModel: ObservableObject {
         handoffDraftTasks.values.forEach { $0.cancel() }
         handoffDraftTasks.removeAll()
         handoffs.removeAll()
+        taskChats.stopAll()
         agents.forEach { $0.stop() }
         DeepSeekRuntime.stopAll()
     }
@@ -1045,6 +1064,10 @@ final class AppModel: ObservableObject {
             if !hasSaiKey { return "Add your Sai API key in Settings" }
             if config.saiMachine == SaiAPI.localMachine { return "This Mac's computer isn't available to Sai yet: pick a Sai computer" }
             if config.saiMachine.isEmpty { return saiMachines.isEmpty ? "Finding your Sai computers…" : "Choose a Sai computer above" }
+            if let task = taskChats.active?.session, task !== session, task.isRunning,
+               task.config.harness == .sai, task.config.saiMachine == config.saiMachine {
+                return "A shared task is using this Sai computer"
+            }
             return nil
         }
         if isSavingSandbox { return "Saving the sandbox…" }
@@ -1420,6 +1443,10 @@ final class AppModel: ObservableObject {
             sendQueuedFollowUp(for: session, automatic: true)
         }
         scheduleHandoffs()
+    }
+
+    private func scheduleTaskChatAdvance() {
+        Task { @MainActor [weak self] in self?.taskChats.advance() }
     }
 
     private func shouldWaitForSandbox(_ followUp: AgentSession.QueuedFollowUp, for session: AgentSession,
@@ -1896,9 +1923,10 @@ final class AppModel: ObservableObject {
         guard chatBlocker(for: session) == nil else { return false }
         let route = memoryRoute(for: session)
         guard verifiedRoute == nil || verifiedRoute == route else { return false }
-        let verifyRoute = verifiedRoute == nil || isHandoff ? memoryRouteVerifier(for: config.provider) : nil
+        let needsRouteVerification = isHandoff || (verifiedRoute == nil && config.computer != .box)
+        let verifyRoute = needsRouteVerification ? memoryRouteVerifier(for: config.provider) : nil
         let dispatch = {
-            self.dispatchChatTurn(prompt, to: session, route: route, verifyRoute: verifyRoute, isHandoff: isHandoff)
+            self.dispatchChatTurn(prompt, to: session, route: route, verifyRoute: verifyRoute, includesScreenContext: !isHandoff)
         }
         guard !attachmentURLs.isEmpty else { return dispatch() }
         guard !isHandoff, canAttachFiles(to: session) else {
@@ -1916,21 +1944,70 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func launchTaskRun(_ prompt: String, session: AgentSession) -> TaskChatLaunchResult {
+        guard taskChats.active?.session === session, !session.isRunning, !session.isSendingSteering else {
+            return .unavailable("This task is no longer ready to start.")
+        }
+        guard !needsFirstAgentSetup, !needsFirstAgentPreparation, !GuestFiles.legacyAppRunning else {
+            return .unavailable("Finish setting up Agent S before running this task.")
+        }
+        let config = session.config
+        guard config == config.enforcingPrivacy else {
+            return .unavailable("The task’s model or computer is no longer supported.")
+        }
+        if config.harness == .sai, agents.contains(where: {
+            $0.isRunning && $0.config.harness == .sai && $0.config.saiMachine == config.saiMachine
+        }) {
+            return .wait
+        }
+        if config.usesLocalComputer, phase == .ready, !isSavingSandbox, sandboxHasOtherTurn(than: session) {
+            if sandboxTurnLease?.cleanupUnconfirmed != true || sandboxTurnLease?.verifyingCleanup == true {
+                return .wait
+            }
+        }
+        if let blocker = chatBlocker(for: session) { return .unavailable(blocker) }
+
+        let route = memoryRoute(for: session)
+        let verifyRoute = memoryRouteVerifier(for: config.provider)
+        if dispatchChatTurn(prompt, to: session, route: route, verifyRoute: verifyRoute, includesScreenContext: false) {
+            return .started
+        }
+        if let notice = session.items.last, case .notice(isError: true) = notice.kind {
+            return .unavailable(notice.text)
+        }
+        return .unavailable("Couldn’t start the task on this computer.")
+    }
+
+    func releaseTaskRunResources(_ session: AgentSession) {
+        openRouterProxy.revokeToken(for: session.id)
+    }
+
     private func dispatchChatTurn(_ prompt: String, to session: AgentSession, route: AgentMemoryRoute,
                                   verifyRoute: ((AgentMemoryRoute) async -> AgentMemoryRoute)?,
-                                  isHandoff: Bool) -> Bool {
+                                  includesScreenContext: Bool = true) -> Bool {
         let config = session.config
         let harness = config.harness
         if harness == .sai {
             let keyRevision = saiKeyRevision
-            session.sendToSai(prompt, machine: config.saiMachine, model: config.saiModel, memoryRoute: route) { [weak self, weak session] in
-                guard let self, let session, self.agents.contains(where: { $0 === session }) else { return false }
-                return self.saiKeyRevision == keyRevision && self.memoryRoute(for: session) == route
+            let isTask = taskChats.active?.session === session
+            let prepareSession: ((String) async throws -> String)? = isTask ? { [weak self, weak session] key in
+                guard let self, let session else { throw CancellationError() }
+                return try await self.taskChats.saiSession(for: session, apiKey: key)
+            } : nil
+            let invalidateSession: ((String) -> Void)? = isTask ? { [weak self, weak session] id in
+                guard let session else { return }
+                self?.taskChats.invalidateSaiSession(id, for: session)
+            } : nil
+            session.sendToSai(prompt, machine: config.saiMachine, model: config.saiModel, memoryRoute: route,
+                              prepareSession: prepareSession, invalidateSession: invalidateSession) { [weak self, weak session] in
+                guard let self, let session, self.saiKeyRevision == keyRevision,
+                      self.memoryRoute(for: session) == route else { return false }
+                return isTask ? self.taskChats.isCurrentSaiRun(session) : self.agents.contains(where: { $0 === session })
             }
             return true
         }
         if config.computer == .box {
-            return sendToBox(prompt, to: session, memoryRoute: route, verifyRoute: isHandoff ? verifyRoute : nil)
+            return sendToBox(prompt, to: session, memoryRoute: route, verifyRoute: verifyRoute)
         }
         if config.privacy == .thisMac {
             return sendToMac(prompt, to: session, memoryRoute: route, verifyRoute: verifyRoute)
@@ -1948,7 +2025,7 @@ final class AppModel: ObservableObject {
                      sandboxTurnEnded: { [weak self, weak session] result in
             self?.sandboxTurnEnded(result, leaseID: lease.id, session: session)
         }) {
-            if isHandoff { return nil }
+            if !includesScreenContext { return nil }
             return await Self.screenNow(shell: shell, ip: ip)
         }
         return true
@@ -1960,10 +2037,16 @@ final class AppModel: ObservableObject {
         switch result {
         case .finished:
             sandboxTurnLease = nil
+            scheduleTaskChatAdvance()
         case .requiresVerification(let confirm):
             sandboxTurnLease?.cleanupUnconfirmed = true
+            sandboxTurnLease?.verifyingCleanup = true
             Task { @MainActor [weak self, weak session] in
                 guard let self else { return }
+                defer {
+                    if self.sandboxTurnLease?.id == leaseID { self.sandboxTurnLease?.verifyingCleanup = false }
+                    self.scheduleTaskChatAdvance()
+                }
                 for _ in 0..<3 {
                     guard self.sandboxTurnLease?.id == leaseID, self.vm.state == .running else { return }
                     if await confirm() {
@@ -2068,12 +2151,12 @@ final class AppModel: ObservableObject {
         }
         guard let claude = BoxAccount.claude else { return false }
         approvals.decide = { [weak self] agentID, tool, input in
-            guard let session = self?.agents.first(where: { $0.id.uuidString == agentID }),
+            guard let id = UUID(uuidString: agentID), let session = self?.runtimeSession(id: id),
                   session.config.privacy == .thisMac, !session.config.provider.usesAccount else { return false }
             return await session.requestApproval(tool: tool, input: input, macToolPath: MacAccess.macTool)
         }
         approvals.runCommand = { [weak self] agentID, turn, command in
-            guard let session = self?.agents.first(where: { $0.id.uuidString == agentID }),
+            guard let id = UUID(uuidString: agentID), let session = self?.runtimeSession(id: id),
                   session.config.privacy == .thisMac, session.config.provider == .claudeAccount else {
                 return ("This turn has ended.", false, nil)
             }

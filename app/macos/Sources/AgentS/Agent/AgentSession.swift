@@ -143,6 +143,7 @@ final class AgentSession: ObservableObject, Identifiable {
     @Published private var sandboxSessions: [String: String] = [:]
     private var accountSessions: [ModelProvider: String] = [:]
     private var boxSessions: [String: String] = [:]
+    private let isTaskRun: Bool
     /// Called when something worth saving changed (the definition, or a finished turn).
     var onChange: (() -> Void)?
     var onTurnEnded: ((AgentSession, Bool) -> Void)?
@@ -153,10 +154,11 @@ final class AgentSession: ObservableObject, Identifiable {
 
     nonisolated var id: UUID { MainActor.assumeIsolated { config.id } }
 
-    init(config: AgentConfig, items: [ChatItem] = [], sessions: [Harness: String] = [:]) {
+    init(config: AgentConfig, items: [ChatItem] = [], sessions: [Harness: String] = [:], isTaskRun: Bool = false) {
         self.config = config
         self.items = items
         self.sessions = sessions
+        self.isTaskRun = isTaskRun
     }
 
     convenience init(saved: SavedAgent) {
@@ -292,6 +294,7 @@ final class AgentSession: ObservableObject, Identifiable {
     private var activeMemoryRoute: AgentMemoryRoute?
     private var activeMemorySessionInvalidated = false
     private var activeSaiSessionID: String?
+    private var activeSaiAPIKey: String?
     private var confirmedSaiSessionID: String?
     private var confirmStop: (() async -> Bool)?
     private var sandboxTurnEnded: ((SandboxTurnEnd) -> Void)?
@@ -531,6 +534,10 @@ final class AgentSession: ObservableObject, Identifiable {
     }
 
     private func setVerifiedRoute(_ route: AgentMemoryRoute?, expected: AgentMemoryRoute?) -> Bool {
+        if isTaskRun, route != expected {
+            notice("The model route changed before the task could start.", isError: true)
+            return false
+        }
         if activeHandoffTurn != nil, route != expected || route?.canRouteHandoff != true {
             reportUnsentHandoff("The model route changed before the handoff could start.")
             return false
@@ -713,6 +720,12 @@ final class AgentSession: ObservableObject, Identifiable {
             .joined(separator: "\n\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return reply.isEmpty ? nil : reply
+    }
+
+    var taskReply: String? { visibleReply(in: items[...]) }
+
+    var taskFailure: String? {
+        items.last(where: { $0.kind == .notice(isError: true) })?.text
     }
 
     private func noteTurnResult(success: Bool) {
@@ -915,19 +928,22 @@ final class AgentSession: ObservableObject, Identifiable {
         hostedTask?.cancel()
         stopHostedTurn?()
         if let saiTask {
-            if forcedFollowUpID != nil {
+            let apiKey = activeSaiAPIKey
+            if forcedFollowUpID != nil, activeSaiSessionID != nil, let apiKey {
                 let confirmation = Task { @MainActor [weak self] in
-                    await self?.confirmSaiStop(saiTask) == true
+                    await self?.confirmSaiStop(saiTask, apiKey: apiKey) == true
                 }
                 confirmStop = { await confirmation.value }
             } else {
                 saiTask.cancel()
-                if let session = activeSaiSessionID { Task { await SaiAPI.abort(session: session) } }
+                if let session = activeSaiSessionID, let apiKey {
+                    Task { await SaiAPI.abort(session: session, apiKey: apiKey) }
+                }
             }
         }
     }
 
-    private func confirmSaiStop(_ task: Task<Void, Never>) async -> Bool {
+    private func confirmSaiStop(_ task: Task<Void, Never>, apiKey: String) async -> Bool {
         defer { task.cancel() }
         let deadline = ContinuousClock.now + .seconds(8)
         // A new turn may not have received its session ID yet.
@@ -936,7 +952,7 @@ final class AgentSession: ObservableObject, Identifiable {
         }
         guard let session = confirmedSaiSessionID else { return false }
         do {
-            try await SaiAPI.abortConfirmed(session: session)
+            try await SaiAPI.abortConfirmed(session: session, apiKey: apiKey)
             return true
         } catch {
             return false
@@ -1489,10 +1505,12 @@ final class AgentSession: ObservableObject, Identifiable {
     /// Sends one message to Sai on `machine`. Follow-ups continue the same Sai session while the
     /// machine stays the same.
     func sendToSai(_ prompt: String, machine: String, model: String?, memoryRoute: AgentMemoryRoute? = nil,
+                   prepareSession: ((String) async throws -> String)? = nil,
+                   invalidateSession: ((String) -> Void)? = nil,
                    canSendOnCurrentSaiConnection: (() -> Bool)? = nil) {
         guard !isRunning else { return }
         let autonomous = autoApproveActions
-        let approvalKey = autonomous ? SaiAPI.key() : nil
+        let runKey = SaiAPI.key()
         let item = beginTurnMessage(prompt, memoryRoute: memoryRoute)
         isRunning = true
         harness = .sai
@@ -1503,32 +1521,57 @@ final class AgentSession: ObservableObject, Identifiable {
         saiTask = Task { @MainActor [weak self] in
             guard let self else { return }
             var completed = false
+            defer {
+                let stoppedBeforeDispatch = self.isStopping && self.activeSaiSessionID == nil
+                self.saiTask = nil
+                self.activeSaiSessionID = nil
+                self.activeSaiAPIKey = nil
+                self.confirmedSaiSessionID = nil
+                self.completeTurn(success: completed, stoppedSafely: stoppedBeforeDispatch)
+            }
             do {
-                try Task.checkCancellation()
-                guard self.handoffMayLaunch() else {
-                    self.saiTask = nil
-                    self.completeTurn(success: false, stoppedSafely: true)
-                    return
+                guard let runKey else { throw SaiAPI.Failure(message: "Add your Sai API key in Settings.") }
+                @MainActor func checkConnection() throws {
+                    guard self.isLiveTurn(turnID) else { throw CancellationError() }
+                    if let canSendOnCurrentSaiConnection, !canSendOnCurrentSaiConnection() || SaiAPI.key() != runKey {
+                        let message = self.turnAttachments == nil
+                            ? "The Sai connection changed. Send the message again to use the new connection."
+                            : "The Sai connection changed. Attach the files again to use the new connection."
+                        throw SaiAPI.Failure(message: message)
+                    }
                 }
-                let session = self.resumeOnRoute(memoryRoute, legacy: self.sessions[.sai])
-                self.activeSaiSessionID = session
+                try checkConnection()
+                guard self.handoffMayLaunch() else { return }
+
+                let session: String
+                if self.isTaskRun {
+                    guard let prepareSession else { throw SaiAPI.Failure(message: "The task needs its own Sai conversation.") }
+                    session = try await prepareSession(runKey)
+                } else if let existing = self.resumeOnRoute(memoryRoute, legacy: self.sessions[.sai]), !existing.isEmpty {
+                    session = existing
+                } else {
+                    session = try await SaiAPI.startSession(machine: machine, apiKey: runKey)
+                }
+                guard !session.isEmpty else { throw SaiAPI.Failure(message: "Sai didn’t provide a conversation for this message.") }
+                try checkConnection()
+
                 let attached: SaiAPI.ChatUpload?
                 if let files = self.turnAttachments?.files {
-                    guard canSendOnCurrentSaiConnection?() == true else {
-                        throw SaiAPI.Failure(message: "The Sai connection changed. Attach the files again to use the new connection.")
-                    }
-                    attached = try await SaiAPI.uploadChatAttachments(files)
+                    attached = try await SaiAPI.uploadChatAttachments(files, apiKey: runKey)
+                    try checkConnection()
                 } else { attached = nil }
-                try Task.checkCancellation()
-                let useAutoApproval = autonomous && self.autoApproveActions
-                guard (attached == nil && !useAutoApproval) || canSendOnCurrentSaiConnection?() == true else {
-                    let message = attached == nil
-                        ? "The Sai connection changed. Send the message again to use the new connection."
-                        : "The Sai connection changed. Attach the files again to use the new connection."
-                    throw SaiAPI.Failure(message: message)
+                guard self.handoffMayLaunch() else { return }
+
+                if !self.isTaskRun, !self.recordRouteSession(session), self.sessions[.sai] != session {
+                    self.sessions[.sai] = session
+                    self.onChange?()
                 }
+                let useAutoApproval = autonomous && self.autoApproveActions
+                self.activeSaiSessionID = session
+                self.activeSaiAPIKey = runKey
                 try await SaiAPI.run(message: self.modelPrompt(for: item), machine: machine, session: session, model: model,
-                                     autonomous: useAutoApproval, approvalKey: approvalKey, attachments: attached) { event in
+                                     apiKey: runKey, autonomous: useAutoApproval, approvalKey: useAutoApproval ? runKey : nil,
+                                     attachments: attached) { event in
                     if self.turn == turnID { self.applySai(event) }
                 }
                 completed = self.turn == turnID && !Task.isCancelled && self.turnResult == true
@@ -1541,13 +1584,30 @@ final class AgentSession: ObservableObject, Identifiable {
             } catch {
                 if self.turn == turnID {
                     self.finishMemoryTurn(success: false)
+                    if let failure = error as? SaiAPI.Failure, failure.isSessionUnavailable,
+                       let session = self.activeSaiSessionID {
+                        if self.isTaskRun { invalidateSession?(session) }
+                        else { self.discardSaiSession(session, route: memoryRoute) }
+                    }
                     if !Task.isCancelled { self.notice(error.localizedDescription, isError: true) }
                 }
             }
-            self.saiTask = nil
-            self.activeSaiSessionID = nil
-            self.confirmedSaiSessionID = nil
-            self.completeTurn(success: completed)
+        }
+    }
+
+    private func discardSaiSession(_ id: String, route: AgentMemoryRoute?) {
+        guard let route else {
+            if sessions[.sai] == id { sessions[.sai] = nil }
+            return
+        }
+        let key = route.continuationKey
+        guard memorySessions[key] == id else { return }
+        memorySessions.removeValue(forKey: key)
+        guard let memoryStore, !GuestFiles.legacyAppRunning else { return }
+        do {
+            try memoryStore.save(.init(notes: memory, sessions: memorySessions))
+        } catch {
+            memoryError = "Couldn’t clear the expired Sai conversation. \(error.localizedDescription)"
         }
     }
 
@@ -1564,10 +1624,13 @@ final class AgentSession: ObservableObject, Identifiable {
             continuation.resume(returning: response != "deny")
             return
         }
-        guard config.harness == .sai else { return }
+        guard config.harness == .sai, !isStopping, !linkOnly, let apiKey = activeSaiAPIKey,
+              pendingActionItems.contains(where: { $0.id == items[index].id }) else { return }
+        let approvalTurn = turn
         items[index].kind = .approval(id: id, linkOnly: linkOnly, url: url, answer: response)
         Task { @MainActor in
-            do { try await SaiAPI.approve(id, response: response) } catch {
+            do { try await SaiAPI.approve(id, response: response, apiKey: apiKey) } catch {
+                guard turn == approvalTurn else { return }
                 notice(error.localizedDescription, isError: true)
             }
         }
@@ -1577,11 +1640,7 @@ final class AgentSession: ObservableObject, Identifiable {
         let data = event["data"] as? [String: Any] ?? [:]
         switch event["type"] as? String {
         case "data-session":
-            if let id = data["sessionId"] as? String {
-                activeSaiSessionID = id
-                confirmedSaiSessionID = id
-                if !recordRouteSession(id) { sessions[.sai] = id }
-            }
+            if let id = data["sessionId"] as? String, id == activeSaiSessionID { confirmedSaiSessionID = id }
         case "text-delta":
             if let delta = event["delta"] as? String {
                 apply([.textDelta(id: event["id"] as? String ?? "", text: delta)])
