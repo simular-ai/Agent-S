@@ -50,7 +50,10 @@ public sealed partial class MainWindow
         surface.Clear();
         if (surface.Owner() is { } owner) foreach (var entry in owner.Entries) Draw(entry, surface);
         surface.OpenGroup?.Refresh();
+        ScrollChatToEnd(surface);
+    }
+
+    private void ScrollChatToEnd(ChatSurface surface) =>
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         { surface.Scroll.UpdateLayout(); surface.Scroll.ChangeView(null, surface.Scroll.ScrollableHeight, null, true); });
-    }
 }

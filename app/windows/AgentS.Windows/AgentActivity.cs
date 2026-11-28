@@ -10,7 +10,7 @@ namespace AgentS.Windows;
 /// The floating "Agent Activity" window for This PC agents (macOS's MacTurnPanel): a small copy of the chat that
 /// stays on top of the PC's apps while the agent works in them. It shows the same conversation as the main chat,
 /// drawn by the same code (see ChatSurface): messages, folded tool steps, approvals with Allow / Allow for this
-/// task / Deny, and "Working…" under the newest row. The header has the agent (opens the full chat), its status,
+/// task / Deny, and "Working…" under the newest row. The header has the agent (opens the full chat),
 /// Take over (pause before its next action) and Stop; the composer sends a message, or a follow-up while it works.
 /// It opens on its own when a This PC turn works in an app or needs approval, and closes when that turn ends
 /// (bringing the chat back), unless the person opened it with the button or is typing in it.
@@ -22,8 +22,7 @@ public sealed partial class MainWindow
     /// <summary>Opened with the button (or the person typed in it): stays after the turn ends.</summary>
     private bool activityManual;
     private bool activityVisible, activityFocused, activityComposerFocused, activityClosesWithApp;
-    private TextBlock? activityName, activityStatus;
-    private Microsoft.UI.Xaml.Shapes.Ellipse? activityDot;
+    private TextBlock? activityName, activityComposerStatus;
     private Button? activityTakeOver, activityStop;
     private Border? activityWorking;
     private TextBox? activityComposer;
@@ -85,7 +84,7 @@ public sealed partial class MainWindow
             activityWindow.AppWindow.Show(activateWindow: manual);
             activityVisible = true;
             ActivityPauseChanged();
-            ScrollActivityToEnd();
+            ScrollChatToEnd(activityChat!);
         }
         else if (manual) activityWindow.Activate();
     }
@@ -116,13 +115,6 @@ public sealed partial class MainWindow
         Select(owner);
         if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter) presenter.Restore();
         Activate();
-    }
-
-    private void ScrollActivityToEnd()
-    {
-        if (activityChat is not { } surface) return;
-        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
-        { surface.Scroll.UpdateLayout(); surface.Scroll.ChangeView(null, surface.Scroll.ScrollableHeight, null, true); });
     }
 
     private Window MakeActivityWindow()
@@ -163,22 +155,25 @@ public sealed partial class MainWindow
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        // ---- Header: the agent (opens the chat), its status, Take over and Stop ----
+        // ---- Header: the agent (opens the chat), Take over and Stop ----
         var header = new Grid { Padding = new Thickness(12), ColumnSpacing = 8, BorderBrush = Theme("DividerBrush"), BorderThickness = new Thickness(0, 0, 0, 1) };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var who = new StackPanel { Spacing = 3 };
-        var nameLine = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+        var nameLine = new Grid { ColumnSpacing = 4 };
+        nameLine.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        nameLine.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         activityName = new TextBlock { FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, FontSize = 15, TextTrimming = TextTrimming.CharacterEllipsis };
+        var openIcon = new FontIcon { Glyph = "", FontSize = 10, Opacity = 0.5, VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(activityName, 1);
+        nameLine.Children.Add(openIcon);
         nameLine.Children.Add(activityName);
-        nameLine.Children.Add(new FontIcon { Glyph = "", FontSize = 10, Opacity = 0.5, VerticalAlignment = VerticalAlignment.Center });
-        var statusLine = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
-        activityDot = new Microsoft.UI.Xaml.Shapes.Ellipse { Width = 6, Height = 6, VerticalAlignment = VerticalAlignment.Center };
-        activityStatus = new TextBlock { FontSize = 12, Opacity = 0.7 };
-        statusLine.Children.Add(activityDot); statusLine.Children.Add(activityStatus);
-        who.Children.Add(nameLine); who.Children.Add(statusLine);
-        var open = new Button { Content = who, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new Thickness(0), Padding = new Thickness(0), HorizontalContentAlignment = HorizontalAlignment.Left };
+        var open = new Button
+        {
+            Content = nameLine, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            BorderThickness = new Thickness(0), Padding = new Thickness(0),
+            HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+        };
         ToolTipService.SetToolTip(open, "Open the full conversation");
         open.Click += (_, _) => { if (activityOwner is { } owner) OpenChat(owner); };
         activityTakeOver = Accent(new Button { Content = "Take over" });
@@ -203,7 +198,12 @@ public sealed partial class MainWindow
         activityWorking.Child = working;
         var transcript = new StackPanel { Spacing = 14, Padding = new Thickness(14, 12, 14, 12) };
         transcript.Children.Add(messages); transcript.Children.Add(activityWorking);
-        var scroll = new ScrollViewer { Content = transcript, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var scroll = new ScrollViewer
+        {
+            Content = transcript, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        };
         Grid.SetRow(scroll, 1);
         activityChat = new ChatSurface(messages, scroll, () => activityOwner, compact: true);
 
@@ -211,6 +211,16 @@ public sealed partial class MainWindow
         var composer = new Grid { Padding = new Thickness(12, 8, 12, 12), ColumnSpacing = 8, BorderBrush = Theme("DividerBrush"), BorderThickness = new Thickness(0, 1, 0, 0) };
         composer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         composer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        composer.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        composer.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        activityComposerStatus = new TextBlock
+        {
+            FontSize = 12, TextWrapping = TextWrapping.Wrap,
+            Foreground = Theme("MutedText"), Margin = new Thickness(0, 4, 0, 0), Visibility = Visibility.Collapsed,
+        };
+        Grid.SetRow(activityComposerStatus, 1);
+        Grid.SetColumnSpan(activityComposerStatus, 2);
+        composer.Children.Add(activityComposerStatus);
         activityComposer = new TextBox { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MaxHeight = 96 };
         activityComposer.GotFocus += (_, _) => { activityComposerFocused = true; ActivityPauseChanged(); };
         activityComposer.LostFocus += (_, _) => { activityComposerFocused = false; ActivityPauseChanged(); };
@@ -242,32 +252,27 @@ public sealed partial class MainWindow
         return root;
     }
 
-    /// <summary>Updates the header, "Working…" and the composer; the rows themselves update with the main chat.</summary>
+    /// <summary>Updates the controls, inline progress and composer for the current conversation.</summary>
     private void RefreshActivity()
     {
-        if (activityWindow is null || activityOwner is not { } owner || activityName is null) return;
+        if (activityWindow is null || activityOwner is not { } owner || activityName is null || activityChat is not { } surface) return;
         bool working = running && runOwner == owner;
         bool needsYou = owner.Entries.Any(e => e.LocalAnswer is not null && !e.Answered);
-        (string Title, global::Windows.UI.Color Color) status =
-            working && stopRequested ? ("Stopping…", global::Windows.UI.Color.FromArgb(255, 128, 128, 128))
-            : needsYou ? ("Approval needed", global::Windows.UI.Color.FromArgb(255, 220, 120, 20))
-            : working && pcPaused ? ("New actions paused", global::Windows.UI.Color.FromArgb(255, 36, 150, 84))
-            : PcComposerEditing ? ("PC actions pause while you type", global::Windows.UI.Color.FromArgb(255, 36, 150, 84))
-            : working ? ("Controlling this PC", global::Windows.UI.Color.FromArgb(255, 220, 120, 20))
-            : ("Ready", global::Windows.UI.Color.FromArgb(255, 128, 128, 128));
         activityName.Text = owner.Name;
-        activityStatus!.Text = status.Title;
-        activityDot!.Fill = new SolidColorBrush(status.Color);
+        string status = working && stopRequested ? "Stopping the current turn…"
+            : PcComposerEditing ? "PC actions pause while you type." : "";
+        activityComposerStatus!.Text = status;
+        activityComposerStatus.Visibility = status.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         activityTakeOver!.Content = pcPaused ? "Resume" : "Take over";
         ToolTipService.SetToolTip(activityTakeOver, pcPaused ? "Resume this agent's actions on this PC" : "Pause before this agent's next action on this PC");
         activityTakeOver.IsEnabled = activityStop!.IsEnabled = working && !stopRequested;
         // As the main chat: "Working…" under the newest row while this agent's turn runs, not while it waits for you.
-        var showWorking = working && !needsYou && !PcActionsPaused ? Visibility.Visible : Visibility.Collapsed;
+        var showWorking = working && !stopRequested && !needsYou && !PcActionsPaused ? Visibility.Visible : Visibility.Collapsed;
         if (activityWorking!.Visibility != showWorking)
         {
-            bool following = activityChat?.Following ?? true;
+            bool following = surface.Following;
             activityWorking.Visibility = showWorking;
-            if (following) ScrollActivityToEnd();
+            if (following) ScrollChatToEnd(surface);
         }
         activityComposer!.PlaceholderText = working ? "Queue a follow-up…" : $"Ask {owner.Name} to do something on this PC…";
     }

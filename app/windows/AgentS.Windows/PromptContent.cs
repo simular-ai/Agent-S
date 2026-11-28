@@ -8,7 +8,7 @@ namespace AgentS.Windows;
 
 public sealed partial class MainWindow
 {
-    private static StackPanel PromptRow(TextBlock text, Border bubble)
+    private static Grid PromptRow(TextBlock text, Border bubble)
     {
         const int previewLines = 5;
         text.MaxLines = previewLines;
@@ -26,7 +26,7 @@ public sealed partial class MainWindow
         var actions = new StackPanel
         {
             Orientation = Orientation.Horizontal, Spacing = 6,
-            HorizontalAlignment = HorizontalAlignment.Right, Visibility = Visibility.Collapsed,
+            HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 0, 0, 4), Visibility = Visibility.Collapsed,
         };
         bool expanded = false;
         text.IsTextTrimmedChanged += (_, _) =>
@@ -56,7 +56,10 @@ public sealed partial class MainWindow
         actions.Children.Add(copy);
         actions.Children.Add(expand);
 
-        var row = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right, Background = transparent, Spacing = 4 };
+        var row = new Grid { HorizontalAlignment = HorizontalAlignment.Right, Background = transparent };
+        row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Grid.SetRow(bubble, 1);
         row.Children.Add(actions);
         row.Children.Add(bubble);
 

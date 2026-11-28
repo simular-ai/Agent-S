@@ -148,14 +148,16 @@
             <FontIcon Glyph="&#xEE49;" FontSize="14" />
           </Button>
           <Button x:Name="PanelToggle" Style="{StaticResource CircleButton}" Click="TogglePanel"
-                  ToolTipService.ToolTip="Show or hide the computer" AutomationProperties.Name="Show or hide the computer">
+                  ToolTipService.ToolTip="Show or hide the computer" AutomationProperties.Name="Show or hide the computer"
+                  AutomationProperties.AutomationId="PanelToggle">
             <FontIcon Glyph="&#xE8A0;" FontSize="14" />
           </Button>
         </StackPanel>
       </Grid>
       <InfoBar x:Name="Notice" Grid.Row="1" IsOpen="False" IsClosable="True" MaxWidth="760" />
-      <ScrollViewer x:Name="Transcript" Grid.Row="2" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel MaxWidth="820" Padding="0,8,8,8">
+      <ScrollViewer x:Name="Transcript" Grid.Row="2" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
+                    HorizontalContentAlignment="Stretch">
+        <StackPanel MaxWidth="760" Padding="0,8">
           <StackPanel x:Name="Messages" Spacing="18" />
           <StackPanel x:Name="EmptyChat" Spacing="8" Margin="0,80,0,0" HorizontalAlignment="Center" Visibility="Collapsed">
             <Image x:Name="EmptyChatLogo" Width="56" Height="56" />

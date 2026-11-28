@@ -153,10 +153,17 @@ public sealed partial class MainWindow : Window
 
     private void TogglePanel(object sender, RoutedEventArgs e)
     {
+        bool following = Chat.Following;
         panelOpen = !panelOpen;
-        ComputerColumn.Width = panelOpen ? new GridLength(panelWidth) : new GridLength(0);
         ComputerPanel.Visibility = panelOpen ? Visibility.Visible : Visibility.Collapsed;
-        if (panelOpen) _ = UpdateScreen();
+        if (panelOpen)
+        {
+            ClampPanel();
+            _ = UpdateScreen();
+        }
+        else ComputerColumn.Width = new GridLength(0);
+
+        if (following) ScrollChatToEnd(Chat);
     }
 
     private async void OpenModelMenu(object sender, RoutedEventArgs e)
@@ -1179,8 +1186,11 @@ public sealed partial class MainWindow : Window
             case "Needs you":
             {
                 panel = new StackPanel { Spacing = 12 };
-                var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+                var head = new Grid { ColumnSpacing = 10 };
+                head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 head.Children.Add(new FontIcon { Glyph = "", FontSize = 16, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 3, 0, 0) });
+                Grid.SetColumn(text, 1);
                 head.Children.Add(text);
                 panel.Children.Add(head);
                 element = new Border

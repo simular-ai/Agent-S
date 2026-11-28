@@ -21,7 +21,7 @@ internal static class MarkdownView
     /// <summary>A panel showing <paramref name="text"/>; call <see cref="Fill"/> to update it as the reply streams.</summary>
     public static StackPanel Create(string text, Func<string, Brush> theme)
     {
-        var panel = new StackPanel { Spacing = BlockGap, MaxWidth = 720, HorizontalAlignment = HorizontalAlignment.Left };
+        var panel = new StackPanel { Spacing = BlockGap };
         Fill(panel, text, theme);
         return panel;
     }
@@ -40,7 +40,7 @@ internal static class MarkdownView
                 continue;
             }
             if (flow is null) { flow = Flow(); panel.Children.Add(flow); }
-            Add(flow.Blocks, block, theme, quoteDepth: 0, codeBlocks);
+            Add(flow, block, theme, quoteDepth: 0, codeBlocks);
         }
         if (codeBlocks.Count > 0) panel.Children.Add(CopyCode(codeBlocks, theme));
     }
@@ -52,8 +52,9 @@ internal static class MarkdownView
     };
 
     /// <summary>Adds <paramref name="block"/> as one or more paragraphs.</summary>
-    private static void Add(BlockCollection blocks, MdBlock block, Func<string, Brush> theme, int quoteDepth, List<MdCode> codeBlocks)
+    private static void Add(RichTextBlock flow, MdBlock block, Func<string, Brush> theme, int quoteDepth, List<MdCode> codeBlocks)
     {
+        var blocks = flow.Blocks;
         // Space between blocks, as the stacked views had; none before the first.
         Thickness Gap(double left = 0, double top = BlockGap) => new(left + quoteDepth * 17, blocks.Count == 0 ? 0 : top, 0, 0);
         switch (block)
@@ -100,12 +101,15 @@ internal static class MarkdownView
                 break;
             }
             case MdQuote quote:
-                foreach (var child in quote.Blocks) Add(blocks, child, theme, quoteDepth + 1, codeBlocks);
+                foreach (var child in quote.Blocks) Add(flow, child, theme, quoteDepth + 1, codeBlocks);
                 break;
             case MdRule:
             {
-                var line = new Border { Height = 1, Width = 680, Background = theme("CardBorder") };
-                var paragraph = new Paragraph { Margin = Gap(top: BlockGap + 6), LineHeight = 8 };
+                var margin = Gap(top: BlockGap + 6);
+                var line = new Border { Height = 1, Width = 0, Background = theme("CardBorder") };
+                // Keep the rule in the selectable reply while matching its laid-out text width.
+                flow.SizeChanged += (_, e) => line.Width = Math.Max(0, e.NewSize.Width - margin.Left - 2);
+                var paragraph = new Paragraph { Margin = margin, LineHeight = 8 };
                 paragraph.Inlines.Add(new InlineUIContainer { Child = line });
                 blocks.Add(paragraph);
                 break;
