@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import Network
 import os
 import AgentSCore
@@ -58,7 +59,7 @@ struct DeepSeekInstallation: Equatable {
 @MainActor
 final class DeepSeekTurn {
     enum Target {
-        case box(String?)
+        case box(String?, endpoint: URL? = nil)
         case mac(approve: (String) async -> Bool)
     }
 
@@ -74,7 +75,7 @@ final class DeepSeekTurn {
     private var stopped = false
 
     func run(prompt: String, resume: String?, model: String, baseURL: String, apiKey: String,
-             dataFolder: URL, agentID: UUID, target: Target,
+             provider: ModelProvider? = nil, dataFolder: URL, agentID: UUID, target: Target,
              onEvent: @escaping (ClaudeEvent) -> Void) async throws {
         guard let installation = DeepSeekInstallation.current else {
             throw DeepSeekFailure("DeepSeek Harness isn't included in this build of Agent S.")
@@ -86,12 +87,17 @@ final class DeepSeekTurn {
         }
         endpoint.path = "/v1"
         guard let modelURL = endpoint.url else { throw DeepSeekFailure("The model endpoint is invalid.") }
-        let provider: ModelProvider = endpoint.port == Int(Ollama.port) ? .ollama : .openRouter
+        let provider = provider ?? (endpoint.port == Int(Ollama.port) ? .ollama : .openRouter)
 
         let configuration: DeepSeekRuntime.Configuration
         switch target {
-        case let .box(boxName):
-            configuration = .init(target: .box(boxName), installation: installation, model: model,
+        case let .box(boxName, endpoint):
+            guard let key = BoxAccount.key(for: endpoint) else {
+                throw BoxAccount.Failure(message: "Add your Simular Box key first.")
+            }
+            let credential = SHA256.hash(data: Data(key.utf8))
+            configuration = .init(target: .box(boxName, endpoint: endpoint, credential: credential),
+                                  installation: installation, model: model,
                                   modelURL: modelURL.absoluteString, apiKey: apiKey,
                                   contextTokens: provider.contextTokens, outputTokens: provider.maxOutputTokens,
                                   instructions: Self.instructions(boxName: boxName))
@@ -146,7 +152,7 @@ struct DeepSeekFailure: LocalizedError {
 final class DeepSeekRuntime {
     enum Computer: Equatable {
         case mac
-        case box(String?)
+        case box(String?, endpoint: URL?, credential: SHA256.Digest)
     }
 
     struct Configuration: Equatable {
@@ -453,11 +459,12 @@ final class DeepSeekRuntime {
 
     private func makeBridge() async throws -> DeepSeekToolBridge {
         switch configuration.target {
-        case let .box(boxName):
-            let tools = try await BoxMCP.shared.agentTools(box: boxName)
+        case let .box(boxName, endpoint, _):
+            let client = BoxMCP(endpoint: endpoint)
+            let tools = try await client.agentTools(box: boxName)
             return try DeepSeekToolBridge(tools: tools, serverName: "Agent S Box") { [weak self] name, arguments in
                 guard self?.turn != nil else { throw DeepSeekFailure("No message is running.") }
-                return try await BoxMCP.shared.callAgentTool(name, arguments: arguments, box: boxName)
+                return try await client.callAgentTool(name, arguments: arguments, box: boxName)
             }
         case .mac:
             return try DeepSeekToolBridge(tools: [Self.macTool], serverName: "Agent S") { [weak self] _, arguments in

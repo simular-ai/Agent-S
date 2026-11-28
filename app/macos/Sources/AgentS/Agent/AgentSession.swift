@@ -7,7 +7,10 @@ struct AgentConfig: Codable, Identifiable, Equatable {
     /// Reapply the supported harness and provider options when loading saved agents.
     var enforcingPrivacy: AgentConfig {
         var config = self
-        if privacy != .remote { config.cloudComputer = nil }
+        if privacy != .remote {
+            config.cloudComputer = nil
+            config.endpoint = nil
+        }
         let allowed = Harness.allowed(in: privacy, computer: config.computer)
         if !allowed.contains(config.harness) { config.harness = allowed[0] }
         if let provider = ModelProvider.fitting(config.provider, in: privacy, harness: config.harness, computer: config.computer) {
@@ -23,6 +26,8 @@ struct AgentConfig: Codable, Identifiable, Equatable {
     }
 
     var usesLocalComputer: Bool { privacy.usesLocalComputer }
+    var saiEndpoint: URL { endpoint.flatMap(URL.init(string:)) ?? AgentEndpoint.saiDefault }
+    var boxEndpoint: URL? { endpoint.flatMap(URL.init(string:)) }
 
     var id = UUID()
     var name: String
@@ -40,6 +45,8 @@ struct AgentConfig: Codable, Identifiable, Equatable {
     /// Cloud agents: a Sai computer or box, and which box (empty: the default one).
     var cloudComputer: CloudComputer?
     var boxName: String?
+    var endpoint: String?
+    var customModel: OpenAICompatibleModel?
     var autoApproveActions: Bool? = nil
 }
 
@@ -144,6 +151,8 @@ final class AgentSession: ObservableObject, Identifiable {
     private var accountSessions: [ModelProvider: String] = [:]
     private var boxSessions: [String: String] = [:]
     private let isTaskRun: Bool
+    private let modelCredentialOwner: UUID?
+    var modelCredentialID: UUID { modelCredentialOwner ?? config.id }
     /// Called when something worth saving changed (the definition, or a finished turn).
     var onChange: (() -> Void)?
     var onTurnEnded: ((AgentSession, Bool) -> Void)?
@@ -154,11 +163,13 @@ final class AgentSession: ObservableObject, Identifiable {
 
     nonisolated var id: UUID { MainActor.assumeIsolated { config.id } }
 
-    init(config: AgentConfig, items: [ChatItem] = [], sessions: [Harness: String] = [:], isTaskRun: Bool = false) {
+    init(config: AgentConfig, items: [ChatItem] = [], sessions: [Harness: String] = [:], isTaskRun: Bool = false,
+         modelCredentialOwner: UUID? = nil) {
         self.config = config
         self.items = items
         self.sessions = sessions
         self.isTaskRun = isTaskRun
+        self.modelCredentialOwner = modelCredentialOwner
     }
 
     convenience init(saved: SavedAgent) {
@@ -295,6 +306,7 @@ final class AgentSession: ObservableObject, Identifiable {
     private var activeMemorySessionInvalidated = false
     private var activeSaiSessionID: String?
     private var activeSaiAPIKey: String?
+    private var activeSaiEndpoint: URL?
     private var confirmedSaiSessionID: String?
     private var confirmStop: (() async -> Bool)?
     private var sandboxTurnEnded: ((SandboxTurnEnd) -> Void)?
@@ -794,11 +806,13 @@ final class AgentSession: ObservableObject, Identifiable {
     private struct BoxApprovalTarget: Equatable {
         let name: String?
         let key: String?
+        let endpoint: URL?
     }
 
     private var boxApprovalTarget: BoxApprovalTarget? {
         guard config.computer == .box else { return nil }
-        return BoxApprovalTarget(name: config.boxName, key: BoxAccount.key())
+        return BoxApprovalTarget(name: config.boxName, key: BoxAccount.key(for: config.boxEndpoint),
+                                 endpoint: config.boxEndpoint)
     }
 
     /// Ask confirms a Simular Box task before launch.
@@ -929,21 +943,22 @@ final class AgentSession: ObservableObject, Identifiable {
         stopHostedTurn?()
         if let saiTask {
             let apiKey = activeSaiAPIKey
-            if forcedFollowUpID != nil, activeSaiSessionID != nil, let apiKey {
+            let endpoint = activeSaiEndpoint
+            if forcedFollowUpID != nil, activeSaiSessionID != nil, let apiKey, let endpoint {
                 let confirmation = Task { @MainActor [weak self] in
-                    await self?.confirmSaiStop(saiTask, apiKey: apiKey) == true
+                    await self?.confirmSaiStop(saiTask, apiKey: apiKey, endpoint: endpoint) == true
                 }
                 confirmStop = { await confirmation.value }
             } else {
                 saiTask.cancel()
-                if let session = activeSaiSessionID, let apiKey {
-                    Task { await SaiAPI.abort(session: session, apiKey: apiKey) }
+                if let session = activeSaiSessionID, let apiKey, let endpoint {
+                    Task { await SaiAPI.abort(session: session, apiKey: apiKey, endpoint: endpoint) }
                 }
             }
         }
     }
 
-    private func confirmSaiStop(_ task: Task<Void, Never>, apiKey: String) async -> Bool {
+    private func confirmSaiStop(_ task: Task<Void, Never>, apiKey: String, endpoint: URL) async -> Bool {
         defer { task.cancel() }
         let deadline = ContinuousClock.now + .seconds(8)
         // A new turn may not have received its session ID yet.
@@ -952,7 +967,7 @@ final class AgentSession: ObservableObject, Identifiable {
         }
         guard let session = confirmedSaiSessionID else { return false }
         do {
-            try await SaiAPI.abortConfirmed(session: session, apiKey: apiKey)
+            try await SaiAPI.abortConfirmed(session: session, apiKey: apiKey, endpoint: endpoint)
             return true
         } catch {
             return false
@@ -986,7 +1001,7 @@ final class AgentSession: ObservableObject, Identifiable {
                        prepare: { configDir, promptForModel, resume in
             command.prompt = promptForModel
             command.resume = resume
-            try Data(Box.mcpConfig.utf8).write(to: mcp, options: .atomic)
+            try Data(Box.mcpConfig(endpoint: command.boxEndpoint).utf8).write(to: mcp, options: .atomic)
             return (command.arguments(mcpConfigPath: mcp.path),
                     command.environment(home: FileManager.default.homeDirectoryForCurrentUser.path,
                                         configDir: configDir.path, boxToken: boxToken))
@@ -1397,9 +1412,12 @@ final class AgentSession: ObservableObject, Identifiable {
             if usesBox {
                 try await runner.runOnBox(prompt: promptForModel, resume: resume, dataFolder: dataFolder, agentID: config.id,
                                           model: model, provider: config.provider, baseURL: baseURL, apiKey: apiKey,
-                                          boxName: config.boxName, onSteeringReady: readiness, onEvent: onEvent)
+                                          boxName: config.boxName, boxEndpoint: config.boxEndpoint,
+                                          onSteeringReady: readiness, onEvent: onEvent)
             } else {
-                try await runner.run(prompt: promptForModel, resume: resume, dataFolder: dataFolder, agentID: config.id, approve: { command in
+                try await runner.run(prompt: promptForModel, resume: resume, dataFolder: dataFolder, agentID: config.id,
+                                     model: model, provider: config.provider, baseURL: baseURL, apiKey: apiKey,
+                                     approve: { command in
                     guard let self else { return false }
                     return await self.requestApproval(tool: "Bash", input: ["command": command], macToolPath: MacAccess.macTool)
                 }, onSteeringReady: readiness, onEvent: onEvent)
@@ -1415,7 +1433,9 @@ final class AgentSession: ObservableObject, Identifiable {
         runHostedTurn(prompt, harness: .deepSeek, stop: runner.stop, waitUntilStopped: runner.waitUntilStopped,
                       steer: runner.steer, memoryRoute: memoryRoute, verifyRoute: verifyRoute) { promptForModel, resume, onEvent in
             try await runner.run(prompt: promptForModel, resume: resume, model: model, baseURL: baseURL, apiKey: apiKey,
-                                 dataFolder: dataFolder, agentID: config.id, target: .box(config.boxName),
+                                 provider: config.provider,
+                                 dataFolder: dataFolder, agentID: config.id,
+                                 target: .box(config.boxName, endpoint: config.boxEndpoint),
                                  onEvent: onEvent)
         }
     }
@@ -1425,6 +1445,7 @@ final class AgentSession: ObservableObject, Identifiable {
                                verifyRoute: ((AgentMemoryRoute) async -> AgentMemoryRoute)? = nil) {
         let runner = DeepSeekTurn()
         let agentID = config.id
+        let provider = config.provider
         let target = DeepSeekTurn.Target.mac { [weak self] command in
             guard let self else { return false }
             return await self.requestApproval(tool: "Bash", input: ["command": command], macToolPath: MacAccess.macTool)
@@ -1432,6 +1453,7 @@ final class AgentSession: ObservableObject, Identifiable {
         runHostedTurn(prompt, harness: .deepSeek, stop: runner.stop, waitUntilStopped: runner.waitUntilStopped,
                       steer: runner.steer, memoryRoute: memoryRoute, verifyRoute: verifyRoute) { promptForModel, resume, onEvent in
             try await runner.run(prompt: promptForModel, resume: resume, model: model, baseURL: baseURL, apiKey: apiKey,
+                                 provider: provider,
                                  dataFolder: dataFolder, agentID: agentID, target: target, onEvent: onEvent)
         }
     }
@@ -1510,7 +1532,8 @@ final class AgentSession: ObservableObject, Identifiable {
                    canSendOnCurrentSaiConnection: (() -> Bool)? = nil) {
         guard !isRunning else { return }
         let autonomous = autoApproveActions
-        let runKey = SaiAPI.key()
+        let endpoint = config.saiEndpoint
+        let runKey = SaiAPI.key(endpoint: endpoint)
         let item = beginTurnMessage(prompt, memoryRoute: memoryRoute)
         isRunning = true
         harness = .sai
@@ -1526,6 +1549,7 @@ final class AgentSession: ObservableObject, Identifiable {
                 self.saiTask = nil
                 self.activeSaiSessionID = nil
                 self.activeSaiAPIKey = nil
+                self.activeSaiEndpoint = nil
                 self.confirmedSaiSessionID = nil
                 self.completeTurn(success: completed, stoppedSafely: stoppedBeforeDispatch)
             }
@@ -1533,7 +1557,8 @@ final class AgentSession: ObservableObject, Identifiable {
                 guard let runKey else { throw SaiAPI.Failure(message: "Add your Sai API key in Settings.") }
                 @MainActor func checkConnection() throws {
                     guard self.isLiveTurn(turnID) else { throw CancellationError() }
-                    if let canSendOnCurrentSaiConnection, !canSendOnCurrentSaiConnection() || SaiAPI.key() != runKey {
+                    guard (canSendOnCurrentSaiConnection?() ?? true), self.config.saiEndpoint == endpoint,
+                          SaiAPI.key(endpoint: endpoint) == runKey else {
                         let message = self.turnAttachments == nil
                             ? "The Sai connection changed. Send the message again to use the new connection."
                             : "The Sai connection changed. Attach the files again to use the new connection."
@@ -1550,14 +1575,14 @@ final class AgentSession: ObservableObject, Identifiable {
                 } else if let existing = self.resumeOnRoute(memoryRoute, legacy: self.sessions[.sai]), !existing.isEmpty {
                     session = existing
                 } else {
-                    session = try await SaiAPI.startSession(machine: machine, apiKey: runKey)
+                    session = try await SaiAPI.startSession(machine: machine, apiKey: runKey, endpoint: endpoint)
                 }
                 guard !session.isEmpty else { throw SaiAPI.Failure(message: "Sai didn’t provide a conversation for this message.") }
                 try checkConnection()
 
                 let attached: SaiAPI.ChatUpload?
                 if let files = self.turnAttachments?.files {
-                    attached = try await SaiAPI.uploadChatAttachments(files, apiKey: runKey)
+                    attached = try await SaiAPI.uploadChatAttachments(files, apiKey: runKey, endpoint: endpoint)
                     try checkConnection()
                 } else { attached = nil }
                 guard self.handoffMayLaunch() else { return }
@@ -1569,9 +1594,10 @@ final class AgentSession: ObservableObject, Identifiable {
                 let useAutoApproval = autonomous && self.autoApproveActions
                 self.activeSaiSessionID = session
                 self.activeSaiAPIKey = runKey
+                self.activeSaiEndpoint = endpoint
                 try await SaiAPI.run(message: self.modelPrompt(for: item), machine: machine, session: session, model: model,
                                      apiKey: runKey, autonomous: useAutoApproval, approvalKey: useAutoApproval ? runKey : nil,
-                                     attachments: attached) { event in
+                                     attachments: attached, endpoint: endpoint) { event in
                     if self.turn == turnID { self.applySai(event) }
                 }
                 completed = self.turn == turnID && !Task.isCancelled && self.turnResult == true
@@ -1624,12 +1650,12 @@ final class AgentSession: ObservableObject, Identifiable {
             continuation.resume(returning: response != "deny")
             return
         }
-        guard config.harness == .sai, !isStopping, !linkOnly, let apiKey = activeSaiAPIKey,
+        guard config.harness == .sai, !isStopping, !linkOnly, let apiKey = activeSaiAPIKey, let endpoint = activeSaiEndpoint,
               pendingActionItems.contains(where: { $0.id == items[index].id }) else { return }
         let approvalTurn = turn
         items[index].kind = .approval(id: id, linkOnly: linkOnly, url: url, answer: response)
         Task { @MainActor in
-            do { try await SaiAPI.approve(id, response: response, apiKey: apiKey) } catch {
+            do { try await SaiAPI.approve(id, response: response, apiKey: apiKey, endpoint: endpoint) } catch {
                 guard turn == approvalTurn else { return }
                 notice(error.localizedDescription, isError: true)
             }

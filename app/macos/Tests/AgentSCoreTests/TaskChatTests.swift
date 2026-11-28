@@ -90,18 +90,46 @@ struct TaskChatTests {
         #expect(TaskChatRouting.botRecipients(in: reply, members: roster) == [reviewer, analyst])
     }
 
-    @Test func limitsEachUserMessageToOneDeliveryPerMember() {
-        let outsider = UUID()
-        let initial = TaskChatRouting.nextRecipients([lead, outsider, lead], members: roster, excluding: [])
-        let firstReply = TaskChatRouting.nextRecipients([analyst, lead, analyst], members: roster, excluding: Set(initial))
-        let secondReply = TaskChatRouting.nextRecipients([lead, analyst, reviewer], members: roster, excluding: Set(initial + firstReply))
-        let thirdReply = TaskChatRouting.nextRecipients([analyst, reviewer, lead], members: roster,
-                                                        excluding: Set(initial + firstReply + secondReply))
-        #expect(initial == [lead])
-        #expect(firstReply == [analyst])
-        #expect(secondReply == [reviewer])
-        #expect(thirdReply.isEmpty)
-        #expect(TaskChatRouting.nextRecipients([lead], members: roster, excluding: []) == [lead])
+    @Test func directBotMentionCanBringBackAMemberWhoAlreadyReplied() {
+        let initial = [lead: 1, analyst: 1]
+        let leadReply = TaskChatRouting.followUps(in: "@data-analyst: Propose a problem.", from: lead, members: roster,
+                                                  queuedUserReplies: [analyst], scheduledReplies: initial)
+        #expect(leadReply.redirect == [analyst])
+        #expect(leadReply.enqueue.isEmpty)
+
+        let analystReply = TaskChatRouting.followUps(in: "@lead: Solve this independently.\n@lead: Verify it.",
+                                                     from: analyst, members: roster, queuedUserReplies: [],
+                                                     scheduledReplies: initial)
+        #expect(analystReply.redirect.isEmpty)
+        #expect(analystReply.enqueue == [lead])
+        #expect(analystReply.limited.isEmpty)
+    }
+
+    @Test func followsDistinctRequestsAndLimitsBotExchanges() {
+        let reply = "@lead: Check the result.\n@reviewer: Please verify."
+        let plan = TaskChatRouting.followUps(in: reply, from: reviewer, members: roster, queuedUserReplies: [],
+                                             scheduledReplies: [lead: 1])
+        #expect(plan.redirect.isEmpty)
+        #expect(plan.enqueue == [lead])
+
+        let repeated = TaskChatRouting.followUps(in: reply, from: reviewer, members: roster, queuedUserReplies: [],
+                                                 scheduledReplies: [lead: 2])
+        #expect(repeated.enqueue.isEmpty)
+        #expect(repeated.limited == [lead])
+    }
+
+    @Test func recognizesVisibleMentionsWithoutHighlightingLiterals() {
+        let text = """
+        🔍 Ask @Data Analyst and @REVIEWER. The address is lead@example.test.
+        Say `@lead` and @unknown in this example.
+        > Quotes like @lead.
+        ~~~
+        @lead: This is code.
+        ~~~
+        (@lead) is also here.
+        """
+        let ranges = TaskChatRouting.mentionRanges(in: text, members: roster)
+        #expect(ranges.map { String(text[$0]) } == ["@Data Analyst", "@REVIEWER", "@lead"])
     }
 
     @Test func keepsSenderIdentityWhenMessagesAreSaved() throws {

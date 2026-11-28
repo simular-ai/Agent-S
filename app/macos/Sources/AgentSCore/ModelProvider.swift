@@ -5,6 +5,7 @@ import Foundation
 public enum ModelProvider: String, CaseIterable, Identifiable, Codable, Sendable {
     case ollama
     case openRouter = "openrouter"
+    case openAICompatible = "openai-compatible"
     case claudeAccount = "claude-account"
     case codexAccount = "codex-account"
 
@@ -14,6 +15,7 @@ public enum ModelProvider: String, CaseIterable, Identifiable, Codable, Sendable
         switch self {
         case .ollama: "Ollama (on this Mac)"
         case .openRouter: "OpenRouter (cloud)"
+        case .openAICompatible: "OpenAI-compatible endpoint"
         case .claudeAccount: "Use Claude Code account"
         case .codexAccount: "Use Codex account"
         }
@@ -25,8 +27,8 @@ public enum ModelProvider: String, CaseIterable, Identifiable, Codable, Sendable
     public static func allowed(in privacy: PrivacyMode, harness: Harness, computer: CloudComputer?) -> [Self] {
         guard Harness.allowed(in: privacy, computer: computer).contains(harness) else { return [] }
         switch harness {
-        case .claudeCode: return privacy.providers.filter { $0 != .codexAccount }
-        case .codex: return privacy == .thisMac ? [.codexAccount] : privacy.providers.filter { $0 != .claudeAccount }
+        case .claudeCode: return privacy.providers.filter { $0 != .codexAccount && $0 != .openAICompatible }
+        case .codex: return privacy == .thisMac ? [.codexAccount, .openAICompatible] : privacy.providers.filter { $0 != .claudeAccount }
         case .deepSeek: return privacy.providers.filter { !$0.usesAccount }
         case .sai: return []
         }
@@ -60,7 +62,7 @@ public enum ModelProvider: String, CaseIterable, Identifiable, Codable, Sendable
     /// Context Claude Code may fill: small for a local model's window, large for hosted models.
     public var contextTokens: Int {
         switch self {
-        case .ollama: 32_768
+        case .ollama, .openAICompatible: 32_768
         case .openRouter, .claudeAccount, .codexAccount: 200_000
         }
     }
@@ -69,16 +71,16 @@ public enum ModelProvider: String, CaseIterable, Identifiable, Codable, Sendable
     /// local model needs it small (otherwise it compacts every few steps).
     public var maxOutputTokens: Int {
         switch self {
-        case .ollama: 4096
+        case .ollama, .openAICompatible: 4096
         case .openRouter, .claudeAccount, .codexAccount: 16_384
         }
     }
 
-    /// Ollama ignores its placeholder. Live OpenRouter turns use the loopback proxy's token.
+    /// Ollama ignores its placeholder. Proxied turns use the loopback listener's token.
     public var placeholderKey: String {
         switch self {
         case .ollama: "ollama"
-        case .openRouter: "agent-s-proxy"
+        case .openRouter, .openAICompatible: "agent-s-proxy"
         case .claudeAccount, .codexAccount: ""
         }
     }
@@ -165,7 +167,7 @@ public enum PrivacyMode: String, CaseIterable, Identifiable, Codable, Sendable {
     public var providers: [ModelProvider] {
         switch self {
         case .fullyPrivate: [.ollama]
-        case .localVM: [.openRouter, .claudeAccount, .codexAccount]
+        case .localVM: [.openRouter, .openAICompatible, .claudeAccount, .codexAccount]
         case .thisMac, .remote: ModelProvider.allCases
         }
     }

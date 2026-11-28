@@ -7,9 +7,11 @@ struct CodexBoxTools {
     let definitions: [[String: Any]]
     private let names: Set<String>
     private let boxName: String?
+    private let client: BoxMCP
 
-    static func load(boxName: String?) async throws -> Self {
-        let tools = try await BoxMCP.shared.agentTools(box: boxName)
+    static func load(boxName: String?, endpoint: URL?) async throws -> Self {
+        let client = BoxMCP(endpoint: endpoint)
+        let tools = try await client.agentTools(box: boxName)
         var names = Set<String>()
         let definitions = tools.compactMap { tool -> [String: Any]? in
             guard let name = tool["name"] as? String,
@@ -20,7 +22,7 @@ struct CodexBoxTools {
         guard !definitions.isEmpty else {
             throw BoxAccount.Failure(message: "No tools were available for the selected Simular Box.")
         }
-        return Self(definitions: definitions, names: names, boxName: boxName)
+        return Self(definitions: definitions, names: names, boxName: boxName, client: client)
     }
 
     var instructions: String { Box.agentInstructions(boxName: boxName) }
@@ -34,7 +36,7 @@ struct CodexBoxTools {
         let items: [[String: String]]
         let success: Bool
         do {
-            let result = try await BoxMCP.shared.callAgentTool(name, arguments: arguments, box: boxName)
+            let result = try await client.callAgentTool(name, arguments: arguments, box: boxName)
             items = Self.contentItems(result)
             success = result["isError"] as? Bool != true
         } catch {

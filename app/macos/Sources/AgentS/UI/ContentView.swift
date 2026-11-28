@@ -651,6 +651,7 @@ struct ConversationRow: View {
         let model: String
         if config.harness == .sai { model = config.saiModel }
         else if config.provider.usesAccount { model = "Automatic" }
+        else if config.provider == .openAICompatible { model = config.customModel?.model ?? "OpenAI-compatible" }
         else { model = config.provider == .ollama ? config.ollamaModel : config.openRouterModel }
         return "\(config.harness.displayName) · \(model)"
     }

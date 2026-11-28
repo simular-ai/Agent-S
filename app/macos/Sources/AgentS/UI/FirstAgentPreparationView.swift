@@ -159,6 +159,16 @@ struct FirstAgentPreparationView: View {
                     finish(openSandbox: true)
                 }
             }
+        } else if model.provider == .openAICompatible {
+            setupCard(model.activeModel, symbol: "point.3.connected.trianglepath.dotted") {
+                if model.hasCustomModelKey, let custom = model.customModel {
+                    LabeledContent("Base URL", value: custom.baseURL.absoluteString)
+                        .font(.callout).foregroundStyle(.secondary)
+                    Label("Model configured", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                } else {
+                    OpenAICompatibleSettings().id(model.selectedAgentID)
+                }
+            }
         } else {
             setupCard(model.activeModel, symbol: "cloud") {
                 Text("OpenRouter runs this model online.")

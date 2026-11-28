@@ -23,6 +23,7 @@ struct ChatView: View {
     @State private var transcriptViewport: CGSize?
     @State private var showsOpenRouterCatalog = false
     @State private var showsOpenRouterSettings = false
+    @State private var showsCustomModelSettings = false
     @State private var showsOllamaCatalog = false
 
     private enum TranscriptAnchor: Hashable {
@@ -62,7 +63,7 @@ struct ChatView: View {
 
     var body: some View {
         chat
-            .task(id: "\(agent.id)-\(model.harness.rawValue)-\(model.hasSaiKey)") {
+            .task(id: "\(agent.id)-\(model.harness.rawValue)-\(model.saiKeyRevision)") {
                 if model.harness == .sai { await model.refreshSai() }
             }
             .task(id: model.shouldCheckOllamaForChat ? agent.id : nil) {
@@ -100,6 +101,18 @@ struct ChatView: View {
                     .padding(12)
                 }
                 .frame(width: 520, height: 420)
+            }
+            .sheet(isPresented: $showsCustomModelSettings) {
+                VStack(spacing: 0) {
+                    Form { OpenAICompatibleSettings() }.formStyle(.grouped)
+                    Divider()
+                    HStack {
+                        Spacer()
+                        Button("Done") { showsCustomModelSettings = false }.keyboardShortcut(.defaultAction)
+                    }
+                    .padding(12)
+                }
+                .frame(width: 520, height: 300)
             }
             .fileImporter(isPresented: $showsAttachmentPicker, allowedContentTypes: [.data],
                           allowsMultipleSelection: true, onCompletion: attachPickedFiles)
@@ -293,7 +306,7 @@ struct ChatView: View {
 
     private var headerModelName: String {
         let identifier = model.activeModel
-        if model.harness == .sai, let name = model.saiModels.first(where: { $0.id == identifier })?.name {
+        if model.harness == .sai, let name = model.selectedSaiModels.first(where: { $0.id == identifier })?.name {
             return name
         }
         if model.provider == .openRouter, let name = model.openRouterModels.first(where: { $0.id == identifier })?.name,
@@ -376,16 +389,16 @@ struct ChatView: View {
             }
             if model.harness == .sai {
                 Section("Sai computer") {
-                    ForEach(model.saiMachines) { machine in
+                    ForEach(model.selectedSaiMachines) { machine in
                         Button { model.saiMachine = machine.id } label: {
                             let name = machine.name + (machine.online ? "" : " (offline)")
                             if machine.id == model.saiMachine { Label(name, systemImage: "checkmark") } else { Text(name) }
                         }
                     }
-                    if model.saiMachines.isEmpty { Text(model.hasSaiKey ? "No Sai computers" : "Add your Sai key in Settings") }
+                    if model.selectedSaiMachines.isEmpty { Text(model.hasSelectedSaiKey ? "No Sai computers" : "Add your Sai key in Settings") }
                 }
                 Section("Sai model · relative credit cost") {
-                    ForEach(model.saiModels.filter(\.allowed)) { choice in
+                    ForEach(model.selectedSaiModels.filter(\.allowed)) { choice in
                         Button { model.saiModel = choice.id } label: {
                             let title = choice.optionTitle()
                             if choice.id == model.saiModel { Label(title, systemImage: "checkmark") } else { Text(title) }
@@ -399,7 +412,12 @@ struct ChatView: View {
                         Text(model.provider.displayName)
                     } else {
                         ForEach(model.availableProviders) { choice in
-                            Button { model.provider = choice } label: {
+                            Button {
+                                model.provider = choice
+                                if model.provider == .openAICompatible, !model.hasCustomModelKey {
+                                    showsCustomModelSettings = true
+                                }
+                            } label: {
                                 if choice == model.provider { Label(choice.displayName, systemImage: "checkmark") } else { Text(choice.displayName) }
                             }
                         }
@@ -425,6 +443,9 @@ struct ChatView: View {
                         }
                         Button("OpenRouter settings…") { showsOpenRouterSettings = true }
                         Toggle("Request Zero Data Retention (ZDR)", isOn: $model.openRouterRequiresZDR)
+                    } else if model.provider == .openAICompatible {
+                        if let custom = model.customModel { Text(custom.model) }
+                        Button("Configure connection…") { showsCustomModelSettings = true }
                     } else if let notice = model.provider.accountDataNotice {
                         Text("Automatic")
                         if let billing = model.provider.accountBillingLabel { Text(billing) }
@@ -915,10 +936,14 @@ struct ChatView: View {
                 Text("Sai works on your Sai computer").font(.title3.weight(.medium))
                 Text("All in one: Sai's agent, model and cloud computer. Nothing runs on this Mac.")
                     .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 420)
-                if !model.hasSaiKey {
-                    Form { KeySetup.sai(model) }.formStyle(.grouped).frame(maxWidth: 480, maxHeight: 200)
-                } else if model.saiMachines.isEmpty {
-                    if let status = model.saiStatus {
+                if !model.hasSelectedSaiKey {
+                    if agent.config.endpoint == nil {
+                        Form { KeySetup.sai(model) }.formStyle(.grouped).frame(maxWidth: 480, maxHeight: 200)
+                    } else {
+                        Text("Add the endpoint key in this agent’s settings.").foregroundStyle(.secondary)
+                    }
+                } else if model.selectedSaiMachines.isEmpty {
+                    if let status = model.selectedSaiStatus {
                         Text(status).font(.callout).foregroundStyle(.red)
                     } else {
                         ProgressView("Finding your Sai computers…").controlSize(.small)
@@ -926,7 +951,7 @@ struct ChatView: View {
                     Button("Try again") { Task { await model.refreshSai() } }
                 } else {
                     Picker("Computer", selection: $model.saiMachine) {
-                        ForEach(model.saiMachines) { Text($0.name + ($0.online ? "" : " (offline)")).tag($0.id) }
+                        ForEach(model.selectedSaiMachines) { Text($0.name + ($0.online ? "" : " (offline)")).tag($0.id) }
                         if model.saiMachine.isEmpty { Text("Choose…").tag("") }
                     }
                     .frame(maxWidth: 320)
@@ -943,9 +968,12 @@ struct ChatView: View {
                 Text("Working on your Simular Box").font(.title3.weight(.medium))
                 Text("The agent runs in this app and uses only your box’s tools.")
                     .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 420)
-                if !model.hasBoxKey || (model.provider == .openRouter && !model.hasOpenRouterKey) {
+                if !model.hasSelectedBoxKey, agent.config.endpoint != nil {
+                    Text("Add the endpoint key in this agent’s settings.").foregroundStyle(.secondary)
+                }
+                if (!model.hasSelectedBoxKey && agent.config.endpoint == nil) || (model.provider == .openRouter && !model.hasOpenRouterKey) {
                     Form {
-                        if !model.hasBoxKey { KeySetup.box(model) }
+                        if !model.hasSelectedBoxKey, agent.config.endpoint == nil { KeySetup.box(model) }
                         if model.provider == .openRouter, !model.hasOpenRouterKey { KeySetup.openRouter(model) }
                     }
                     .formStyle(.grouped).frame(maxWidth: 480, maxHeight: 260)
@@ -953,9 +981,7 @@ struct ChatView: View {
             } else {
                 let usesOpenRouter = model.provider == .openRouter
                 Text(model.privacy.location.displayName).font(.title3.weight(.medium))
-                Text(usesOpenRouter
-                     ? "The sandbox runs on this Mac. OpenRouter processes model requests."
-                     : "The agent works in a Linux VM on this Mac. Open the computer to watch or take over.")
+                Text(sandboxDescription)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 420)
@@ -964,9 +990,20 @@ struct ChatView: View {
                     Form { KeySetup.openRouter(model) }.formStyle(.grouped).frame(maxWidth: 480, maxHeight: 200)
                 }
             }
+            if model.provider == .openAICompatible, !model.hasCustomModelKey {
+                Button("Configure model connection…") { showsCustomModelSettings = true }
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, agent.config.usesLocalComputer ? 24 : 80)
+    }
+
+    private var sandboxDescription: String {
+        switch model.provider {
+        case .openRouter: "The sandbox runs on this Mac. OpenRouter processes model requests."
+        case .openAICompatible: "The sandbox runs on this Mac. Model requests go to your configured endpoint."
+        default: "The agent works in a Linux VM on this Mac. Open the computer to watch or take over."
+        }
     }
 
     private var sandboxStarterPrompts: some View {

@@ -7,29 +7,37 @@ struct SaiSettings: View {
     @EnvironmentObject private var model: AppModel
     /// Keys are set in the app's Settings; an agent's settings only show one that is missing.
     var showKey = false
-    @State private var key = ""
-    @State private var keyStatus: String?
 
     var body: some View {
         Section("Sai") {
-            if showKey || !hasKey { KeySetup.sai(model) }
-            if let keyStatus { Text(keyStatus).font(.caption).foregroundStyle(.red) }
-            if let status = model.saiStatus { Text(status).font(.caption).foregroundStyle(.red) }
+            if let endpoint = model.agent.config.endpoint {
+                EndpointKeySettings(endpoint: endpoint, hasKey: model.hasSelectedSaiKey) {
+                    Task { await model.refreshSai() }
+                }
+                .id(endpoint)
+            } else if showKey || !model.hasSaiKey {
+                KeySetup.sai(model)
+            }
+            if let status = model.selectedSaiStatus { Text(status).font(.caption).foregroundStyle(.red) }
 
             Picker("Computer", selection: $model.saiMachine) {
-                ForEach(model.saiMachines) { machine in
+                ForEach(model.selectedSaiMachines) { machine in
                     Text("\(machine.name) · \(machine.kind == "own" ? "your \(machine.os ?? "PC")" : "Sai cloud")\(machine.online ? "" : " (offline)")")
                         .tag(machine.id)
                 }
                 Text("This Mac's computer (coming: needs the API path)").tag(SaiAPI.localMachine)
                 if model.saiMachine.isEmpty { Text("None").tag("") }
+                else if model.saiMachine != SaiAPI.localMachine,
+                        !model.selectedSaiMachines.contains(where: { $0.id == model.saiMachine }) {
+                    Text(model.saiMachine).tag(model.saiMachine)
+                }
             }
             Picker("Model", selection: $model.saiModel) {
-                ForEach(model.saiModels) { choice in
+                ForEach(model.selectedSaiModels) { choice in
                     let title = choice.optionTitle()
                     Text(choice.allowed ? title : "\(title) (not on your plan)").tag(choice.id)
                 }
-                if !model.saiModels.contains(where: { $0.id == model.saiModel }) {
+                if !model.selectedSaiModels.contains(where: { $0.id == model.saiModel }) {
                     let title = model.saiModel == "auto" ? "Automatic" : model.saiModel
                     Text("\(title) · Cost unavailable").tag(model.saiModel)
                 }
@@ -38,8 +46,6 @@ struct SaiSettings: View {
             Text("Sai runs tasks on the computer you pick using your Sai plan. Model cost tiers show relative credit costs. Your key stays in this Mac’s Keychain.")
                 .font(.caption).foregroundStyle(.secondary)
         }
-        .task { await model.refreshSai() }
+        .task(id: model.selectedAgentID) { await model.refreshSai() }
     }
-
-    private var hasKey: Bool { model.hasSaiKey }
 }
