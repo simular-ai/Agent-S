@@ -13,8 +13,19 @@ struct ClaudeStreamTests {
         let line = #"{"type":"assistant","message":{"content":[{"type":"text","text":"Opening the site."},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"simulang run open.ts\nmore","description":"Open the site"}}]}}"#
         #expect(ClaudeStream.parse(line: line) == [
             .text("Opening the site."),
-            .toolCall(id: "t1", name: "Bash", summary: "Open the site", detail: "simulang run open.ts\nmore"),
+            .toolCall(id: "t1", name: "Bash", summary: "Open the site", detail: "simulang run open.ts\nmore",
+                      description: "Open the site"),
         ])
+    }
+
+    @Test func keepsStreamedNarrationWhenTheMessageHasAlreadyCalledATool() {
+        var stream = ClaudeStream()
+        _ = stream.consume(line: #"{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}}}"#)
+        #expect(stream.consume(line: #"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"I’ll check the result."}}}"#)
+                == [.textDelta(id: "m1/0", text: "I’ll check the result.")])
+        #expect(stream.consume(line: #"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"git status"}}]}}"#)
+                == [.toolCall(id: "t1", name: "Bash", summary: "git status", detail: "git status")])
+        #expect(stream.consume(line: #"{"type":"stream_event","event":{"type":"message_start","message":{"id":"m2"}}}"#).isEmpty)
     }
 
     @Test func streamsTextBeforeEachCompletedBlock() {
@@ -380,7 +391,7 @@ struct DeepSeekTests {
         let shell = command.remoteShell
         #expect(shell.contains("dsh --profile headless --patch /home/sai/.dsh/agent-s.patch.yml --json 'hi' </dev/null"))
         #expect(shell.contains("> AGENTS.md"))
-        #expect(shell.contains(#"bash(command: "web snapshot", description: "web snapshot")"#))
+        #expect(shell.contains(#"bash(command: "web snapshot", description: "Inspect the current webpage")"#))
         #expect(shell.contains("DSH_TELEMETRY_MODE=DISABLED AGENT_S_PROXY_KEY='ollama'"))
         // Nothing goes to DeepSeek: no session-log upload, telemetry or DeepSeek web search.
         for plugin in ["session-log-deepseek", "session-telemetry-otel", "web-search-deepseek"] {
@@ -406,7 +417,8 @@ struct DeepSeekTests {
         #expect(DeepSeekStream.parse(line: #"{"type":"session","sessionId":"session-1","cwd":"/home/sai/work"}"#)
                 == [.started(sessionId: "session-1", model: nil)])
         #expect(DeepSeekStream.parse(line: #"{"type":"tool_call","callId":"c1","tool":"bash","input":{"command":"web open https://x.com","description":"Open X"}}"#)
-                == [.toolCall(id: "c1", name: "bash", summary: "web open https://x.com", detail: "web open https://x.com")])
+                == [.toolCall(id: "c1", name: "bash", summary: "web open https://x.com", detail: "web open https://x.com",
+                              description: "Open X")])
         #expect(DeepSeekStream.parse(line: #"{"type":"tool_result","callId":"c1","status":"error","result":"Error: nope"}"#)
                 == [.toolResult(id: "c1", output: "Error: nope", isError: true)])
         #expect(DeepSeekStream.parse(line: #"{"type":"text","text":"Done."}"#) == [.text("Done.")])

@@ -133,12 +133,18 @@ struct NewAgentSheet: View {
                                 ForEach(CloudComputer.allCases) { Text($0.displayName).tag($0) }
                             }
                             .pickerStyle(.segmented)
+                            if activeEndpoint?.usesProduction == true {
+                                CloudTrialCreditsNote()
+                            }
                             Text(computer == .sai
                                  ? "Connect your Sai account to use its agent, model, and computer."
                                  : "Choose the harness and model provider. The harness runs on your Mac and uses only your Box’s tools.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         if computer == .box {
+                            if isBoxOnboarding && boxEndpoint.usesProduction {
+                                CloudTrialCreditsNote("Free trial credits for Simular Box")
+                            }
                             endpointFields($boxEndpoint)
                             if isBoxOnboarding && boxEndpoint.usesProduction {
                                 Link("Open Box dashboard", destination: Box.portal)
@@ -376,6 +382,9 @@ struct NewAgentSheet: View {
             saiEndpoint = updated
         })
         return Section("Sai") {
+            if isCloudOnboarding && saiEndpoint.usesProduction {
+                CloudTrialCreditsNote("Free trial credits for Sai Computer")
+            }
             endpointFields(draft)
             if saiEndpoint.usesProduction {
                 if isCloudOnboarding {

@@ -32,7 +32,8 @@ struct CodexBoxTools {
             return ["success": false, "contentItems": [["type": "inputText", "text": "That Box tool is unavailable."]]]
         }
         onEvent(.toolCall(id: id, name: name, summary: ClaudeStream.summarize(tool: name, input: arguments),
-                          detail: ToolActivity.detail(input: arguments)))
+                          detail: ToolActivity.detail(input: arguments),
+                          description: arguments["description"] as? String))
         let items: [[String: String]]
         let success: Bool
         do {

@@ -103,10 +103,16 @@ public enum TaskChatRouting {
 
     /// Nil means an explicit mention could not be resolved. An unaddressed message goes to the roster.
     public static func userRecipients(in text: String, members: [TaskChatMember], reservedHandles: Set<String> = []) -> [UUID]? {
+        guard let recipients = addressedRecipients(in: text, members: members, reservedHandles: reservedHandles) else { return nil }
+        return recipients.isEmpty ? nextRecipients(members.map(\.id), members: members, excluding: []) : recipients
+    }
+
+    /// Distinct explicit addresses in mention order. An empty result leaves the choice to the caller.
+    public static func addressedRecipients(in text: String, members: [TaskChatMember], reservedHandles: Set<String> = []) -> [UUID]? {
         let mentions = mentions(in: text, members: members, reservedHandles: reservedHandles)
         let recipients = mentions.compactMap(\.id)
         guard recipients.count == mentions.count else { return nil }
-        return nextRecipients(mentions.isEmpty ? members.map(\.id) : recipients, members: members, excluding: [])
+        return nextRecipients(recipients, members: members, excluding: [])
     }
 
     public static func mentionRanges(in text: String, members: [TaskChatMember],

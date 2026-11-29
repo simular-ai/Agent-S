@@ -67,7 +67,10 @@ final class DeepSeekTurn {
         Box.agentInstructions(boxName: boxName) + "\nDeepSeek lists these tools with the mcp__box__ prefix."
     }
 
-    static var macInstructions: String { MacAgent.instructions(macToolPath: MacAccess.macTool) }
+    static var macInstructions: String {
+        MacAgent.instructions(macToolPath: MacAccess.macTool)
+            + "\nFill in the description argument for each Mac command. \(AgentInstructions.actionDescription)"
+    }
 
     static var isAvailable: Bool { DeepSeekInstallation.current != nil }
 
@@ -493,14 +496,18 @@ final class DeepSeekRuntime {
     private static let macTool: [String: Any] = [
         "name": "mac_command",
         "description": "Run a shell command on this Mac with the person's approval.",
-        "inputSchema": ["type": "object", "properties": ["command": ["type": "string"]],
-                        "required": ["command"], "additionalProperties": false],
+        "inputSchema": ["type": "object", "properties": [
+            "command": ["type": "string"],
+            "description": ["type": "string", "description": AgentInstructions.actionDescription],
+        ], "required": ["command"], "additionalProperties": false],
     ]
 
     private func callMacTool(_ arguments: [String: Any]) async throws -> [String: Any] {
         // Only a running message can act on the Mac, and only with its own approval.
         guard let turn, let approve = turn.approveMac, !stopping else { throw DeepSeekFailure("No message is running.") }
-        guard let command = arguments["command"] as? String, arguments.count == 1,
+        guard let command = arguments["command"] as? String,
+              arguments.keys.allSatisfy({ $0 == "command" || $0 == "description" }),
+              arguments["description"] == nil || arguments["description"] is String,
               !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !command.contains("\0") else {
             throw DeepSeekFailure("The Mac command is missing or invalid.")
         }

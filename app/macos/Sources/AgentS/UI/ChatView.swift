@@ -308,26 +308,22 @@ struct ChatView: View {
     private func headerMenus(modelName: String, compact: Bool = false) -> some View {
         HStack(spacing: 8) {
             modelPill(title: modelName, compact: compact).layoutPriority(1)
-            if !model.privacy.usesLocalComputer {
-                approvalMenu(compact: compact).fixedSize()
-            }
+            approvalMenu(compact: compact).fixedSize()
         }
     }
 
     private func approvalMenu(compact: Bool) -> some View {
-        let asksBeforeTasks = model.computer == .box
-        let askTitle = asksBeforeTasks ? "Ask before each task" : "Ask for approval"
-        let scope = if model.harness == .sai {
+        let scope = if model.privacy.usesLocalComputer {
+            "Controls whether to confirm before starting a sandbox run."
+        } else if model.harness == .sai {
             "Applies when a new Sai task starts."
-        } else if asksBeforeTasks {
+        } else if model.computer == .box {
             "Controls whether to confirm before starting a task."
         } else {
             "Controls whether to ask before Mac actions."
         }
-        return ChatApprovalMenu(enabled: Binding(
-            get: { agent.autoApproveActions },
-            set: { agent.setAutoApproveActions($0) }
-        ), askTitle: askTitle, scope: scope, compact: compact)
+        return ChatApprovalMenu(selection: agent.autoApproveActions, scope: scope, compact: compact,
+                                onSelect: agent.setAutoApproveActions)
         .disabled(agent.isStopping)
     }
 
@@ -1007,30 +1003,39 @@ struct ChatView: View {
 }
 
 struct ChatApprovalMenu: View {
-    @Binding var enabled: Bool
-    let askTitle: String
+    let selection: Bool?
     let scope: String
     let compact: Bool
+    let onSelect: (Bool) -> Void
 
     var body: some View {
-        let mode = enabled ? "Auto-approve" : askTitle
+        let autoApproves = selection == true
+        let mode = selection.map { $0 ? "Auto approve" : "Ask for approval" }
         Menu {
-            Picker("Approvals", selection: $enabled) {
-                Text(askTitle).tag(false)
-                Text("Auto-approve").tag(true)
-            }
-            .pickerStyle(.inline)
+            approvalOption("Ask for approval", autoApprove: false)
+            approvalOption("Auto approve", autoApprove: true)
         } label: {
-            ChatHeaderMenuLabel(title: compact ? nil : (enabled ? "Auto-approve" : "Ask first"),
-                                icon: enabled ? "checkmark.shield" : "shield", active: enabled, compact: compact)
+            ChatHeaderMenuLabel(title: compact ? nil : (mode ?? "Approvals"),
+                                icon: autoApproves ? "checkmark.shield" : "shield", active: autoApproves, compact: compact)
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .modifier(ChatButtonHover())
         .accessibilityLabel("Approvals")
-        .accessibilityValue(mode)
-        .help("\(mode)\n\(scope)")
+        .accessibilityValue(mode ?? "Settings vary by computer")
+        .help(mode.map { "\($0)\n\(scope)" } ?? scope)
+    }
+
+    private func approvalOption(_ title: String, autoApprove: Bool) -> some View {
+        Button { onSelect(autoApprove) } label: {
+            if selection == autoApprove {
+                Label(title, systemImage: "checkmark")
+            } else {
+                Text(title)
+            }
+        }
+        .accessibilityAddTraits(selection == autoApprove ? [.isSelected] : [])
     }
 }
 

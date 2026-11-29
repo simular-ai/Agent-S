@@ -136,7 +136,25 @@ struct ToolActivityTests {
         #expect(ToolActivity.activityTitle(tool: "Shell", summary: "mac type 9 'example private text'") == "Type in a Mac app")
         #expect(ToolActivity.activityTitle(tool: "Shell", summary: "PRIVATE_TOKEN=sample git status") == "Run a terminal command")
         #expect(ToolActivity.activityTitle(tool: "Shell", summary: "git status && rm /tmp/example") == "Run a terminal command")
-        #expect(ToolActivity.activityTitle(tool: "Shell", summary: "python script.py") == "Run a terminal command")
-        #expect(ToolActivity.activityTitle(tool: "Shell", summary: "python3 -c 'print(42)'") == "Run a terminal command")
+        #expect(ToolActivity.activityTitle(tool: "Shell", summary: "python script.py") == "Run Python")
+        #expect(ToolActivity.activityTitle(tool: "Shell", summary: "python3 -c 'print(42)'") == "Run Python")
+    }
+
+    @Test func usesActionDescriptionsAndNamesToolsWithoutDisplayingSensitiveInput() {
+        #expect(ToolActivity.activityTitle(tool: "Bash", summary: "curl example.test", detail: "curl example.test",
+                                           description: "check the service response") == "Check the service response")
+        #expect(ToolActivity.activityTitle(tool: "Bash", summary: "git status", detail: "git status",
+                                           description: "Run a terminal command") == "Check Git status")
+        #expect(ToolActivity.activityTitle(tool: "Bash", summary: "web type e21 'sample private input'",
+                                           description: "Type sample private input") == "Type on the webpage")
+        #expect(ToolActivity.activityTitle(tool: "mcp__box__computer_act", summary: "Type 1234",
+                                           description: "Type 1234") == "Use the computer")
+        #expect(ToolActivity.activityTitle(tool: "mcp__box__desk", summary: "Submit 1234",
+                                           description: "Confirm 1234") == "Use the computer")
+        #expect(ToolActivity.activityTitle(tool: "mcp__box__network_status", summary: "Tool") == "Network status")
+        #expect(ToolActivity.activityTitle(tool: "browser_fetch", summary: "Read the report",
+                                           description: "Read the report") == "Read the report")
+        #expect(ToolActivity.toolLabel("Bash") == "Bash")
+        #expect(ToolActivity.toolLabel("mcp__box__browser_fetch") == "Browser")
     }
 }

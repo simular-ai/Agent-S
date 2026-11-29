@@ -27,9 +27,16 @@ public struct MemoryWire: Sendable {
         let block: Int
     }
 
+    private struct StreamBlock: Sendable {
+        let id: String
+        let activity: Int
+    }
+
     private let nonce = UUID().uuidString.lowercased()
     private var segments: [[TextBlock]] = [[]]
     private var indices: [String: Position] = [:]
+    private var streamBlocks: [String: StreamBlock] = [:]
+    private var activity = 0
     private var finished = false
 
     private var opening: String { Self.reservedPrefix + nonce + ">" }
@@ -66,15 +73,22 @@ public struct MemoryWire: Sendable {
         case let .text(text):
             return update(id: "memory-wire/\(nonce)/\(indices.count)", text: text, append: false)
         case let .textDelta(id, text):
-            return update(id: id, text: text, append: true)
+            guard !text.isEmpty else { return [] }
+            let visibleID = streamID(for: id, isDelta: true)
+            return update(id: visibleID, text: text, append: true)
         case let .textSnapshot(id, text):
-            return update(id: id, text: text, append: false)
+            let visibleID = streamID(for: id, isDelta: false)
+            return update(id: visibleID, text: text, append: false)
         case let .finished(result, isError, costUSD):
             let visible = result.map(Self.visibleText)
             return [.finished(result: visible, isError: isError, costUSD: costUSD)]
         case .userInputReceived:
+            activity += 1
             return endTextSegment()
-        case .toolCall, .toolResult:
+        case let .toolCall(_, name, _, _, _):
+            if name != "EndConversation" { activity += 1 }
+            return endTextSegment() + [event]
+        case .toolResult:
             return endTextSegment() + [event]
         default:
             return [event]
@@ -91,7 +105,25 @@ public struct MemoryWire: Sendable {
         let operations = segments[last].contains(where: \.truncatedTrailer) ? nil : proposal(in: text)
         segments.removeAll()
         indices.removeAll()
+        streamBlocks.removeAll()
         return Completion(events: events, operations: operations)
+    }
+
+    private mutating func streamID(for sourceID: String, isDelta: Bool) -> String {
+        guard let block = streamBlocks[sourceID] else {
+            streamBlocks[sourceID] = StreamBlock(id: sourceID, activity: activity)
+            return sourceID
+        }
+        // A final snapshot can arrive after the tool row. Update the message it closes.
+        guard isDelta, block.activity != activity, let position = indices[block.id] else { return block.id }
+
+        // Keep filtering a possible trailer even if this provider reuses the stream ID after a tool.
+        let raw = rawText(in: position.segment)
+        let hasClosedTrailer = !segments[position.segment].contains(where: \.truncatedTrailer) && proposal(in: raw) != nil
+        let canSplit = Self.cutoff(in: raw, final: false).visibleBytes == raw.utf8.count || hasClosedTrailer
+        let id = canSplit ? "memory-wire/\(nonce)/stream/\(indices.count)" : block.id
+        streamBlocks[sourceID] = StreamBlock(id: id, activity: activity)
+        return id
     }
 
     private mutating func update(id: String, text: String, append: Bool) -> [ClaudeEvent] {

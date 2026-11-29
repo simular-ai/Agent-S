@@ -189,9 +189,9 @@ the same version.
 - **Sandbox on This Mac** agents share the guest, browser, and files. The guest can reach the internet,
   shares the clipboard, and can read and write the app's shared folder at
   `~/Library/Application Support/Agent S/share` (`/mnt/sai` in the VM).
-  Sending a message starts the task in the VM. Harness commands run there without
-  per-tool approval. Sandbox CLI sign-ins live in the guest and are accessible to
-  other agents using that sandbox.
+  Sending a message starts the task in the VM by default. Choose **Ask for approval**
+  in the chat header to confirm future sandbox runs before they start. Sandbox CLI
+  sign-ins live in the guest and are accessible to other agents using that sandbox.
 - **This Mac** uses the Mac's apps, Terminal, and files with approvals for actions.
 - Hosted providers receive prompts and tool results sent to the model, which can include
   web pages, file contents, and screenshots. Agent S stores the OpenRouter key in the
@@ -216,16 +216,13 @@ the same version.
 
 ### Regression check for approvals
 
-Commit `357d798` added a task-start prompt to the shared local VM send path.
-A direct **Send** in **Sandbox on This Mac** authorizes that turn for every harness.
-Keep confirmation for Simular Box task starts and approval for This Mac actions
-in their respective paths.
-
-When changing approvals, send a message to a sandbox agent using Codex, DeepSeek,
-and Claude Code. Each should start without an approval card, including agents with
-a saved **Ask first** preference. Check that **Ask first** on Simular Box still asks
-before starting a task and **Ask for approval** on This Mac still asks before an
-action such as opening an app.
+For Codex, DeepSeek, and Claude Code in **Sandbox on This Mac**, check that **Send**
+starts a run directly with the default **Auto approve** setting, including in older
+chats. Choose **Ask for approval**, send again, and check that the run waits for
+confirmation. Confirm that **Auto approve** clears a pending run confirmation and
+persists for future runs. In a group chat, the group's choice applies to new runs.
+Check that **Ask for approval** on Simular Box still confirms the task start and
+that on This Mac it asks before an action such as opening an app.
 
 ## Publishing
 

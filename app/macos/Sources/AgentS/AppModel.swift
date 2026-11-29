@@ -333,10 +333,10 @@ final class AppModel: ObservableObject {
     }
 
     private func resetCloudApprovals(for computer: CloudComputer?, endpoint: String?) {
+        guard let computer else { return }
         for session in agents where session.config.computer == computer && session.config.endpoint == endpoint {
             session.setAutoApproveActions(false)
         }
-        guard let computer else { return }
         taskChats.resetCloudApprovals(for: computer, endpoint: endpoint)
         let url = endpoint.flatMap(URL.init(string:))
         switch groupComputerControl?.computer {
@@ -1504,7 +1504,7 @@ final class AppModel: ObservableObject {
     /// Why a message can't be sent, for the composer.
     var chatBlocker: String? { chatBlocker(for: agent) }
 
-    private func chatBlocker(for session: AgentSession) -> String? {
+    func chatBlocker(for session: AgentSession) -> String? {
         computerChatBlocker(for: session) ?? (session.config.harness == .sai ? nil : modelBlocker(for: session))
     }
 

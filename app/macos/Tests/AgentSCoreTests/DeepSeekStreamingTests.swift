@@ -33,12 +33,46 @@ struct DeepSeekStreamingTests {
                 [.textSnapshot(id: "session:2", text: "Complete")])
     }
 
+    @Test func keepsAssistantNarrationBeforeTheDescribedToolCall() {
+        var stream = DeepSeekStream()
+        let lines = [
+            #"{"type":"agent_s_text_stream","id":"session:1"}"#,
+            #"{"type":"agent_s_text_delta","id":"session:1","text":"I’ll check the open pull requests."}"#,
+            #"{"type":"text","text":"I’ll check the open pull requests."}"#,
+            #"{"type":"agent_s_text_snapshot","id":"session:1","text":"I’ll check the open pull requests."}"#,
+            #"{"type":"tool_call","callId":"c1","tool":"bash","input":{"command":"gh pr list --state open","description":"List open pull requests"}}"#,
+        ]
+        #expect(lines.flatMap { stream.consume(line: $0) } == [
+            .textDelta(id: "session:1", text: "I’ll check the open pull requests."),
+            .textSnapshot(id: "session:1", text: "I’ll check the open pull requests."),
+            .toolCall(id: "c1", name: "bash", summary: "gh pr list --state open", detail: "gh pr list --state open",
+                      description: "List open pull requests"),
+        ])
+    }
+
+    @Test func keepsCommandsWhenActivityDescriptionIsMissingOrMalformed() {
+        let command = "gh pr list --state open"
+        for description in ["", "\n  ", "List requests\nSecond line", String(repeating: "a", count: 121)] {
+            var stream = DeepSeekStream()
+            #expect(stream.consume(object: ["type": "tool_call", "callId": "c1", "tool": "bash",
+                                             "input": ["command": command, "description": description]]) ==
+                    [.toolCall(id: "c1", name: "bash", summary: command, detail: command)])
+        }
+    }
+
     @Test func bundlesTheSamePluginForExistingGuestsAndBox() {
         let path = "./" + DeepSeekStreamingPlugin.filename
         let guest = DeepSeekCommand(prompt: "Hello", resume: nil, model: "gemma4")
         #expect(guest.patch.contains("name: " + path))
         #expect(guest.remoteShell.contains("> ~/.dsh/" + DeepSeekStreamingPlugin.filename))
         #expect(DeepSeekBoxProfile.patch.contains("name: " + path))
+    }
+
+    @Test func asksForShortDescriptionsInTheGuestBashExamples() {
+        let instructions = AgentInstructions.text(for: .deepSeek)
+        #expect(instructions.contains(AgentInstructions.actionDescription))
+        #expect(instructions.contains(#"bash(command: "web snapshot", description: "Inspect the current webpage")"#))
+        #expect(AgentInstructions.text(for: .claudeCode).contains(#"Bash(command: "web snapshot", description: "Inspect the current webpage")"#))
     }
 
     @Test func makesSteeringAnExplicitOptInForGuestCommands() {

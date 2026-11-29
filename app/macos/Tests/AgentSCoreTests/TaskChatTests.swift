@@ -65,6 +65,13 @@ struct TaskChatTests {
         #expect(TaskChatRouting.userRecipients(in: "@lead,@reviewer", members: roster) == [lead, reviewer])
     }
 
+    @Test func distinguishesUnaddressedMessagesFromExplicitAndInvalidAddresses() {
+        #expect(TaskChatRouting.addressedRecipients(in: "Check `@lead` and test@example.test.", members: roster) == [])
+        #expect(TaskChatRouting.addressedRecipients(in: "@reviewer and @Data Analyst and @reviewer", members: roster)
+                == [reviewer, analyst])
+        #expect(TaskChatRouting.addressedRecipients(in: "@reviewer and @unknown", members: roster) == nil)
+    }
+
     @Test func refusesUnknownAndAmbiguousExplicitMentions() {
         #expect(TaskChatRouting.userRecipients(in: "Ask @unknown.", members: roster) == nil)
         #expect(TaskChatRouting.userRecipients(in: "Ask @lead and @unknown.", members: roster) == nil)
