@@ -689,9 +689,9 @@ final class AppModel: ObservableObject {
         selectedAgentID = UUID()
         needsFirstAgentSetup = isFreshInstallation
         loadAgents()
-        let saved = (UserDefaults.standard.string(forKey: "selectedAgent")
-            ?? UserDefaults(suiteName: GuestFiles.legacy[0].0)?.string(forKey: "selectedAgent"))
-            .flatMap(UUID.init(uuidString:))
+        let saved = (UserDefaults.standard.string(forKey: "selectedAgent") ?? GuestFiles.legacy.first.flatMap { identity in
+            UserDefaults(suiteName: identity.0)?.string(forKey: "selectedAgent")
+        }).flatMap(UUID.init(uuidString:))
         if let pending = try? String(contentsOf: firstAgentPreparationFile, encoding: .utf8),
            let id = UUID(uuidString: pending),
            agents.contains(where: { $0.id == id && $0.config.usesLocalComputer }) {

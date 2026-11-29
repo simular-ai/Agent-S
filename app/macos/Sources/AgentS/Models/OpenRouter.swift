@@ -8,7 +8,7 @@ import AgentSCore
 enum OpenRouter {
     static let api = URL(string: "https://openrouter.ai/api")!
     /// Where the proxy listens on the Mac (loopback only).
-    static let proxyPort: UInt16 = 11435
+    static let proxyPort: UInt16 = AppIdentity.isDevelopment ? 11436 : 11435
 
     /// A few good starting points; any model id from openrouter.ai/models works.
     static let suggested = [

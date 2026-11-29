@@ -19,15 +19,19 @@ Simular Box. Each agent has its own conversation and can pick up where it left o
 ## Build and run
 
 Agent S requires an Apple Silicon Mac with macOS 14 or later. To build from source, install
-Xcode with Swift 6.2 or later and Go 1.26 or later. Build and open the app from the repository root.
+Xcode with Swift 6.2 or later and Go 1.26 or later. Build and open Agent S Dev from the repository root.
 
 ```sh
 cd app/macos
 ./scripts/bundle.sh
-open "build/Agent S.app"
+open "build/Agent S Dev.app"
 ```
 
-The build script signs the app for local development by default. It also bundles the
+Agent S Dev has a black icon and uses its own settings, Keychain entries, and sandbox in
+`~/Library/Application Support/Agent S Dev`. You can run it alongside the released Agent S
+in Applications.
+
+The build script signs Agent S Dev for local development by default. It also bundles the
 DeepSeek Harness runtime: on the first build, `scripts/vendor-deepseek.sh` downloads the pinned
 Node.js release and installs the packages in `DeepSeekRuntime/package-lock.json`, so that build
 needs network access. Run `./scripts/test.sh` from `app/macos/` to run the Swift test suite, and
@@ -35,8 +39,8 @@ needs network access. Run `./scripts/test.sh` from `app/macos/` to run the Swift
 servers. After updating DeepSeek Harness in `DeepSeekRuntime/package.json`, regenerate the lock
 file and run `./scripts/vendor-deepseek.sh --trace` to update the list of packages Agent S ships.
 
-Closing the last window keeps Agent S, active turns, and the VM running. Click Agent S in
-the Dock to reopen the window, or use **Quit Agent S** to exit the app.
+Closing the last window keeps the app, active turns, and the VM running. Click the app in
+the Dock to reopen the window, or choose **Quit** from its app menu.
 
 The distributed app checks for updates automatically. Choose **Agent S → Check for Updates…** to
 check manually. To upgrade from v0.3.3, quit Agent S and use the new DMG to replace the app
@@ -260,7 +264,7 @@ SIGN_IDENTITY='Developer ID Application: Your Organization (TEAMID)' \
   SPARKLE_PUBLIC_ED_KEY="$sparkle_public_key" ./scripts/release.sh
 ```
 
-The script builds and signs the app and disk image, submits the DMG to Apple, and staples
+The script builds and signs the production `Agent S.app` and disk image, submits the DMG to Apple, and staples
 the approved ticket. It writes the versioned DMG and SHA-256 checksum to `build/`.
 [Apple's notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
 

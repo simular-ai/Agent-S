@@ -1,7 +1,6 @@
 #!/bin/sh
-# Builds Agent S.app into ./build, signed with the virtualization entitlement, with the DeepSeek
-# Harness runtime from scripts/vendor-deepseek.sh: Node in Contents/Helpers, its packages in
-# Contents/Resources/DeepSeek, every Mach-O signed with the app's identity.
+# Builds Agent S Dev.app in ./build with the virtualization entitlement and bundled DeepSeek
+# Harness runtime. release.sh selects the separate production bundle.
 # Signed with the local "Agent S Development" certificate when it exists (scripts/make-signing-cert.sh),
 # so the Keychain's "Always Allow" lasts across builds; otherwise ad hoc (macOS asks again after
 # every build). For distribution, sign with a Developer ID and notarize instead (see README).
@@ -11,8 +10,41 @@ CONFIG=${1:-release}
 if [ "$#" -gt 0 ]; then shift; fi
 
 APP_INFO=Resources/Info.plist
-if [ -n "${SPARKLE_PUBLIC_ED_KEY:-}" ]; then
-  # Configure updates before building. An ordinary local build has no update feed.
+APP_ICON=Resources/AppIcon.icns
+APP_VARIANT=${AGENT_S_VARIANT:-dev}
+case "$APP_VARIANT" in
+  dev)
+    APP="build/Agent S Dev.app"
+    APP_ICON=Resources/DevAppIcon.icns
+    APP_INFO=build/Info-Dev.plist
+    mkdir -p build
+    python3 -I - Resources/Info.plist "$APP_INFO" <<'PYTHON'
+import plistlib
+import sys
+from pathlib import Path
+
+source, destination = map(Path, sys.argv[1:])
+info = plistlib.loads(source.read_bytes())
+bundle_id = info["CFBundleIdentifier"]
+info.update(CFBundleIdentifier=bundle_id + ".dev", CFBundleName="Agent S Dev",
+            CFBundleDisplayName="Agent S Dev")
+for exported_type in info.get("UTExportedTypeDeclarations", []):
+    identifier = exported_type["UTTypeIdentifier"]
+    if identifier.startswith(bundle_id + "."):
+        exported_type["UTTypeIdentifier"] = info["CFBundleIdentifier"] + identifier[len(bundle_id):]
+destination.write_bytes(plistlib.dumps(info, sort_keys=False))
+PYTHON
+    ;;
+  release)
+    APP="build/Agent S.app"
+    ;;
+  *)
+    echo "AGENT_S_VARIANT must be dev or release." >&2
+    exit 1
+    ;;
+esac
+
+if [ "$APP_VARIANT" = release ] && [ -n "${SPARKLE_PUBLIC_ED_KEY:-}" ]; then
   mkdir -p build
   APP_INFO=build/Info-Sparkle.plist
   python3 -I - Resources/Info.plist "$APP_INFO" "$SPARKLE_PUBLIC_ED_KEY" \
@@ -66,13 +98,13 @@ MINIMUM_OS=$(plutil -extract LSMinimumSystemVersion raw -o - Resources/Info.plis
 set -- "$@" -Xlinker -platform_version -Xlinker macos -Xlinker "$MINIMUM_OS" -Xlinker "$SDK_VERSION"
 swift build -c "$CONFIG" "$@"
 BIN_DIR=$(swift build -c "$CONFIG" "$@" --show-bin-path)
-APP="build/Agent S.app"
 SPARKLE_FRAMEWORK="$APP/Contents/Frameworks/Sparkle.framework"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp "$BIN_DIR/AgentS" "$APP/Contents/MacOS/AgentS"
 cp "$APP_INFO" "$APP/Contents/Info.plist"
-cp Resources/AppIcon.icns Resources/ThirdPartyNotices.txt Resources/Sparkle-LICENSE "$APP/Contents/Resources/"
+cp "$APP_ICON" "$APP/Contents/Resources/AppIcon.icns"
+cp Resources/ThirdPartyNotices.txt Resources/Sparkle-LICENSE "$APP/Contents/Resources/"
 # Versioned frameworks use symlinks to expose their executable and resources.
 ditto "$BIN_DIR/Sparkle.framework" "$SPARKLE_FRAMEWORK"
 cp ../../LICENSE "$APP/Contents/Resources/LICENSE"

@@ -632,7 +632,8 @@ struct ConversationRow: View {
 
     private var dragType: UTType {
         // A separate drag type for each computer group limits which rows accept a drop.
-        UTType(exportedAs: "ai.simular.agent-s.sidebar-agent.\(session.config.privacy.location.rawValue.lowercased())", conformingTo: .data)
+        UTType(exportedAs: "\(AppIdentity.bundleIdentifier).sidebar-agent.\(session.config.privacy.location.rawValue.lowercased())",
+               conformingTo: .data)
     }
 
     private func dragItem() -> NSItemProvider {

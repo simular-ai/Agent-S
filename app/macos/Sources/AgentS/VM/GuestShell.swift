@@ -17,7 +17,7 @@ struct GuestShell {
     func address() -> String? {
         if forwardedSSHPort != nil { return "127.0.0.1" }
         guard let leases = try? String(contentsOfFile: GuestNetwork.leasesPath, encoding: .utf8) else { return nil }
-        return GuestNetwork.address(for: mac, hostname: GuestSetup.hostname, inLeases: leases)
+        return GuestNetwork.address(for: mac, hostname: files.hostname, inLeases: leases)
     }
 
     /// Waits for the guest to have an address and answer SSH.

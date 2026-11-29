@@ -14,7 +14,7 @@ if [ -e "build/$name" ] || [ -e "build/$name.sha256" ]; then
   exit 1
 fi
 
-SIGN_TIMESTAMP=1 ./scripts/bundle.sh release "$@"
+AGENT_S_VARIANT=release SIGN_TIMESTAMP=1 ./scripts/bundle.sh release "$@"
 app="build/Agent S.app"
 if [ "$(lipo -archs "$app/Contents/MacOS/AgentS")" != arm64 ]; then
   echo "Build the release with an arm64 Xcode toolchain." >&2
