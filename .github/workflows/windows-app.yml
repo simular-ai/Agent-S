@@ -20,6 +20,7 @@ jobs:
       - name: API and stream contract tests (no credentials)
         run: dotnet run --project app/windows/AgentS.Core.Tests -c Release
       - name: Publish native WinUI app
+        id: publish
         run: |
           dotnet publish app/windows/AgentS.Windows -c Release -p:Platform=x64 -r win-x64 -o "${{ runner.temp }}/agent-s-windows"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -87,6 +88,7 @@ jobs:
           $second = Join-Path $env:RUNNER_TEMP 'installer-second'
           ./app/windows/scripts/installer-smoke.ps1 -Setup (Join-Path $first 'AgentS-Windows-x64-Setup.exe') -UpgradeSetup (Join-Path $second 'AgentS-Windows-x64-Setup.exe') -EvidenceDirectory (Join-Path $env:RUNNER_TEMP 'agent-s-evidence/installer') -Development
       - name: Native chat layout smoke test (no credentials)
+        if: ${{ !cancelled() && steps.publish.outcome == 'success' }}
         timeout-minutes: 3
         shell: powershell
         run: |
