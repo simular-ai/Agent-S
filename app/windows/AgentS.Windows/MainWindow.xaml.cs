@@ -1623,15 +1623,14 @@ public sealed partial class MainWindow : Window
             await WaitWhilePaused(cancellation);
             if (pcTurnOwner != owner || !running || stopRequested || cancellation.IsCancellationRequested) { answer.TrySetResult(false); return; }
             bool uiWork = ThisPcAgent.IsUICommand(request.Tool, request.Input, ThisPcRunner.PcToolPath);
-            // Looking runs without asking; so does the rest of a turn the person approved as a whole.
-            if (ThisPcAgent.IsLookOnly(request.Tool, request.Input, ThisPcRunner.PcToolPath) || approveRestOfTurn)
+            if (approveRestOfTurn)
             {
                 // Working in the PC's apps keeps the Agent Activity window on top, as on macOS.
                 if (uiWork) ShowActivity(owner, manual: false);
                 answer.TrySetResult(true);
                 return;
             }
-            var entry = new ChatEntry { Role = "Needs you", Text = ShortPc(ThisPcAgent.Describe(request.Tool, request.Input)) };
+            var entry = new ChatEntry { Role = "Needs you", Text = ThisPcAgent.Describe(request.Tool, request.Input) };
             entry.LocalAnswer = allowed => answer.TrySetResult(allowed);
             Add(owner, entry);
             // An approval for app work opens the window too, so the person can answer next to the app.

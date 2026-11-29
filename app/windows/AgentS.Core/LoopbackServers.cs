@@ -107,35 +107,6 @@ public abstract class LoopbackServer : IDisposable
 public sealed record ApprovalRequest(string Agent, string Tool, JsonElement Input);
 
 /// <summary>
-/// Listens on the PC's loopback for Claude Code's PreToolUse hook. Each request is one tool use; the
-/// answer ("allow" or "deny") comes from <c>decide</c>, which shows it to the person.
-/// </summary>
-public sealed class ApprovalServer(Func<ApprovalRequest, CancellationToken, Task<bool>> decide) : LoopbackServer
-{
-    protected override async Task Serve(NetworkStream stream, CancellationToken cancellation)
-    {
-        var request = await LoopbackRequest.Read(stream, 4 << 20, cancellation);
-        if (request is null) return;
-        if (request.Method != "POST" || request.Path != "/approve" || request.Token != Token)
-        {
-            await LoopbackRequest.Respond(stream, 403, "deny", cancellation: cancellation);
-            return;
-        }
-        bool allowed = false;
-        try
-        {
-            using var document = JsonDocument.Parse(request.Body);
-            var root = document.RootElement;
-            var tool = root.TryGetProperty("tool_name", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString()! : "";
-            var input = root.TryGetProperty("tool_input", out var i) ? i.Clone() : default;
-            allowed = tool.Length > 0 && await decide(new ApprovalRequest(request.Header("x-agent-s-agent") ?? "", tool, input), cancellation);
-        }
-        catch (JsonException) { }
-        await LoopbackRequest.Respond(stream, 200, allowed ? "allow" : "deny", cancellation: cancellation);
-    }
-}
-
-/// <summary>
 /// OpenRouter, bring your own key, as on macOS: the key stays in Windows Credential Locker and this loopback
 /// proxy adds it to each request, so the agent (or a page that tricks it) never holds it. Only /v1 API paths
 /// are forwarded, and responses stream back as they arrive.

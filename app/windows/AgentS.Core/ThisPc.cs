@@ -25,12 +25,21 @@ public static class ModelProviders
 /// <summary>
 /// "This PC" agents, like the macOS app's "This Mac": Claude Code runs on the PC itself and uses its apps
 /// (through `pc`, a small UI Automation tool), its shell and its files. Every tool use waits for the
-/// person: Claude Code's PreToolUse hook asks the app, which shows the exact command with Allow and Deny.
-/// Only looking (a screenshot, the front window's tree, the app list) runs without asking.
+/// person through the app, which shows the exact command with Allow and Deny.
 /// </summary>
 public static class ThisPcAgent
 {
-    public static readonly string[] Tools = ["Bash", "Read", "Write", "Edit"];
+    public const string CommandTool = "pc_command";
+    public const string ClaudeCommandTool = "mcp__agent_s__" + CommandTool;
+    public const string CommandDescription = "Run a command on the Windows PC through Git Bash. Agent S checks approval before running it.";
+    public static object CommandSchema { get; } = new
+    {
+        type = "object",
+        properties = new { command = new { type = "string" } },
+        required = new[] { "command" },
+        additionalProperties = false,
+    };
+
 
     /// <summary>Suggested OpenRouter models; any id from openrouter.ai/models works.</summary>
     public static readonly string[] SuggestedOpenRouterModels =
@@ -49,8 +58,7 @@ public static class ThisPcAgent
     public static string Instructions(string pcToolPath)
     {
         var pc = ToolCommand(pcToolPath);
-        // Written out by hand: JsonSerializer would turn quotes into ", which a model then types literally.
-        string Call(string args) => $"Bash(command: \"{$"{pc} {args}".Replace("\"", "\\\"")}\")";
+        string Call(string args) => $"{ClaudeCommandTool}(command: \"{$"{pc} {args}".Replace("\"", "\\\"")}\")";
         return $"""
             You are Sai. You work on this person's own Windows PC: its apps, its shell and its files. Every action you take waits for the person to approve it, so do one clear step at a time and say in a few words what each step is for. They may deny a step; then ask what they prefer instead of trying something similar.
 
@@ -63,8 +71,8 @@ public static class ThisPcAgent
               {Call("click 12")}                    click element 12 from the last tree
               {Call("type 7 hello --enter")}        type into element 7, then press Enter
               {Call("key ctrl+l")}                  press keys (ctrl, alt, shift, win, enter, tab, esc, up, down…)
-              {Call("screenshot")}                  save a screenshot and print its path; then Read it
-            Refs come from the latest tree and change when the window changes: run tree again after anything that changes the screen, before the next click. The shell is Git Bash; Windows paths look like C:/Users/….
+              {Call("screenshot")}                  return a screenshot
+            Refs come from the latest tree and change when the window changes: run tree again after anything that changes the screen, before the next click. Use the same tool for shell commands and files. The shell is Git Bash; Windows paths look like C:/Users/….
 
             Rules:
             - Never delete, overwrite, send, buy, post or sign in to anything unless the person asked for exactly that.
@@ -74,33 +82,12 @@ public static class ThisPcAgent
             """.Replace("\r\n", "\n");
     }
 
-    /// <summary>Commands that only look (no clicks, typing, files or changes): these run without asking.</summary>
-    public static bool IsLookOnly(string tool, JsonElement input, string pcToolPath)
-    {
-        if (tool == "Read") return IsOwnScreenshot(input, pcToolPath);
-        if (tool != "Bash" || input.ValueKind != JsonValueKind.Object || !input.TryGetProperty("command", out var value) ||
-            value.ValueKind != JsonValueKind.String) return false;
-        var command = value.GetString()!.Trim();
-        var prefix = ToolCommand(pcToolPath) + " ";
-        if (!command.StartsWith(prefix, StringComparison.Ordinal)) return false;
-        var rest = command[prefix.Length..];
-        // A single plain `pc` verb; anything with shell syntax around it asks.
-        if (rest.IndexOfAny([';', '&', '|', '<', '>', '`', '$', '(', ')', '\n', '\r', '\\', '"', '\'']) >= 0) return false;
-        var words = rest.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        return words switch
-        {
-            ["apps"] or ["screenshot"] or ["tree"] or ["tree", "--all"] => true,
-            _ => false,
-        };
-    }
-
     /// <summary>
     /// A `pc` command that works in the PC's apps (apps, open, focus, tree, click, type, key, screenshot): the
     /// floating Agent Activity window shows while these run, as macOS's MacAgent.isUICommand.
     /// </summary>
     public static bool IsUICommand(string tool, JsonElement input, string pcToolPath)
     {
-        if (tool == "Read") return IsOwnScreenshot(input, pcToolPath);
         if (tool != "Bash" || input.ValueKind != JsonValueKind.Object || !input.TryGetProperty("command", out var value) ||
             value.ValueKind != JsonValueKind.String) return false;
         var command = value.GetString()!.TrimStart();
@@ -110,48 +97,51 @@ public static class ThisPcAgent
         return verb is "apps" or "open" or "focus" or "tree" or "click" or "type" or "key" or "screenshot";
     }
 
-    /// <summary>Reading the screenshot `pc screenshot` just saved is looking too.</summary>
-    private static bool IsOwnScreenshot(JsonElement input, string pcToolPath)
-    {
-        if (input.ValueKind != JsonValueKind.Object || !input.TryGetProperty("file_path", out var value) || value.ValueKind != JsonValueKind.String)
-            return false;
-        var folder = Path.GetDirectoryName(pcToolPath.Replace('/', Path.DirectorySeparatorChar)) ?? "";
-        var expected = Path.GetFullPath(Path.Combine(folder, ScreenshotName));
-        try { return string.Equals(Path.GetFullPath(value.GetString()!.Replace('/', Path.DirectorySeparatorChar)), expected, StringComparison.OrdinalIgnoreCase); }
-        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
-    }
-
     public const string ScreenshotName = "agent-s-screen.png";
 
-    /// <summary>Claude Code's settings for the turn: the approval hook before every tool use.</summary>
-    public static string Settings(string hookCommand) => JsonSerializer.Serialize(new
+    public static string McpConfig(int port) => JsonSerializer.Serialize(new
     {
-        hooks = new
-        {
-            PreToolUse = new[]
-            {
-                new { matcher = "*", hooks = new[] { new { type = "command", command = hookCommand, timeout = 1800 } } },
-            },
-        },
+        mcpServers = new { agent_s = new {
+            type = "http",
+            url = $"http://127.0.0.1:{port}/mcp",
+            headers = new Dictionary<string, string> { ["Authorization"] = "Bearer ${AGENT_S_PC_TOKEN}" },
+        } },
     });
 
+    /// <summary>Detects a Claude Code startup event that exposes tools outside the configured allowlist.</summary>
+    public static bool HasUnexpectedClaudeTools(string line)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(line);
+            var root = document.RootElement;
+            return root.String("type") == "system" && root.String("subtype") == "init" &&
+                root.Get("tools") is { ValueKind: JsonValueKind.Array } tools &&
+                tools.EnumerateArray().Any(tool => tool.ValueKind != JsonValueKind.String ||
+                    tool.GetString() is not (ClaudeCommandTool or "EndConversation"));
+        }
+        catch (JsonException) { return false; }
+    }
+
     /// <summary>Claude Code's arguments for one turn.</summary>
-    public static List<string> ClaudeArguments(string prompt, string? resume, string pcToolPath, string settingsPath)
+    public static List<string> ClaudeArguments(string prompt, string? resume, string pcToolPath, string mcpConfig)
     {
         var args = new List<string>
         {
-            "-p", prompt,
+            "-p",
             "--output-format", "stream-json", "--verbose",
-            "--tools", string.Join(',', Tools),
-            "--strict-mcp-config",
+            "--tools", "",
+            "--strict-mcp-config", "--mcp-config", mcpConfig,
+            "--allowedTools", ClaudeCommandTool,
             "--setting-sources", "",
             "--disable-slash-commands",
-            // The approval hook gates every tool use; Claude Code's own prompts can't be answered headless.
-            "--permission-mode", "bypassPermissions",
+            "--permission-mode", "dontAsk",
+            "--no-chrome",
             "--system-prompt", Instructions(pcToolPath),
-            "--settings", settingsPath,
         };
         if (resume is not null) { args.Add("--resume"); args.Add(resume); }
+        args.Add("--");
+        args.Add(prompt);
         return args;
     }
 

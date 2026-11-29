@@ -2150,21 +2150,16 @@ final class AppModel: ObservableObject {
             return true
         }
         guard let claude = BoxAccount.claude else { return false }
-        approvals.decide = { [weak self] agentID, tool, input in
-            guard let id = UUID(uuidString: agentID), let session = self?.runtimeSession(id: id),
-                  session.config.privacy == .thisMac, !session.config.provider.usesAccount else { return false }
-            return await session.requestApproval(tool: tool, input: input, macToolPath: MacAccess.macTool)
-        }
         approvals.runCommand = { [weak self] agentID, turn, command in
             guard let id = UUID(uuidString: agentID), let session = self?.runtimeSession(id: id),
-                  session.config.privacy == .thisMac, session.config.provider == .claudeAccount else {
+                  session.config.privacy == .thisMac, session.config.harness == .claudeCode else {
                 return ("This turn has ended.", false, nil)
             }
             return await session.runClaudeMacCommand(command, turn: turn)
         }
         let command = MacClaudeCommand(prompt: prompt, resume: nil, model: model, provider: config.provider, apiKey: apiKey,
                                        baseURL: baseURL, macToolPath: MacAccess.macTool)
-        session.sendOnMac(prompt, command: command, claude: claude, dataFolder: files.root, settingsPath: MacAccess.settings,
+        session.sendOnMac(prompt, command: command, claude: claude, dataFolder: files.root,
                           path: MacAccess.path, approvalPort: approvals.port, approvalToken: approvals.token,
                           memoryRoute: memoryRoute, verifyRoute: verifyRoute)
         return true

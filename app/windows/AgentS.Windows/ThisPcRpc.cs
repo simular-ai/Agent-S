@@ -1,3 +1,4 @@
+using AgentS.Core;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
@@ -96,20 +97,5 @@ internal sealed class ThisPcRpc : IAsyncDisposable
         try { await stderr.WaitAsync(TimeSpan.FromSeconds(2)); }
         catch (Exception error) when (error is IOException or TimeoutException) { }
         process.Dispose();
-    }
-}
-
-internal static class ThisPcJson
-{
-    public static JsonElement Get(this JsonElement value, string key) =>
-        value.ValueKind == JsonValueKind.Object && value.TryGetProperty(key, out var child) ? child : default;
-
-    public static string? String(this JsonElement value, string key) =>
-        value.Get(key) is { ValueKind: JsonValueKind.String } item ? item.GetString() : null;
-
-    public static bool TryInt(this JsonElement value, out int number)
-    {
-        number = 0;
-        return value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out number);
     }
 }

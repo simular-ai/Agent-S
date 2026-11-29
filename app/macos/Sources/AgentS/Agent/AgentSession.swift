@@ -997,8 +997,8 @@ final class AgentSession: ObservableObject, Identifiable {
 
     // MARK: This Mac agents (Claude Code in the app, every tool use approved first)
 
-    /// Account turns use the app's Mac tool. Proxy turns keep Claude's existing approval hook.
-    func sendOnMac(_ prompt: String, command: MacClaudeCommand, claude: URL, dataFolder: URL, settingsPath: String,
+    /// All providers use the app's Mac command tool.
+    func sendOnMac(_ prompt: String, command: MacClaudeCommand, claude: URL, dataFolder: URL,
                    path: String, approvalPort: UInt16, approvalToken: String, memoryRoute: AgentMemoryRoute? = nil,
                    verifyRoute: ((AgentMemoryRoute) async -> AgentMemoryRoute)? = nil) {
         guard !isRunning else { return }
@@ -1007,8 +1007,6 @@ final class AgentSession: ObservableObject, Identifiable {
         let legacyResume = usesAccount ? accountSessions[.claudeAccount] : sessions[.claudeCode]
         allowRestOfTurn = false
         let folder = dataFolder.appendingPathComponent("mac-agents/\(config.id.uuidString)", isDirectory: true)
-        let mcpConfig = usesAccount ? folder.appendingPathComponent("mac-tools.json") : nil
-        let allowedTools = usesAccount ? [MacAgent.mcpCommandTool, "EndConversation"] : MacAgent.tools
         runClaudeInApp(prompt, claude: claude, folder: folder, provider: command.provider,
                        accountProfile: usesAccount ? ClaudeAccount.profile(in: dataFolder) : nil,
                        workingDirectory: usesAccount ? nil : FileManager.default.homeDirectoryForCurrentUser,
@@ -1017,16 +1015,13 @@ final class AgentSession: ObservableObject, Identifiable {
             command.prompt = promptForModel
             command.resume = resume
             var environment = command.environment(home: FileManager.default.homeDirectoryForCurrentUser.path,
-                                                  configDir: configDir.path, path: path,
-                                                  approvalPort: approvalPort, approvalToken: approvalToken)
+                                                  configDir: configDir.path, path: path, approvalToken: approvalToken)
             environment["AGENT_S_AGENT"] = self.config.id.uuidString
-            if let mcpConfig {
-                try ApprovalServer.claudeToolConfig(port: approvalPort).write(to: mcpConfig, options: .atomic)
-                self.claudeMacTool = HarnessMacCommand()
-                environment["AGENT_S_TURN"] = self.turn
-            }
-            return (command.arguments(settingsPath: settingsPath, mcpConfigPath: mcpConfig?.path), environment)
-        }, toolsAllowed: { tools in tools.allSatisfy { allowedTools.contains($0) } },
+            environment["AGENT_S_TURN"] = self.turn
+            self.claudeMacTool = HarnessMacCommand()
+            let mcpConfig = try ApprovalServer.claudeToolConfig(port: approvalPort)
+            return (command.arguments(mcpConfig: mcpConfig), environment)
+        }, toolsAllowed: { tools in tools.allSatisfy { $0 == MacAgent.mcpCommandTool || $0 == "EndConversation" } },
            toolsRule: "This Mac agents may only use Agent S's approved tools")
     }
 
@@ -1040,7 +1035,7 @@ final class AgentSession: ObservableObject, Identifiable {
         guard !claudeMacToolBusy else { return ("Wait for the previous Mac command to finish.", false, nil) }
         claudeMacToolBusy = true
         defer { if claudeMacTool === runner { claudeMacToolBusy = false } }
-        guard await requestApproval(tool: "Bash", input: ["command": command], macToolPath: MacAccess.macTool),
+        guard await requestMacCommandApproval(command),
               await waitForMacControl(turn: requestedTurn),
               claudeMacTool === runner else {
             return ("The command was not approved.", false, nil)
@@ -1153,26 +1148,20 @@ final class AgentSession: ObservableObject, Identifiable {
         }
     }
 
-    /// Asked by the hook before a tool runs on the Mac: shows the step and waits for Allow or Deny.
-    /// Looking (screenshots, the window's tree, the app list) runs without asking.
-    func requestApproval(tool: String, input: [String: Any], macToolPath: String) async -> Bool {
+    /// Shows the command and waits for approval unless the person opted into automatic approval.
+    private func requestMacCommandApproval(_ command: String) async -> Bool {
         let approvalTurn = turn
         guard await waitForMacControl(turn: approvalTurn) else { return false }
-        let isViewing = MacAgent.isLookOnly(tool: tool, input: input, macToolPath: macToolPath)
-        let needsApproval = !autoApproveActions && !allowRestOfTurn && !isViewing
-        if MacAgent.isUICommand(tool: tool, input: input, macToolPath: macToolPath) {
+        let needsApproval = !autoApproveActions && !allowRestOfTurn
+        if MacAgent.isUICommand(tool: "Bash", input: ["command": command], macToolPath: MacAccess.macTool) {
             onMacUIActivity?(self, needsApproval)
         }
         if !needsApproval {
             guard await waitForMacControl(turn: approvalTurn) else { return false }
-            if autoApproveActions || allowRestOfTurn || isViewing { return true }
+            if autoApproveActions || allowRestOfTurn { return true }
         }
-        let title: String? = if tool == "Bash", let command = input["command"] as? String {
-            ToolActivity.title(tool: "mac", summary: command)
-        } else {
-            nil
-        }
-        let text = Self.describe(tool: tool, input: input, macToolPath: macToolPath)
+        let title = ToolActivity.title(tool: "mac", summary: command)
+        let text = "Run on this Mac:\n\(command)"
         guard await requestLocalApproval(turn: approvalTurn, title: title, text: text) else { return false }
         return await waitForMacControl(turn: approvalTurn)
     }
@@ -1194,19 +1183,6 @@ final class AgentSession: ObservableObject, Identifiable {
             }
         }
         return approved && isLiveTurn(expectedTurn)
-    }
-
-    /// What a step will do, for the approval card: the exact command or file.
-    static func describe(tool: String, input: [String: Any], macToolPath: String) -> String {
-        switch tool {
-        case "Bash":
-            let command = (input["command"] as? String ?? "").replacingOccurrences(of: macToolPath + " ", with: "mac ")
-            return "Run on this Mac:\n\(command)"
-        case "Write": return "Write the file \(input["file_path"] as? String ?? "?")"
-        case "Edit": return "Change the file \(input["file_path"] as? String ?? "?")"
-        case "Read": return "Read the file \(input["file_path"] as? String ?? "?")"
-        default: return "Use \(tool)"
-        }
     }
 
     /// Ends every step still waiting (the turn ended or was stopped): they don't run.
@@ -1401,7 +1377,7 @@ final class AgentSession: ObservableObject, Identifiable {
             } else {
                 try await runner.run(prompt: promptForModel, resume: resume, dataFolder: dataFolder, agentID: config.id, approve: { command in
                     guard let self else { return false }
-                    return await self.requestApproval(tool: "Bash", input: ["command": command], macToolPath: MacAccess.macTool)
+                    return await self.requestMacCommandApproval(command)
                 }, onSteeringReady: readiness, onEvent: onEvent)
             }
         }
@@ -1427,7 +1403,7 @@ final class AgentSession: ObservableObject, Identifiable {
         let agentID = config.id
         let target = DeepSeekTurn.Target.mac { [weak self] command in
             guard let self else { return false }
-            return await self.requestApproval(tool: "Bash", input: ["command": command], macToolPath: MacAccess.macTool)
+            return await self.requestMacCommandApproval(command)
         }
         runHostedTurn(prompt, harness: .deepSeek, stop: runner.stop, waitUntilStopped: runner.waitUntilStopped,
                       steer: runner.steer, memoryRoute: memoryRoute, verifyRoute: verifyRoute) { promptForModel, resume, onEvent in

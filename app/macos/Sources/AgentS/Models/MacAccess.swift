@@ -1,34 +1,45 @@
 import AppKit
 import ApplicationServices
 import CoreGraphics
+import Darwin
 import Foundation
 import Network
 import AgentSCore
 
-/// What a "This Mac" agent needs on the Mac: the `mac` tool and approval hook (installed in
+/// What a "This Mac" agent needs on the Mac: the `mac` tool (installed in
 /// ~/.agent-s/bin, a path without spaces the model can type), simulang, and macOS's Accessibility
 /// and Screen Recording permissions for Agent S.
 enum MacAccess {
     static let bin = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".agent-s/bin", isDirectory: true)
     static var macTool: String { bin.appendingPathComponent("mac").path }
-    static var hook: String { bin.appendingPathComponent("approve-hook").path }
-    static var settings: String { bin.deletingLastPathComponent().appendingPathComponent("claude-settings.json").path }
 
     /// Writes the tools (again on every turn, so updates reach them). Only this user can change them.
     static func install() throws {
+        removeRetiredApprovals()
         let fm = FileManager.default
         try fm.createDirectory(at: bin, withIntermediateDirectories: true)
         try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: bin.deletingLastPathComponent().path)
         let files: [(String, String, Int)] = [
             (macTool, MacAgent.macTool, 0o700),
             (bin.appendingPathComponent("mac-ui.mts").path, MacAgent.macUIScript, 0o600),
-            (hook, MacAgent.approvalHook, 0o700),
-            (settings, MacAgent.settings(hookPath: hook), 0o600),
         ]
         for (path, content, mode) in files {
             try Data(content.utf8).write(to: URL(fileURLWithPath: path), options: .atomic)
             try fm.setAttributes([.posixPermissions: mode], ofItemAtPath: path)
         }
+    }
+
+    /// Remove the files from older releases without following redirected directories or removing directories.
+    private static func removeRetiredApprovals() {
+        let folder = open(bin.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard folder >= 0 else { return }
+        defer { close(folder) }
+        _ = unlinkat(folder, "claude-settings.json", 0)
+
+        let tools = openat(folder, "bin", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard tools >= 0 else { return }
+        defer { close(tools) }
+        _ = unlinkat(tools, "approve-hook", 0)
     }
 
     /// simulang, from npm (nvm, Homebrew's node or the system's).
@@ -42,9 +53,9 @@ enum MacAccess {
         return candidates.map(URL.init(fileURLWithPath:)).first { FileManager.default.isExecutableFile(atPath: $0.path) }
     }
 
-    /// PATH for the agent's commands: the tools, simulang's node, then the usual places.
+    /// The helper is invoked by absolute path. Keep its directory out of executable lookup.
     static var path: String {
-        var dirs = [bin.path]
+        var dirs: [String] = []
         if let simulang { dirs.append(simulang.deletingLastPathComponent().path) }
         dirs += ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
         return dirs.joined(separator: ":")
@@ -72,23 +83,19 @@ enum MacAccess {
     }
 }
 
-/// Listens on the Mac's loopback for the approval hook: each request is one tool use a "This Mac"
-/// agent wants to run. It is answered "allow" only after the person allows it in the chat.
-/// Requests need this launch's token (other apps or web pages on the Mac can't ask).
+/// Exposes the app-owned command tool on loopback. The agent and turn headers scope each request.
 final class ApprovalServer: @unchecked Sendable {
     let token = UUID().uuidString + UUID().uuidString
     private(set) var port: UInt16 = 0
     private var listener: NWListener?
     private let queue = DispatchQueue(label: "agent-s.approvals")
-    /// Finds the agent and asks the person; true to allow.
-    var decide: @MainActor (_ agent: String, _ tool: String, _ input: [String: Any]) async -> Bool = { _, _, _ in false }
     typealias CommandResult = (text: String, success: Bool, image: Data?)
     var runCommand: @MainActor (_ agent: String, _ turn: String, _ command: String) async -> CommandResult = {
         _, _, _ in ("This turn has ended.", false, nil)
     }
 
-    static func claudeToolConfig(port: UInt16) throws -> Data {
-        try JSONSerialization.data(withJSONObject: ["mcpServers": ["agent_s": [
+    static func claudeToolConfig(port: UInt16) throws -> String {
+        let data = try JSONSerialization.data(withJSONObject: ["mcpServers": ["agent_s": [
             "type": "http",
             "url": "http://127.0.0.1:\(port)/mac-tools",
             "headers": [
@@ -97,6 +104,7 @@ final class ApprovalServer: @unchecked Sendable {
                 "X-Agent-S-Turn": "${AGENT_S_TURN}",
             ],
         ]]])
+        return String(decoding: data, as: UTF8.self)
     }
 
     func start() throws {
@@ -144,27 +152,12 @@ final class ApprovalServer: @unchecked Sendable {
 
     private func answer(_ request: OpenRouterProxy.Request, on connection: NWConnection) async {
         let header = { (name: String) in request.headers.first { $0.0.lowercased() == name }?.1 }
-        if request.path == "/mac-tools" {
-            guard header("authorization") == "Bearer \(token)", let agent = header("x-agent-s-agent"),
-                  let turn = header("x-agent-s-turn") else {
-                respond(connection, status: "403 Forbidden")
-                return
-            }
-            await respondToMCP(request, on: connection, agent: agent, turn: turn)
+        guard request.path == "/mac-tools", header("authorization") == "Bearer \(token)",
+              let agent = header("x-agent-s-agent"), let turn = header("x-agent-s-turn") else {
+            respond(connection, status: "403 Forbidden")
             return
         }
-        guard request.method == "POST", request.path == "/approve",
-              header("authorization") == "Bearer \(token)",
-              let body = try? JSONSerialization.jsonObject(with: request.body) as? [String: Any],
-              let tool = body["tool_name"] as? String
-        else {
-            respond(connection, body: Data("deny".utf8))
-            return
-        }
-        let agent = header("x-agent-s-agent") ?? ""
-        let input = body["tool_input"] as? [String: Any] ?? [:]
-        let allowed = await decide(agent, tool, input)
-        respond(connection, body: Data((allowed ? "allow" : "deny").utf8))
+        await respondToMCP(request, on: connection, agent: agent, turn: turn)
     }
 
     /// Stateless MCP over loopback. The Claude process can request actions only through Agent S.

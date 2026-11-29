@@ -135,7 +135,7 @@ sandbox and choose **Sign in** above the composer.
 4. For on-device inference, start Ollama on your Mac. Set **Runs** to **This Mac**,
    select **Claude Code** or **DeepSeek** with **Ollama**, and choose a local model.
 5. Send a message and review proposed actions in the chat or in the floating **Agent Activity**
-   panel while another app is in front. Read-only observations can run automatically.
+   panel while another app is in front. Review observation commands here too.
    **Approve for this task** approves the remaining actions in the current turn.
    You can stop a turn from either window.
 

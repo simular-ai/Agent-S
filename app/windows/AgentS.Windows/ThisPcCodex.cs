@@ -59,7 +59,7 @@ internal static class ThisPcCodex
             options["environments"] = Array.Empty<object>();
             options["dynamicTools"] = new[]
             {
-                new { type = "function", name = ThisPcCommand.Name, description = ThisPcCommand.Description, inputSchema = ThisPcCommand.Schema },
+                new { type = "function", name = ThisPcCommand.Name, description = ThisPcAgent.CommandDescription, inputSchema = ThisPcAgent.CommandSchema },
             };
             options["developerInstructions"] = ThisPcCommand.Instructions;
             opened = await rpc.Request("thread/start", options, token);

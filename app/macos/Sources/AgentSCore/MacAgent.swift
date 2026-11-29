@@ -2,18 +2,12 @@ import Foundation
 
 /// "This Mac" agents: Claude Code runs in the app and works on the Mac itself — its apps (through
 /// `mac`, a small simulang tool), its shell and its files. Every tool use waits for the person:
-/// Claude Code's PreToolUse hook asks the app, which shows the exact command in the chat with
-/// Allow and Deny. Only looking (a screenshot, the front window's tree, the app list) runs
-/// without asking.
+/// Agent S shows the exact command in the chat before running it.
 public enum MacAgent {
-    /// Claude Code's built-in tools when Agent S supplies the model provider.
-    public static let tools = ["Bash", "Read", "Write", "Edit"]
     public static let mcpCommandTool = "mcp__agent_s__mac_command"
 
-    public static func instructions(macToolPath: String, viaMCP: Bool = false) -> String {
-        let shellTool = viaMCP ? mcpCommandTool : "Bash"
-        let screenshotResult = viaMCP ? "returns a screenshot" : "save a screenshot and print its path; then Read it"
-        let shellGuidance = viaMCP ? " Use the same tool to run shell commands and work with files." : ""
+    public static func instructions(macToolPath: String) -> String {
+        let shellTool = mcpCommandTool
         return """
         You are Sai. You work on this person's own Mac: its apps, its Terminal and its files. \
         Every action you take waits for the person to approve it, so do one clear step at a time \
@@ -28,9 +22,9 @@ public enum MacAgent {
           \(shellTool)(command: "\(macToolPath) click 12")                  click element 12 from the last tree
           \(shellTool)(command: "\(macToolPath) type 7 hello --enter")      type into element 7, then press Return
           \(shellTool)(command: "\(macToolPath) key cmd+l")                 press keys (cmd, ctrl, alt, shift, return, tab, escape…)
-          \(shellTool)(command: "\(macToolPath) screenshot")                \(screenshotResult)
+          \(shellTool)(command: "\(macToolPath) screenshot")                returns a screenshot
         Refs come from the latest tree and change when the window changes: run tree again after \
-        anything that changes the screen, before the next click.\(shellGuidance)
+        anything that changes the screen, before the next click. Use the same tool to run shell commands and work with files.
 
         Rules:
         - Never delete, overwrite, send, buy, post or sign in to anything unless the person asked \
@@ -62,50 +56,6 @@ public enum MacAgent {
             }
         }
         return false
-    }
-
-    /// Commands that only look (no clicks, typing, files or changes): these run without asking.
-    public static func isLookOnly(tool: String, input: [String: Any], macToolPath: String) -> Bool {
-        guard tool == "Bash", let command = (input["command"] as? String)?.trimmingCharacters(in: .whitespaces) else {
-            return false
-        }
-        // A single plain `mac` verb; anything with shell syntax around it asks.
-        guard !command.contains(where: { ";&|<>`$()\n\\".contains($0) }) else { return false }
-        let words = command.split(separator: " ").map(String.init)
-        guard words.first == macToolPath, words.count <= 3 else { return false }
-        switch words.dropFirst().first {
-        case "apps", "screenshot": return words.count == 2
-        case "tree": return words.count == 2 || (words.count == 3 && words[2] == "--all")
-        default: return false
-        }
-    }
-
-    /// The PreToolUse hook: hands the tool call to the app and waits for the person's answer.
-    /// The app listens on the Mac's loopback and needs the turn's token.
-    public static let approvalHook = #"""
-#!/bin/sh
-# Asks Agent S whether this tool use may run. Exit 0 runs it; exit 2 blocks it with the reason.
-answer=$(curl -s -m 1800 -X POST -H "Authorization: Bearer $AGENT_S_APPROVAL_TOKEN" \
-  -H "X-Agent-S-Agent: $AGENT_S_AGENT" -H "Content-Type: application/json" --data-binary @- \
-  "http://127.0.0.1:$AGENT_S_APPROVAL_PORT/approve")
-case "$answer" in
-  allow) exit 0 ;;
-  *) echo "The person denied this step. Ask them what to do instead." >&2; exit 2 ;;
-esac
-"""#
-
-    /// Claude Code's settings for the turn: the approval hook before every tool use.
-    public static func settings(hookPath: String) -> String {
-        let hook: [String: Any] = [
-            "hooks": [
-                "PreToolUse": [[
-                    "matcher": "*",
-                    "hooks": [["type": "command", "command": hookPath, "timeout": 1800]],
-                ]],
-            ],
-        ]
-        let data = (try? JSONSerialization.data(withJSONObject: hook, options: [.sortedKeys])) ?? Data()
-        return String(decoding: data, as: UTF8.self)
     }
 
     /// `mac`: the agent's way to use the Mac's apps.
@@ -295,46 +245,37 @@ public struct MacClaudeCommand: Equatable, Sendable {
         self.macToolPath = macToolPath
     }
 
-    public func arguments(settingsPath: String, mcpConfigPath: String? = nil) -> [String] {
+    public func arguments(mcpConfig: String) -> [String] {
         let usesAccount = provider == .claudeAccount
-        var args = usesAccount ? ["-p"] : ["-p", prompt]
-        args += [
+        var args = ["-p",
             "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-            "--tools", usesAccount ? "" : MacAgent.tools.joined(separator: ","),
-            "--strict-mcp-config",
+            "--tools", "",
+            "--strict-mcp-config", "--mcp-config", mcpConfig,
+            "--allowedTools", MacAgent.mcpCommandTool,
             "--setting-sources", "",
             "--disable-slash-commands",
-            "--permission-mode", usesAccount ? "dontAsk" : "bypassPermissions",
-            "--system-prompt", MacAgent.instructions(macToolPath: macToolPath, viaMCP: usesAccount),
+            "--permission-mode", "dontAsk",
+            "--no-chrome",
+            "--system-prompt", MacAgent.instructions(macToolPath: macToolPath),
         ]
-        if usesAccount {
-            args += ["--no-chrome", "--settings", ModelProvider.claudeAccountSettings]
-            if let mcpConfigPath {
-                args += ["--mcp-config", mcpConfigPath, "--allowedTools", MacAgent.mcpCommandTool]
-            }
-        } else {
-            args += ["--settings", settingsPath]
-        }
+        if usesAccount { args += ["--settings", ModelProvider.claudeAccountSettings] }
         if let resume { args += ["--resume", resume] }
-        if usesAccount { args += ["--", prompt] }
+        args += ["--", prompt]
         return args
     }
 
-    public func environment(home: String, configDir: String, path: String, approvalPort: UInt16,
+    public func environment(home: String, configDir: String, path: String,
                             approvalToken: String) -> [String: String] {
         var environment = [
             "HOME": home,
             "PATH": path,
             "CLAUDE_CONFIG_DIR": configDir,
-            "AGENT_S_APPROVAL_PORT": String(approvalPort),
             "AGENT_S_APPROVAL_TOKEN": approvalToken,
+            "ENABLE_TOOL_SEARCH": "false",
+            "MCP_TOOL_TIMEOUT": "1800000",
+            "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT": "1800000",
         ]
         environment.merge(provider.claudeEnvironment(baseURL: baseURL, apiKey: apiKey, model: model)) { _, value in value }
-        if provider == .claudeAccount {
-            environment["ENABLE_TOOL_SEARCH"] = "false"
-            environment["MCP_TOOL_TIMEOUT"] = "1800000"
-            environment["CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"] = "1800000"
-        }
         return environment
     }
 }
