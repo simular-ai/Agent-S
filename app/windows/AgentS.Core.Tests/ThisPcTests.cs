@@ -58,9 +58,13 @@ internal static class ThisPcTests
             "Claude Code can only use the app-owned command tool");
         check(ThisPcAgent.ClaudeArguments("x", "s-1", Pc, mcpConfig) is var resumed &&
             resumed[resumed.IndexOf("--resume") + 1] == "s-1", "This PC sessions resume");
-        check(ThisPcAgent.AllowsClaudeTool(ThisPcAgent.ClaudeCommandTool) &&
-            !ThisPcAgent.AllowsClaudeTool("Bash") && !ThisPcAgent.AllowsClaudeTool("Write") &&
-            !ThisPcAgent.AllowsClaudeTool("mcp__other__command"), "Tool validation uses an exact allowlist");
+        const string init = """{"type":"system","subtype":"init","session_id":"turn-1","tools":["mcp__agent_s__pc_command","EndConversation"],"mcp_servers":[{"name":"agent_s","status":"connected"}]}""";
+        check(!ThisPcAgent.HasUnexpectedClaudeTools(init), "The real startup event shape accepts the configured tools");
+        foreach (var unexpected in new[] { "Bash", "Write", "mcp__other__command" })
+            check(ThisPcAgent.HasUnexpectedClaudeTools(init.Replace("EndConversation", unexpected)),
+                $"Startup detects an unexpected {unexpected} tool");
+        check(!ThisPcAgent.HasUnexpectedClaudeTools("""{"type":"assistant","tools":["Bash"]}"""),
+            "The startup guard ignores non-init stream events");
         using (var config = JsonDocument.Parse(mcpConfig))
         {
             var server = config.RootElement.GetProperty("mcpServers").GetProperty("agent_s");
@@ -74,6 +78,50 @@ internal static class ThisPcTests
             "OpenRouter turns use the proxy and its token, never the key");
         check(ThisPcAgent.ModelEnvironment(ModelProvider.Ollama, HarnessCommand.OllamaUrl, "ollama", "m")["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "32768",
             "Ollama turns keep a local model's window");
+
+        // ---- This PC command bridge ----
+        var requestedCommands = new List<string>();
+        using var turn = new CancellationTokenSource();
+        using var bridge = new ThisPcMcpBridge((command, _) =>
+        {
+            requestedCommands.Add(command);
+            return Task.FromResult(command == "pc apps"
+                ? new ThisPcCommandResult("Fixture output", true)
+                : new ThisPcCommandResult("Denied by the approval callback", false));
+        }, turn.Token);
+        bridge.Start();
+        using var bridgeClient = new HttpClient(new SocketsHttpHandler { UseProxy = false })
+        { Timeout = TimeSpan.FromSeconds(5) };
+        async Task<(HttpStatusCode Status, string Body)> SubmitCommand(string? token, string body)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{bridge.Port}/mcp")
+            { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+            if (token is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            using var response = await bridgeClient.SendAsync(request);
+            return (response.StatusCode, await response.Content.ReadAsStringAsync());
+        }
+
+        const string call = """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"pc_command","arguments":{"command":"pc apps"}}}""";
+        foreach (var invalidToken in new[] { null, "invalid" })
+            check((await SubmitCommand(invalidToken, call)).Status == HttpStatusCode.Forbidden,
+                "The command bridge refuses requests without the turn's token");
+        check((await SubmitCommand(bridge.Token, "not json")).Status == HttpStatusCode.BadRequest,
+            "The command bridge rejects malformed JSON");
+        var unavailable = await SubmitCommand(bridge.Token, call);
+        check(unavailable.Status == HttpStatusCode.OK && unavailable.Body.Contains("\"isError\":true") &&
+            requestedCommands.Count == 0, "Rejected and inactive requests never reach the command callback");
+        bridge.CanRun = true;
+        var denied = await SubmitCommand(bridge.Token, call.Replace("pc apps", "pc tree"));
+        check(denied.Status == HttpStatusCode.OK && denied.Body.Contains("\"isError\":true") &&
+            denied.Body.Contains("Denied by the approval callback"), "The bridge preserves the approval callback's denial");
+        var allowed = await SubmitCommand(bridge.Token, call);
+        check(allowed.Status == HttpStatusCode.OK && allowed.Body.Contains("\"isError\":false") &&
+            allowed.Body.Contains("Fixture output") && requestedCommands.SequenceEqual(new[] { "pc tree", "pc apps" }),
+            "The bridge forwards the exact requested command and returns the allowed result");
+        turn.Cancel();
+        var stopped = await SubmitCommand(bridge.Token, call);
+        check(stopped.Status == HttpStatusCode.OK && stopped.Body.Contains("\"isError\":true") &&
+            requestedCommands.Count == 2, "A canceled turn can no longer run commands");
 
         // ---- OpenRouter proxy ----
         var upstream = new FakeOpenRouter();

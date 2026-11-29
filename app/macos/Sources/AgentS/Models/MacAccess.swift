@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import CoreGraphics
+import Darwin
 import Foundation
 import Network
 import AgentSCore
@@ -14,6 +15,7 @@ enum MacAccess {
 
     /// Writes the tools (again on every turn, so updates reach them). Only this user can change them.
     static func install() throws {
+        removeRetiredApprovals()
         let fm = FileManager.default
         try fm.createDirectory(at: bin, withIntermediateDirectories: true)
         try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: bin.deletingLastPathComponent().path)
@@ -25,6 +27,19 @@ enum MacAccess {
             try Data(content.utf8).write(to: URL(fileURLWithPath: path), options: .atomic)
             try fm.setAttributes([.posixPermissions: mode], ofItemAtPath: path)
         }
+    }
+
+    /// Remove the files from older releases without following redirected directories or removing directories.
+    private static func removeRetiredApprovals() {
+        let folder = open(bin.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard folder >= 0 else { return }
+        defer { close(folder) }
+        _ = unlinkat(folder, "claude-settings.json", 0)
+
+        let tools = openat(folder, "bin", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard tools >= 0 else { return }
+        defer { close(tools) }
+        _ = unlinkat(tools, "approve-hook", 0)
     }
 
     /// simulang, from npm (nvm, Homebrew's node or the system's).

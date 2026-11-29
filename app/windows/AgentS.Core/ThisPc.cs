@@ -31,6 +31,15 @@ public static class ThisPcAgent
 {
     public const string CommandTool = "pc_command";
     public const string ClaudeCommandTool = "mcp__agent_s__" + CommandTool;
+    public const string CommandDescription = "Run a command on the Windows PC through Git Bash. Agent S checks approval before running it.";
+    public static object CommandSchema { get; } = new
+    {
+        type = "object",
+        properties = new { command = new { type = "string" } },
+        required = new[] { "command" },
+        additionalProperties = false,
+    };
+
 
     /// <summary>Suggested OpenRouter models; any id from openrouter.ai/models works.</summary>
     public static readonly string[] SuggestedOpenRouterModels =
@@ -99,7 +108,20 @@ public static class ThisPcAgent
         } },
     });
 
-    public static bool AllowsClaudeTool(string name) => name is ClaudeCommandTool or "EndConversation";
+    /// <summary>Detects a Claude Code startup event that exposes tools outside the configured allowlist.</summary>
+    public static bool HasUnexpectedClaudeTools(string line)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(line);
+            var root = document.RootElement;
+            return root.String("type") == "system" && root.String("subtype") == "init" &&
+                root.Get("tools") is { ValueKind: JsonValueKind.Array } tools &&
+                tools.EnumerateArray().Any(tool => tool.ValueKind != JsonValueKind.String ||
+                    tool.GetString() is not (ClaudeCommandTool or "EndConversation"));
+        }
+        catch (JsonException) { return false; }
+    }
 
     /// <summary>Claude Code's arguments for one turn.</summary>
     public static List<string> ClaudeArguments(string prompt, string? resume, string pcToolPath, string mcpConfig)

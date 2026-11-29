@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text;
-using System.Text.Json;
 using AgentS.Core;
 
 namespace AgentS.Windows;
@@ -110,7 +109,7 @@ internal static class ThisPcRunner
         }
         var claude = FindClaude() ?? throw new PrivateComputerException("Install Claude Code on this PC.");
         var bash = FindGitBash() ?? throw new PrivateComputerException("Install Git for Windows.");
-        using var bridge = new ThisPcMcpBridge(new ThisPcCommand(owner.Id, decide), cancellation);
+        using var bridge = new ThisPcMcpBridge(new ThisPcCommand(owner.Id, decide).RunForMcp, cancellation);
         bridge.Start();
         Directory.CreateDirectory(ProfileFolder);
 
@@ -150,7 +149,7 @@ internal static class ThisPcRunner
             try { line = await process.StandardOutput.ReadLineAsync(cancellation); }
             catch (OperationCanceledException) { break; }
             if (line is null) break;
-            if (HasUnexpectedClaudeTools(line))
+            if (ThisPcAgent.HasUnexpectedClaudeTools(line))
             {
                 bridge.CanRun = false;
                 try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
@@ -172,20 +171,6 @@ internal static class ThisPcRunner
             throw new PrivateComputerException("Claude Code ended without finishing the turn"
                 + (detail.Length > 0 ? $": {(detail.Length > 400 ? detail[^400..] : detail)}" : $" (exit code {process.ExitCode})."));
         }
-    }
-
-    private static bool HasUnexpectedClaudeTools(string line)
-    {
-        try
-        {
-            using var document = JsonDocument.Parse(line);
-            var root = document.RootElement;
-            return root.String("type") == "system" && root.String("subtype") == "init" &&
-                root.Get("tools") is { ValueKind: JsonValueKind.Array } tools &&
-                tools.EnumerateArray().Any(tool => tool.ValueKind != JsonValueKind.String ||
-                    !ThisPcAgent.AllowsClaudeTool(tool.GetString()!));
-        }
-        catch (JsonException) { return false; }
     }
 
     /// <summary>Refresh the desktop tools so they receive app updates.</summary>

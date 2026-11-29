@@ -1035,7 +1035,7 @@ final class AgentSession: ObservableObject, Identifiable {
         guard !claudeMacToolBusy else { return ("Wait for the previous Mac command to finish.", false, nil) }
         claudeMacToolBusy = true
         defer { if claudeMacTool === runner { claudeMacToolBusy = false } }
-        guard await requestApproval(tool: "Bash", input: ["command": command], macToolPath: MacAccess.macTool),
+        guard await requestMacCommandApproval(command),
               await waitForMacControl(turn: requestedTurn),
               claudeMacTool === runner else {
             return ("The command was not approved.", false, nil)
@@ -1149,23 +1149,19 @@ final class AgentSession: ObservableObject, Identifiable {
     }
 
     /// Shows the command and waits for approval unless the person opted into automatic approval.
-    func requestApproval(tool: String, input: [String: Any], macToolPath: String) async -> Bool {
+    private func requestMacCommandApproval(_ command: String) async -> Bool {
         let approvalTurn = turn
         guard await waitForMacControl(turn: approvalTurn) else { return false }
         let needsApproval = !autoApproveActions && !allowRestOfTurn
-        if MacAgent.isUICommand(tool: tool, input: input, macToolPath: macToolPath) {
+        if MacAgent.isUICommand(tool: "Bash", input: ["command": command], macToolPath: MacAccess.macTool) {
             onMacUIActivity?(self, needsApproval)
         }
         if !needsApproval {
             guard await waitForMacControl(turn: approvalTurn) else { return false }
             if autoApproveActions || allowRestOfTurn { return true }
         }
-        let title: String? = if tool == "Bash", let command = input["command"] as? String {
-            ToolActivity.title(tool: "mac", summary: command)
-        } else {
-            nil
-        }
-        let text = Self.describe(tool: tool, input: input)
+        let title = ToolActivity.title(tool: "mac", summary: command)
+        let text = "Run on this Mac:\n\(command)"
         guard await requestLocalApproval(turn: approvalTurn, title: title, text: text) else { return false }
         return await waitForMacControl(turn: approvalTurn)
     }
@@ -1187,19 +1183,6 @@ final class AgentSession: ObservableObject, Identifiable {
             }
         }
         return approved && isLiveTurn(expectedTurn)
-    }
-
-    /// What a step will do, for the approval card: the exact command or file.
-    static func describe(tool: String, input: [String: Any]) -> String {
-        switch tool {
-        case "Bash":
-            let command = input["command"] as? String ?? ""
-            return "Run on this Mac:\n\(command)"
-        case "Write": return "Write the file \(input["file_path"] as? String ?? "?")"
-        case "Edit": return "Change the file \(input["file_path"] as? String ?? "?")"
-        case "Read": return "Read the file \(input["file_path"] as? String ?? "?")"
-        default: return "Use \(tool)"
-        }
     }
 
     /// Ends every step still waiting (the turn ended or was stopped): they don't run.
@@ -1394,7 +1377,7 @@ final class AgentSession: ObservableObject, Identifiable {
             } else {
                 try await runner.run(prompt: promptForModel, resume: resume, dataFolder: dataFolder, agentID: config.id, approve: { command in
                     guard let self else { return false }
-                    return await self.requestApproval(tool: "Bash", input: ["command": command], macToolPath: MacAccess.macTool)
+                    return await self.requestMacCommandApproval(command)
                 }, onSteeringReady: readiness, onEvent: onEvent)
             }
         }
@@ -1420,7 +1403,7 @@ final class AgentSession: ObservableObject, Identifiable {
         let agentID = config.id
         let target = DeepSeekTurn.Target.mac { [weak self] command in
             guard let self else { return false }
-            return await self.requestApproval(tool: "Bash", input: ["command": command], macToolPath: MacAccess.macTool)
+            return await self.requestMacCommandApproval(command)
         }
         runHostedTurn(prompt, harness: .deepSeek, stop: runner.stop, waitUntilStopped: runner.waitUntilStopped,
                       steer: runner.steer, memoryRoute: memoryRoute, verifyRoute: verifyRoute) { promptForModel, resume, onEvent in
