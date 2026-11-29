@@ -1081,6 +1081,23 @@ final class AgentSession: ObservableObject, Identifiable {
         }
     }
 
+    var pendingApprovalCount: Int {
+        let handoffs = items.count { $0.handoffShare?.state == .awaitingApproval }
+        guard isRunning, !isStopping else { return handoffs }
+        guard harness == .sai else { return handoffs + pendingApprovals.count }
+
+        var pending = Set(pendingActionItems.compactMap { item -> String? in
+            if case let .approval(id, false, _, nil) = item.kind { return id }
+            return nil
+        })
+        guard !pending.isEmpty else { return handoffs }
+        // A repeated Sai event may arrive after the corresponding card was answered.
+        for item in items {
+            if case let .approval(id, _, _, answer) = item.kind, answer != nil { pending.remove(id) }
+        }
+        return handoffs + pending.count
+    }
+
     /// The publisher emits its new items before the stored `items` value changes.
     func pendingMacApprovals(in transcript: [ChatItem]) -> [ChatItem] {
         guard !pendingApprovals.isEmpty else { return [] }
