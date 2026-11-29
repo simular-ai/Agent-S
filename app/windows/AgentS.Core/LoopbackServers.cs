@@ -66,7 +66,7 @@ public abstract class LoopbackServer : IDisposable
     private readonly CancellationTokenSource stop = new();
 
     /// <summary>Required on every request, so other programs on the PC (or web pages calling localhost) can't use it.</summary>
-    public string Token { get; } = "agent-s-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(24));
+    public string Token { get; } = "agent-s-" + Convert.ToHexString(RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
     public int Port { get; private set; }
 
     public void Start()

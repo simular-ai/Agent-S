@@ -28,12 +28,39 @@ jobs:
             dotnet msbuild app/windows/AgentS.Windows -p:Configuration=Release -p:Platform=x64 -p:RuntimeIdentifier=win-x64 -getProperty:AppxGeneratePriEnabled,EnablePriGenTooling,EnableCoreMrtTooling,ProjectPriFullPath,ProjectPriFileName,MsixPackageSupport,ShouldImportMsixCommonTargets,TargetPlatformIdentifier -getItem:Page,ApplicationDefinition
             throw "Published XAML resource index is missing."
           }
+      - name: Report bundled .NET runtime version
+        shell: pwsh
+        run: |
+          $coreclr = Join-Path $env:RUNNER_TEMP 'agent-s-windows/coreclr.dll'
+          $version = (Get-Item -LiteralPath $coreclr -ErrorAction Stop).VersionInfo
+          Write-Host "Bundled CoreCLR file version $($version.FileVersion), product version $($version.ProductVersion)"
       - name: Native startup and Accounts smoke test (no credentials)
         timeout-minutes: 3
         shell: powershell
         run: |
           & powershell.exe -NoProfile -STA -File app/windows/scripts/smoke.ps1 -Executable "${{ runner.temp }}/agent-s-windows/AgentS.Windows.exe" -EvidenceDirectory "${{ runner.temp }}/agent-s-evidence"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Package Windows development installers
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet tool install --global vpk --version 1.2.161
+          if ($LASTEXITCODE -ne 0) { throw 'Could not install the pinned Velopack CLI.' }
+          $inputDirectory = Join-Path $env:RUNNER_TEMP 'agent-s-windows'
+          $first = Join-Path $env:RUNNER_TEMP 'installer-first'
+          $second = Join-Path $env:RUNNER_TEMP 'installer-second'
+          ./app/windows/scripts/package-installer.ps1 -PublishDirectory $inputDirectory -OutputDirectory $first -Version 0.0.1 -Development
+          ./app/windows/scripts/package-installer.ps1 -PublishDirectory $inputDirectory -OutputDirectory $second -Version 0.0.2 -Development
+      - name: Upload Windows development installers
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: windows-dev-installer-smoke-builds
+          path: |
+            ${{ runner.temp }}/installer-first/AgentS-Windows-x64-Setup.exe
+            ${{ runner.temp }}/installer-second/AgentS-Windows-x64-Setup.exe
+          retention-days: 7
+          if-no-files-found: error
       - name: Upload Windows build
         uses: actions/upload-artifact@v4.6.2
         with:
@@ -41,6 +68,30 @@ jobs:
           path: ${{ runner.temp }}/agent-s-windows/
           retention-days: 7
           if-no-files-found: error
+      - name: Exercise the signed update catalog verifier
+        shell: powershell
+        timeout-minutes: 5
+        run: |
+          $directory = Join-Path $env:RUNNER_TEMP 'installer-first'
+          $packages = @(Get-ChildItem -LiteralPath $directory -Filter '*-full.nupkg' -File)
+          if ($packages.Count -ne 1) { throw 'Expected exactly one full update package.' }
+          ./app/windows/scripts/update-catalog-smoke.ps1 -Package $packages[0].FullName
+          # Expected rejection tests return a nonzero native exit code.
+          exit 0
+      - name: Test per-user installer and in-place upgrade
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $first = Join-Path $env:RUNNER_TEMP 'installer-first'
+          $second = Join-Path $env:RUNNER_TEMP 'installer-second'
+          ./app/windows/scripts/installer-smoke.ps1 -Setup (Join-Path $first 'AgentS-Windows-x64-Setup.exe') -UpgradeSetup (Join-Path $second 'AgentS-Windows-x64-Setup.exe') -EvidenceDirectory (Join-Path $env:RUNNER_TEMP 'agent-s-evidence/installer') -Development
+      - name: Native chat layout smoke test (no credentials)
+        timeout-minutes: 3
+        shell: powershell
+        run: |
+          & powershell.exe -NoProfile -STA -File app/windows/scripts/smoke.ps1 -Executable "${{ runner.temp }}/agent-s-windows/AgentS.Windows.exe" -EvidenceDirectory "${{ runner.temp }}/agent-s-evidence/layout" -CheckChatLayout
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload smoke report and real window captures
         if: always()
         uses: actions/upload-artifact@v4.6.2

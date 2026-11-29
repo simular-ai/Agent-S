@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using AgentS.Core;
 using Microsoft.UI.Xaml;
@@ -26,7 +27,7 @@ public sealed partial class MainWindow : Window
     private string? currentSession;
     private readonly Dictionary<Conversation, AgentRow> rows = [];
     private readonly Microsoft.UI.Xaml.Data.CollectionViewSource agentGroups = new() { IsSourceGrouped = true };
-    private bool panelOpen = true, rebuilding, privateScreenShown, preferPrivate;
+    private bool panelOpen, rebuilding, privateScreenShown, preferPrivate;
     private HarnessUsage? usage;
     /// <summary>Whose screen the panel's image shows: the Private computer, This PC (a pc screenshot) or a Box, by key.</summary>
     private string screenKind = "private";
@@ -53,20 +54,25 @@ public sealed partial class MainWindow : Window
         conversations.CollectionChanged += (_, _) => RebuildAgents();
         var logo = Path.Combine(AppContext.BaseDirectory, "Assets", AppIdentity.LogoFile);
         if (File.Exists(logo)) EmptyChatLogo.Source = new BitmapImage(new Uri(logo));
-        var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
-        var width = Math.Min(1360, area.Width);
-        var height = Math.Min(860, area.Height);
-        AppWindow.Resize(new global::Windows.Graphics.SizeInt32(width, height));
-        AppWindow.Move(new global::Windows.Graphics.PointInt32(area.X + (area.Width - width) / 2,
-            area.Y + (area.Height - height) / 2));
+        var display = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary);
+        var area = display.WorkArea;
+        var dpi = GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
+        var scale = dpi > 0 ? dpi / 96.0 : 1.0;
+        var width = Math.Min((int)Math.Round(1360 * scale), area.Width);
+        var height = Math.Min((int)Math.Round(860 * scale), area.Height);
+        AppWindow.MoveAndResize(new global::Windows.Graphics.RectInt32(
+            area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height), display);
         var icon = Path.Combine(AppContext.BaseDirectory, "Assets", AppIdentity.IconFile);
         if (File.Exists(icon)) AppWindow.SetIcon(icon);
         AppWindow.Closing += Closing;
         InitializeComputerView();
         InitializeChatExtras();
         ModelBrowser.Agents = () => conversations;
-        Closed += (_, _) => { run?.Cancel(); client?.Dispose(); };
+        Closed += (_, _) => { updateTimer?.Stop(); run?.Cancel(); client?.Dispose(); };
     }
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(nint hwnd);
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
@@ -83,6 +89,7 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception error) { Error(error); }
         Controls();
+        StartUpdateChecks();
     }
 
     private bool IsPrivate => selected?.Target == ConversationTarget.Private;
@@ -152,10 +159,17 @@ public sealed partial class MainWindow : Window
 
     private void TogglePanel(object sender, RoutedEventArgs e)
     {
+        bool following = Chat.Following;
         panelOpen = !panelOpen;
-        ComputerColumn.Width = panelOpen ? new GridLength(panelWidth) : new GridLength(0);
         ComputerPanel.Visibility = panelOpen ? Visibility.Visible : Visibility.Collapsed;
-        if (panelOpen) _ = UpdateScreen();
+        if (panelOpen)
+        {
+            ClampPanel();
+            _ = UpdateScreen();
+        }
+        else ComputerColumn.Width = new GridLength(0);
+
+        if (following) ScrollChatToEnd(Chat);
     }
 
     private async void OpenModelMenu(object sender, RoutedEventArgs e)
@@ -1178,8 +1192,11 @@ public sealed partial class MainWindow : Window
             case "Needs you":
             {
                 panel = new StackPanel { Spacing = 12 };
-                var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+                var head = new Grid { ColumnSpacing = 10 };
+                head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 head.Children.Add(new FontIcon { Glyph = "", FontSize = 16, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 3, 0, 0) });
+                Grid.SetColumn(text, 1);
                 head.Children.Add(text);
                 panel.Children.Add(head);
                 element = new Border
@@ -1265,9 +1282,11 @@ public sealed partial class MainWindow : Window
             panel.Children.Add(buttons);
             surface.Approvals[entry.Id] = buttons;
         }
-        var following = surface.Following;
+        bool following = surface.Following;
         surface.Panel.Children.Add(element);
-        if (following) DispatcherQueue.TryEnqueue(() => surface.Scroll.ChangeView(null, surface.Scroll.ScrollableHeight, null, true));
+        if (surface == activityChat && entry.LocalAnswer is not null && !entry.Answered)
+            ScrollChatToEnd(surface);
+        else if (following) DispatcherQueue.TryEnqueue(() => surface.Scroll.ChangeView(null, surface.Scroll.ScrollableHeight, null, true));
     }
     private void Add(Conversation owner, ChatEntry entry)
     {
@@ -1859,6 +1878,7 @@ public sealed partial class MainWindow : Window
 
     private async void Closing(AppWindow sender, AppWindowClosingEventArgs args)
     {
+        if (restartingForUpdate && !allowClose) { args.Cancel = true; return; }
         if (allowClose || !running || runOwner is not { } owner) return;
         args.Cancel = true;
         if (closing) return;

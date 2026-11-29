@@ -35,7 +35,6 @@ public sealed partial class MainWindow
         Closed += (_, _) => EndTakeOver();
         // A resizable split, as on macOS (ideal 640, at least 420): drag the panel's left edge.
         panelWidth = Math.Max(MinPanelWidth, AppSettings.Current.ComputerPanelWidth);
-        if (panelOpen) ComputerColumn.Width = new GridLength(panelWidth);
         var handle = new ResizeHandle { Width = 8, HorizontalAlignment = HorizontalAlignment.Left, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), Margin = new Thickness(-4, 0, 0, 0) };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(handle, "Resize the computer panel");
         double startX = 0, startWidth = 0;
@@ -43,8 +42,8 @@ public sealed partial class MainWindow
         handle.PointerMoved += (_, e) =>
         {
             if (handle.PointerCaptures?.Count is not > 0) return;
-            panelWidth = Math.Clamp(startWidth - (e.GetCurrentPoint(Root).Position.X - startX), MinPanelWidth, MaxPanelWidth);
-            ComputerColumn.Width = new GridLength(panelWidth);
+            panelWidth = Math.Clamp(startWidth - (e.GetCurrentPoint(Root).Position.X - startX), MinPanelWidth, Math.Max(MinPanelWidth, MaxPanelWidth));
+            ClampPanel();
         };
         handle.PointerReleased += (_, e) =>
         {
@@ -56,14 +55,15 @@ public sealed partial class MainWindow
 
     private const double MinPanelWidth = 420;
     private double panelWidth = 520;
-    /// <summary>Leaves the sidebar and at least 360 px of chat.</summary>
-    private double MaxPanelWidth => Math.Max(MinPanelWidth, Root.ActualWidth - SidebarColumn.ActualWidth - 360);
+    /// <summary>Gives the sidebar and minimum chat width priority over the computer panel.</summary>
+    private double MaxPanelWidth => Math.Max(0, Root.ActualWidth - SidebarColumn.Width.Value - ChatColumn.MinWidth);
 
     private void ClampPanel()
     {
         if (maximized || !panelOpen || Root.ActualWidth <= 0) return;
-        var width = Math.Clamp(panelWidth, MinPanelWidth, MaxPanelWidth);
-        if (Math.Abs(ComputerColumn.Width.Value - width) > 0.5) ComputerColumn.Width = new GridLength(width);
+        var width = Math.Min(panelWidth, MaxPanelWidth);
+        if (!ComputerColumn.Width.IsAbsolute || Math.Abs(ComputerColumn.Width.Value - width) > 0.5)
+            ComputerColumn.Width = new GridLength(width);
     }
 
     /// <summary>The split's handle, with the left-right resize cursor.</summary>
@@ -85,7 +85,9 @@ public sealed partial class MainWindow
         SidebarColumn.Width = on ? new GridLength(0) : new GridLength(260);
         ChatColumn.MinWidth = on ? 0 : 360;
         ChatColumn.Width = on ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
-        ComputerColumn.Width = on ? new GridLength(1, GridUnitType.Star) : new GridLength(panelOpen ? panelWidth : 0);
+        if (on) ComputerColumn.Width = new GridLength(1, GridUnitType.Star);
+        else if (panelOpen) ClampPanel();
+        else ComputerColumn.Width = new GridLength(0);
         PanelScroll.VerticalScrollBarVisibility = on ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto;
         PanelScroll.VerticalScrollMode = on ? ScrollMode.Disabled : ScrollMode.Auto;
         MaximizeIcon.Glyph = on ? "" : "";

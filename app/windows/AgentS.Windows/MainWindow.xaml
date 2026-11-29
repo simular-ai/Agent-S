@@ -7,7 +7,7 @@
     <Grid.ColumnDefinitions>
       <ColumnDefinition x:Name="SidebarColumn" Width="260" />
       <ColumnDefinition x:Name="ChatColumn" Width="*" MinWidth="360" />
-      <ColumnDefinition x:Name="ComputerColumn" Width="520" />
+      <ColumnDefinition x:Name="ComputerColumn" Width="0" />
     </Grid.ColumnDefinitions>
 
     <!-- Left: agents grouped by where they work -->
@@ -131,10 +131,10 @@
 
     <!-- Middle: chat -->
     <Grid x:Name="ChatPane" Grid.Column="1" Padding="24,12,24,20" RowSpacing="12">
-      <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+      <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
       <Grid>
         <Button x:Name="ModelPill" HorizontalAlignment="Center" CornerRadius="20" Padding="16,8" Background="{ThemeResource CardBackground}"
-                BorderBrush="{ThemeResource CardBorder}" AutomationProperties.Name="Model" Click="OpenModelMenu">
+                BorderBrush="{ThemeResource CardBorder}" AutomationProperties.Name="Model" AutomationProperties.AutomationId="ModelPill" Click="OpenModelMenu">
           <StackPanel Orientation="Horizontal" Spacing="8">
             <FontIcon x:Name="ModelPillIcon" Glyph="&#xE753;" FontSize="14" Foreground="{ThemeResource MutedText}" />
             <TextBlock x:Name="ModelPillText" Text="Choose an agent" />
@@ -148,79 +148,84 @@
             <FontIcon Glyph="&#xEE49;" FontSize="14" />
           </Button>
           <Button x:Name="PanelToggle" Style="{StaticResource CircleButton}" Click="TogglePanel"
-                  ToolTipService.ToolTip="Show or hide the computer" AutomationProperties.Name="Show or hide the computer">
+                  ToolTipService.ToolTip="Show or hide the computer" AutomationProperties.Name="Show or hide the computer"
+                  AutomationProperties.AutomationId="PanelToggle">
             <FontIcon Glyph="&#xE8A0;" FontSize="14" />
           </Button>
         </StackPanel>
       </Grid>
-      <InfoBar x:Name="Notice" Grid.Row="1" IsOpen="False" IsClosable="True" MaxWidth="760" />
-      <ScrollViewer x:Name="Transcript" Grid.Row="2" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel MaxWidth="820" Padding="0,8,8,8">
-          <StackPanel x:Name="Messages" Spacing="18" />
-          <StackPanel x:Name="EmptyChat" Spacing="8" Margin="0,80,0,0" HorizontalAlignment="Center" Visibility="Collapsed">
-            <Image x:Name="EmptyChatLogo" Width="56" Height="56" />
-            <TextBlock x:Name="EmptyChatTitle" Text="Create an agent to get started" FontSize="18" FontWeight="SemiBold" HorizontalAlignment="Center" />
-            <TextBlock x:Name="EmptyChatText" FontSize="16" Text="Agents work on a private computer on this PC or on a Sai computer in the cloud." Foreground="{ThemeResource MutedText}" TextWrapping="Wrap" TextAlignment="Center" MaxWidth="420" />
-            <StackPanel x:Name="SamplePrompts" Spacing="6" MaxWidth="420" Margin="0,8,0,0" />
-          </StackPanel>
-          <Border x:Name="WorkingChip" Visibility="Collapsed" Margin="0,18,0,0" HorizontalAlignment="Left" CornerRadius="20" Padding="16,10" Background="{ThemeResource ChipBackground}">
-            <StackPanel Orientation="Horizontal" Spacing="10">
-              <ProgressRing Width="16" Height="16" IsActive="True" />
-              <TextBlock Text="Working…" Foreground="{ThemeResource MutedText}" />
+      <Grid Grid.Row="1" MaxWidth="760" RowSpacing="12">
+        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+        <InfoBar x:Name="Notice" IsOpen="False" IsClosable="True" />
+        <ScrollViewer x:Name="Transcript" Grid.Row="1" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
+                      HorizontalContentAlignment="Stretch">
+          <StackPanel Padding="0,8">
+            <StackPanel x:Name="Messages" Spacing="18" />
+            <StackPanel x:Name="EmptyChat" Spacing="8" Margin="0,80,0,0" HorizontalAlignment="Center" Visibility="Collapsed">
+              <Image x:Name="EmptyChatLogo" Width="56" Height="56" />
+              <TextBlock x:Name="EmptyChatTitle" Text="Create an agent to get started" FontSize="18" FontWeight="SemiBold" HorizontalAlignment="Center" />
+              <TextBlock x:Name="EmptyChatText" FontSize="16" Text="Agents work on a private computer on this PC or on a Sai computer in the cloud." Foreground="{ThemeResource MutedText}" TextWrapping="Wrap" TextAlignment="Center" MaxWidth="420" />
+              <StackPanel x:Name="SamplePrompts" Spacing="6" MaxWidth="420" Margin="0,8,0,0" />
             </StackPanel>
+            <Border x:Name="WorkingChip" Visibility="Collapsed" Margin="0,18,0,0" HorizontalAlignment="Left" CornerRadius="20" Padding="16,10" Background="{ThemeResource ChipBackground}">
+              <StackPanel Orientation="Horizontal" Spacing="10">
+                <ProgressRing Width="16" Height="16" IsActive="True" />
+                <TextBlock Text="Working…" Foreground="{ThemeResource MutedText}" />
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </ScrollViewer>
+        <!-- As on macOS: a round ↓ when you've scrolled up from the newest message. -->
+        <Button x:Name="JumpButton" Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,12"
+                Style="{StaticResource CircleButton}" Visibility="Collapsed" Click="JumpToLatest"
+                ToolTipService.ToolTip="Jump to latest message" AutomationProperties.Name="Jump to latest message">
+          <FontIcon Glyph="&#xE74B;" FontSize="14" />
+        </Button>
+        <StackPanel Grid.Row="2" Spacing="8">
+          <!-- Follow-ups sent while a turn runs (FollowUps.cs). -->
+          <StackPanel x:Name="QueueStrip" Spacing="6" Visibility="Collapsed" />
+          <!-- Status above the composer, as on macOS: the computer is off, needs setup, or a model is missing. -->
+          <Border x:Name="StatusBanner" CornerRadius="14" Padding="14,8,8,8" Background="{ThemeResource ChipBackground}" Visibility="Collapsed">
+            <Grid ColumnSpacing="10">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+              <FontIcon x:Name="StatusBannerIcon" Glyph="&#xE7E8;" FontSize="14" VerticalAlignment="Center" Foreground="{ThemeResource MutedText}" />
+              <TextBlock x:Name="StatusBannerText" Grid.Column="1" TextWrapping="Wrap" VerticalAlignment="Center" FontSize="13" />
+              <Button x:Name="StatusBannerAction" Grid.Column="2" Click="StatusBannerClick" Padding="12,4" />
+            </Grid>
+          </Border>
+          <Border CornerRadius="24" BorderThickness="1" BorderBrush="{ThemeResource CardBorder}"
+                  Background="{ThemeResource CardBackground}" Padding="20,6,8,6">
+            <Grid ColumnSpacing="8">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+              <TextBox x:Name="Composer" PlaceholderText="Ask this agent to do something…" AcceptsReturn="True" TextWrapping="Wrap"
+                       MaxHeight="160" FontSize="16" BorderThickness="0" Background="Transparent" VerticalAlignment="Center" Padding="0,8"
+                       AutomationProperties.Name="Message" AutomationProperties.AutomationId="Composer" PreviewKeyDown="ComposerPreviewKeyDown" TextChanged="ComposerChanged">
+                <TextBox.Resources>
+                  <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent" />
+                  <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent" />
+                  <Thickness x:Key="TextControlBorderThemeThicknessFocused">0</Thickness>
+                </TextBox.Resources>
+              </TextBox>
+              <Grid Grid.Column="1" VerticalAlignment="Bottom">
+                <Button x:Name="SendButton" AutomationProperties.AutomationId="SendButton" AutomationProperties.Name="Send" ToolTipService.ToolTip="Send (Enter)"
+                        Width="34" Height="34" CornerRadius="17" Padding="0" Click="Send" IsEnabled="False"
+                        Background="{ThemeResource BubbleBackground}" Foreground="{ThemeResource BubbleForeground}">
+                  <FontIcon Glyph="&#xE74A;" FontSize="15" />
+                </Button>
+                <Button x:Name="StopButton" AutomationProperties.AutomationId="StopButton" AutomationProperties.Name="Stop" ToolTipService.ToolTip="Stop"
+                        Width="34" Height="34" CornerRadius="17" Padding="0" Click="StopTurn" IsEnabled="False" Visibility="Collapsed"
+                        Background="{ThemeResource BubbleBackground}" Foreground="{ThemeResource BubbleForeground}">
+                  <FontIcon Glyph="&#xE71A;" FontSize="13" />
+                </Button>
+              </Grid>
+            </Grid>
           </Border>
         </StackPanel>
-      </ScrollViewer>
-      <!-- As on macOS: a round ↓ when you've scrolled up from the newest message. -->
-      <Button x:Name="JumpButton" Grid.Row="2" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,12"
-              Style="{StaticResource CircleButton}" Visibility="Collapsed" Click="JumpToLatest"
-              ToolTipService.ToolTip="Jump to latest message" AutomationProperties.Name="Jump to latest message">
-        <FontIcon Glyph="&#xE74B;" FontSize="14" />
-      </Button>
-      <StackPanel Grid.Row="3" Spacing="8">
-      <!-- Follow-ups sent while a turn runs (FollowUps.cs). -->
-      <StackPanel x:Name="QueueStrip" Spacing="6" Visibility="Collapsed" MaxWidth="760" />
-      <!-- Status above the composer, as on macOS: the computer is off, needs setup, or a model is missing. -->
-      <Border x:Name="StatusBanner" MaxWidth="760" CornerRadius="14" Padding="14,8,8,8" Background="{ThemeResource ChipBackground}" Visibility="Collapsed">
-        <Grid ColumnSpacing="10">
-          <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-          <FontIcon x:Name="StatusBannerIcon" Glyph="&#xE7E8;" FontSize="14" VerticalAlignment="Center" Foreground="{ThemeResource MutedText}" />
-          <TextBlock x:Name="StatusBannerText" Grid.Column="1" TextWrapping="Wrap" VerticalAlignment="Center" FontSize="13" />
-          <Button x:Name="StatusBannerAction" Grid.Column="2" Click="StatusBannerClick" Padding="12,4" />
-        </Grid>
-      </Border>
-      <Border MaxWidth="760" CornerRadius="24" BorderThickness="1" BorderBrush="{ThemeResource CardBorder}"
-              Background="{ThemeResource CardBackground}" Padding="20,6,8,6">
-        <Grid ColumnSpacing="8">
-          <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-          <TextBox x:Name="Composer" PlaceholderText="Ask this agent to do something…" AcceptsReturn="True" TextWrapping="Wrap"
-                   MaxHeight="160" FontSize="16" BorderThickness="0" Background="Transparent" VerticalAlignment="Center" Padding="0,8"
-                   AutomationProperties.Name="Message" PreviewKeyDown="ComposerPreviewKeyDown" TextChanged="ComposerChanged">
-            <TextBox.Resources>
-              <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent" />
-              <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent" />
-              <Thickness x:Key="TextControlBorderThemeThicknessFocused">0</Thickness>
-            </TextBox.Resources>
-          </TextBox>
-          <Grid Grid.Column="1" VerticalAlignment="Bottom">
-            <Button x:Name="SendButton" AutomationProperties.AutomationId="SendButton" AutomationProperties.Name="Send" ToolTipService.ToolTip="Send (Enter)"
-                    Width="34" Height="34" CornerRadius="17" Padding="0" Click="Send" IsEnabled="False"
-                    Background="{ThemeResource BubbleBackground}" Foreground="{ThemeResource BubbleForeground}">
-              <FontIcon Glyph="&#xE74A;" FontSize="15" />
-            </Button>
-            <Button x:Name="StopButton" AutomationProperties.AutomationId="StopButton" AutomationProperties.Name="Stop" ToolTipService.ToolTip="Stop"
-                    Width="34" Height="34" CornerRadius="17" Padding="0" Click="StopTurn" IsEnabled="False" Visibility="Collapsed"
-                    Background="{ThemeResource BubbleBackground}" Foreground="{ThemeResource BubbleForeground}">
-              <FontIcon Glyph="&#xE71A;" FontSize="13" />
-            </Button>
-          </Grid>
-        </Grid>
-      </Border>
-      </StackPanel>
+      </Grid>
     </Grid>
 
     <!-- Right: the agent's computer and context -->
-    <Grid x:Name="ComputerPanel" Grid.Column="2" Background="{ThemeResource SidebarBackground}" BorderBrush="{ThemeResource DividerBrush}" BorderThickness="1,0,0,0">
+    <Grid x:Name="ComputerPanel" Grid.Column="2" Visibility="Collapsed" Background="{ThemeResource SidebarBackground}" BorderBrush="{ThemeResource DividerBrush}" BorderThickness="1,0,0,0">
       <ScrollViewer x:Name="PanelScroll" HorizontalScrollBarVisibility="Disabled">
         <StackPanel>
           <StackPanel x:Name="ScreenSection" Padding="20,12,20,20" Spacing="14">

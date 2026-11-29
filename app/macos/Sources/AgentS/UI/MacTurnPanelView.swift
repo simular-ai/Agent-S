@@ -9,73 +9,49 @@ struct MacTurnPanelView: View {
     let isPanelKey: Bool
     let showConversation: () -> Void
     let onSubmit: (String) -> Bool
-    @State private var showsActivity = false
     @State private var sendFailed = false
     @FocusState private var composerFocused: Bool
 
     private enum ScrollTarget: Hashable {
-        case approval(String)
-        case history(String)
-        case activity
+        case row(String)
+        case working
     }
 
     private struct TranscriptRevision: Equatable {
-        let firstApproval: String?
-        let lastMessage: ChatItem?
-        let showsActivity: Bool
+        let lastItem: ChatItem?
+        let target: ScrollTarget?
     }
 
     var body: some View {
-        let rows = recentHistory
-        let activity = rows.filter { if case .activity = $0.content { true } else { false } }
-        let messages = rows.filter { if case .message = $0.content { true } else { false } }
         VStack(spacing: 0) {
             header
             Divider()
-            if !activity.isEmpty || agent.isRunning {
-                activityBar(activity)
-                Divider()
-            }
-            transcript(messages: messages, activity: activity)
+            transcript
             composer
         }
         .background(Theme.canvas)
         .environmentObject(agent)
         .onChange(of: isEditingDraft) { _, editing in agent.setMacComposerEditing(editing) }
         .onChange(of: draft) { sendFailed = false }
-        .onChange(of: pendingApprovals.first?.id) { _, approval in
-            if approval != nil { showsActivity = false }
-        }
         .onDisappear { agent.setMacComposerEditing(false) }
     }
 
     private var header: some View {
-        let status = controlStatus
         let paused = agent.macControlPaused
         return HStack(spacing: 8) {
             Button(action: showConversation) {
                 HStack(spacing: 8) {
                     AgentAvatar(config: agent.config, size: 30)
                         .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 4) {
-                            Text(agent.config.name).font(.headline).lineLimit(1)
-                            Image(systemName: "arrow.up.right.square")
-                                .font(.caption2).foregroundStyle(.tertiary)
-                                .accessibilityHidden(true)
-                        }
-                        HStack(spacing: 5) {
-                            Circle().fill(status.color).frame(width: 6, height: 6)
-                                .accessibilityHidden(true)
-                            Text(status.title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                    }
+                    Text(agent.config.name).font(.headline).lineLimit(1)
+                    Image(systemName: "arrow.up.right.square")
+                        .font(.caption2).foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Open chat with \(agent.config.name)")
-            .accessibilityValue(status.title)
             .help("Open the full conversation")
             Spacer(minLength: 0)
             Button(paused ? "Resume" : "Take over") {
@@ -100,104 +76,43 @@ struct MacTurnPanelView: View {
         .padding(12)
     }
 
-    private var controlStatus: (title: String, color: Color) {
-        if agent.isStopping { return ("Stopping…", .secondary) }
-        if !pendingApprovals.isEmpty { return ("Approval needed", .orange) }
-        if agent.isRunning, agent.macControlPaused { return ("New actions paused", .green) }
-        if agent.isRunning { return ("Controlling this Mac", .orange) }
-        return ("Ready", .secondary)
-    }
-
-    private func activityBar(_ activity: [ChatTranscript.Row]) -> some View {
-        let step = latestStep(in: activity)
-        let title = if let step, case let .step(name, _, _, _) = step.kind {
-            ToolActivity.activityTitle(tool: name, summary: step.text, detail: step.toolInput)
+    private var transcript: some View {
+        let transcript = ChatTranscript(agent.items)
+        let rows = transcript.rows
+        let approval = agent.pendingMacApprovals.first
+        let activityAtEnd: Bool
+        if let last = rows.last, last.isCurrentTurn, case .activity = last.content {
+            activityAtEnd = true
         } else {
-            "Working…"
+            activityAtEnd = false
         }
-        return HStack(spacing: 8) {
-            activityIcon(step)
-                .frame(width: 14)
-                .accessibilityHidden(true)
-            Text(verbatim: title)
-                .font(.callout).lineLimit(1)
-                .help(title)
-            Spacer(minLength: 0)
-            if !activity.isEmpty {
-                Button { showsActivity.toggle() } label: {
-                    HStack(spacing: 5) {
-                        Text("Activity").font(.caption)
-                        Image(systemName: showsActivity ? "chevron.down" : "chevron.right")
-                            .font(.caption2.weight(.semibold))
-                    }
-                    .foregroundStyle(.secondary)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .fixedSize()
-                .accessibilityLabel(showsActivity ? "Hide activity" : "Show activity")
-            }
-        }
-        .padding(.horizontal, 12).padding(.vertical, 8)
-        .background(Theme.bubble)
-    }
-
-    @ViewBuilder private func activityIcon(_ step: ChatItem?) -> some View {
-        if !pendingApprovals.isEmpty {
-            Image(systemName: "hand.raised").foregroundStyle(.secondary)
-        } else if agent.isRunning, agent.macControlPaused {
-            Image(systemName: "pause.circle").foregroundStyle(.secondary)
-        } else if agent.isRunning {
-            ProgressView().controlSize(.mini)
-        } else if let step, case .step(_, _, true, _) = step.kind {
-            Image(systemName: "exclamationmark.circle").foregroundStyle(.red)
-        } else if let step, case .step(_, false, _, _) = step.kind {
-            Image(systemName: "clock").foregroundStyle(.secondary)
+        let showsWorking = agent.isRunning && !agent.isStopping && !agent.macControlPaused && approval == nil
+        let showsWorkingRow = showsWorking && !activityAtEnd
+        let target: ScrollTarget? = if let approval {
+            .row(approval.id)
+        } else if showsWorkingRow {
+            .working
         } else {
-            Image(systemName: "checkmark.circle").foregroundStyle(.secondary)
+            rows.last.map { .row($0.id) }
         }
-    }
-
-    private func latestStep(in activity: [ChatTranscript.Row]) -> ChatItem? {
-        let steps = activity.flatMap { row -> ArraySlice<ChatItem> in
-            guard !agent.isRunning || row.isCurrentTurn, case let .activity(steps) = row.content else { return [] }
-            return steps
-        }
-        if agent.isRunning, let active = steps.last(where: {
-            if case .step(_, false, false, _) = $0.kind { true } else { false }
-        }) {
-            return active
-        }
-        return steps.last
-    }
-
-    private func transcript(messages: [ChatTranscript.Row], activity: [ChatTranscript.Row]) -> some View {
-        let approvals = pendingApprovals
-        let lastMessage: ChatItem? = if let last = messages.last, case let .message(item) = last.content { item } else { nil }
-        let revision = TranscriptRevision(firstApproval: approvals.first?.id,
-                                          lastMessage: showsActivity ? nil : lastMessage,
-                                          showsActivity: showsActivity)
+        let revision = TranscriptRevision(lastItem: transcript.lastItem, target: target)
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 9) {
-                    if showsActivity, !activity.isEmpty {
-                        VStack(spacing: 6) {
-                            ForEach(activity) { row in
-                                ChatTranscriptRow(row: row, isRunning: agent.isRunning)
-                            }
+                    ForEach(rows) { row in
+                        ChatTranscriptRow(row: row,
+                                          isRunning: agent.isRunning,
+                                          showsWorking: showsWorking && activityAtEnd && row.id == rows.last?.id,
+                                          onHandoffDecision: agent.decideHandoff)
+                            .id(ScrollTarget.row(row.id))
+                    }
+                    if showsWorkingRow {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("Working…").foregroundStyle(.secondary)
                         }
-                        .id(ScrollTarget.activity)
-                    }
-                    ForEach(messages) { row in
-                        ChatTranscriptRow(row: row, isRunning: agent.isRunning,
-                                          onHandoffDecision: agent.decideHandoff, neutralUserMessages: true)
-                            .id(ScrollTarget.history(row.id))
-                    }
-                    ForEach(approvals) { item in
-                        ChatRow(item: item)
-                            .controlSize(.small)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .id(ScrollTarget.approval(item.id))
+                        .padding(.horizontal, 4).padding(.vertical, 6)
+                        .id(ScrollTarget.working)
                     }
                 }
                 .padding(12)
@@ -205,14 +120,8 @@ struct MacTurnPanelView: View {
             }
             .task(id: revision) {
                 await Task.yield()
-                guard !Task.isCancelled else { return }
-                if revision.showsActivity {
-                    proxy.scrollTo(ScrollTarget.activity, anchor: .top)
-                } else if let approval = revision.firstApproval {
-                    proxy.scrollTo(ScrollTarget.approval(approval), anchor: .top)
-                } else if let latest = revision.lastMessage {
-                    proxy.scrollTo(ScrollTarget.history(latest.id), anchor: .bottom)
-                }
+                guard !Task.isCancelled, let target = revision.target else { return }
+                proxy.scrollTo(target, anchor: approval == nil ? .bottom : .top)
             }
         }
     }
@@ -269,6 +178,7 @@ struct MacTurnPanelView: View {
 
     private var composerStatus: String? {
         if sendFailed { return "Couldn’t send the message. Try again." }
+        if agent.isStopping { return "Stopping the current turn…" }
         if isEditingDraft { return "Mac actions pause while you type." }
         let queued = agent.queuedFollowUps.count
         guard queued > 0 else { return nil }
@@ -284,14 +194,5 @@ struct MacTurnPanelView: View {
         } else {
             sendFailed = true
         }
-    }
-
-    private var pendingApprovals: [ChatItem] { agent.pendingMacApprovals }
-
-    private var recentHistory: ArraySlice<ChatTranscript.Row> {
-        ChatTranscript(agent.items).rows.filter { row in
-            if case let .message(item) = row.content, case .approval(_, _, _, nil) = item.kind { return false }
-            return true
-        }.suffix(40)
     }
 }

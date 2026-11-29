@@ -2,6 +2,27 @@
 
 Agent S for Windows is a native WinUI 3 app for running agents on a private Linux computer. New conversations default to **Private**. Existing Sai conversations keep their cloud target. Select **Cloud · Sai computer** to create another one. Windows CI publishes the development app and runs credential-free startup checks. The Private VM still needs hands-on verification on a Hyper-V-capable Windows computer.
 
+## Installer and updates
+
+The per-user x64 installer adds Agent S to the Start menu. An installed release checks for
+updates at startup and every six hours. **Settings › Check for Updates…** also checks on
+demand. **Restart to update** downloads the full package, verifies the signed catalog, and
+applies the update after the app closes. Finish running and queued turns and clear unsaved
+drafts before restarting.
+
+The portable ZIP remains available. Close the ZIP copy before launching the installer.
+The installer uses the same release profile under `%LOCALAPPDATA%\Simular\Agent S` and the
+same Private computer as the ZIP. Start Agent S from the Start menu after installation.
+
+For the installer pilot, dispatch **Windows release** on `main` for a new release tag with
+`publish_installer` enabled. The protected release job signs and smoke-tests the installer
+and verifies that the final full update package matches its signed catalog before
+publishing it alongside the ZIP. The job publishes the update index after the signed
+package and catalog. Verify a fresh install and ZIP-to-installer profile migration on
+the first signed version. From that installed version, use **Restart to update** and
+confirm that the process exits, the app relaunches on the second signed version, and
+the existing profile is intact before making the installer the website default.
+
 ## Framework choice
 
 Use **WinUI 3 with the Windows App SDK**, Microsoft's recommended native Windows desktop UI framework. The app uses native XAML controls, Credential Locker and Windows URI launching. C# keeps the UI, API calls and lifecycle in one language; there is no Electron/Chromium host or separate Node service. The Mac UI and Apple's Virtualization framework are platform-specific and stay unchanged.
@@ -9,7 +30,22 @@ Use **WinUI 3 with the Windows App SDK**, Microsoft's recommended native Windows
 - [WinUI documentation](https://learn.microsoft.com/en-us/windows/apps/winui)
 - [Windows App SDK releases](https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/downloads)
 
-WPF is a reasonable mature alternative, but there is no existing .NET UI to preserve here. Avalonia is useful when sharing the UI across platforms; Agent S already has a native SwiftUI app and this request is for native Windows. This PR uses the current stable Windows App SDK 2.7.0 and .NET 10, pinned in the project and SDK selection respectively.
+WPF is a reasonable mature alternative, but there is no existing .NET UI to preserve here. Avalonia is useful when sharing the UI across platforms; Agent S already has a native SwiftUI app and this request is for native Windows. The app uses Windows App SDK 2.7.0 and bundles .NET 10. Builds use the .NET 10 SDK for C# 14.
+
+The self-contained .NET 10.0.15 build at `290b4a2` failed before managed startup on
+Windows 10 22H2 build 19045.5487. The .NET Runtime event (ID 1023) reported
+`0x80131506` at offset `0x130089` in `coreclr.dll` (version 10.0.1526.53008).
+The .NET 8.0.34 comparison build started on that machine. Microsoft ended .NET 8
+support on November 10, 2026.
+
+The .NET 10.0.15 development installer at `fbd5884` launched and closed cleanly
+on the same Windows 10 VM with `CETCompat=false`. The WinUI project applies this
+workaround to the x64 app executable in both development and release builds. It
+opts that executable out of CET hardware-enforced stack protection, a workaround
+documented in [dotnet/runtime#133478](https://github.com/dotnet/runtime/issues/133478).
+Re-test startup with CET enabled on supported Windows builds before removing the
+workaround. Before shipping with Windows 10 compatibility, verify startup with
+the signed release candidate on a fully serviced Windows 10 22H2 machine.
 
 ## Set up the Private computer
 
@@ -125,7 +161,7 @@ To use Sai, add a key from [Sai API keys](https://platform.simular.ai/api-keys) 
 
 Publishing must preserve `resources.pri`. The project invokes the SDK’s `GenerateProjectPriFile` target before resolving publish output and names the application index `resources.pri`; without it, compilation can pass while startup fails to locate `MainWindow.xaml`. CI checks the published index and launches the actual executable to catch this regression. Startup diagnostics are opt-in via `AGENT_S_STARTUP_DIAGNOSTICS` for the credential-free smoke run; they do not handle or hide the failure.
 
-The dependency-free core contract checks also run on Linux/macOS with .NET 10. They use a fake HTTP transport, not a production account, and do not establish live API or UI correctness.
+The core contract checks also run on Linux/macOS with the .NET 10 SDK. They use a fake HTTP transport, not a production account, and do not establish live API or UI correctness.
 
 ## Route to feature parity
 
@@ -144,6 +180,12 @@ The dependency-free core contract checks also run on Linux/macOS with .NET 10. T
 Conversations store their target. Private turns use the installed Ollama model and the local guest. Sai turns use the existing API and retain their server session IDs. Closing during a remote turn offers server abort when its session ID is known. Losing the stream leaves completion unconfirmed.
 
 ## Verification and release gates
+
+Windows CI also runs the app's catalog verifier against a full development package with
+test certificates. The tests cover a matching package and rejection of an unsigned
+catalog, another signer, tampering, an extra file, and a renamed package. The verifier
+compiled into the app requires the production signer and a timestamp. The signed
+in-app restart and profile migration run through the installer pilot.
 
 Local Linux verification is limited to core compilation and API/stream contract checks. Windows CI covers native compilation/publishing, opening and fitting the window to the desktop without credentials, disabled Send/Stop, opening the Private agent form, opening/closing Settings, the masked key field and clean exit. Its separate `windows-smoke-evidence` artifact contains a machine-readable report and real-window captures for review. This test never enters an API key or starts a remote task. Credential save/read/remove and authenticated flows still require a Windows test account. Do not treat these as verified by the portable tests.
 

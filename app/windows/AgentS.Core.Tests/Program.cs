@@ -3,6 +3,27 @@ using System.Text;
 using System.Text.Json;
 using AgentS.Core;
 
+if (args is ["verify-update-catalog", var package, var catalog, .. var options])
+{
+    var signer = options switch
+    {
+        [] => null,
+        [var thumbprint] => thumbprint,
+        _ => throw new ArgumentException("Expected an optional test signer thumbprint."),
+    };
+    try
+    {
+        await AgentS.Windows.UpdateCatalog.Verify(package, catalog, CancellationToken.None, signer);
+        Console.WriteLine("Update catalog verified.");
+        return 0;
+    }
+    catch (InvalidDataException error)
+    {
+        Console.Error.WriteLine(error.Message);
+        return 2;
+    }
+}
+
 var passed = 0;
 void Check(bool condition, string description)
 {
@@ -78,6 +99,7 @@ await BoxTests.Run(Check);
 ParityTests.Run(Check);
 MemoryTests.Run(Check);
 Console.WriteLine($"{passed} assertions passed.");
+return 0;
 
 sealed class RecordingHandler : HttpMessageHandler
 {

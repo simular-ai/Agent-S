@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$Executable,
-    [Parameter(Mandatory = $true)][string]$EvidenceDirectory
+    [Parameter(Mandatory = $true)][string]$EvidenceDirectory,
+    [switch]$CheckChatLayout
 )
 
 # Run with Windows PowerShell -STA on a fresh Windows CI desktop. No API key or tasks.
@@ -67,13 +68,27 @@ function Capture([string]$name) {
     }
     finally { $graphics.Dispose(); $bitmap.Dispose() }
 }
+function Complete-Smoke {
+    $null = $process.CloseMainWindow()
+    if (-not $process.WaitForExit(10000)) { throw 'Agent S did not close cleanly.' }
+    if ($process.ExitCode -ne 0) {
+        throw ('Agent S exited with code 0x{0:X8}.' -f $process.ExitCode)
+    }
+    Assert-State $true 'Native window exits cleanly'
+    $report = @{ result = 'passed'; checks = @($checks); revision = $env:GITHUB_SHA; os = [Environment]::OSVersion.VersionString }
+    $report | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $EvidenceDirectory 'smoke.json')
+}
 try {
     $env:AGENT_S_STARTUP_DIAGNOSTICS = Join-Path $EvidenceDirectory 'startup-error.txt'
-    # A fresh install opens on first-launch setup; this run checks the main window, so it starts past setup
-    # with its own empty data folder (no conversations, no keys).
+    # Start past first-launch setup with its own data folder and no keys.
     $env:AGENT_S_DATA_DIR = Join-Path $EvidenceDirectory 'data'
     New-Item -ItemType Directory -Force -Path $env:AGENT_S_DATA_DIR | Out-Null
     Set-Content -Path (Join-Path $env:AGENT_S_DATA_DIR 'settings.json') -Value '{"FinishedFirstAgentSetup":true}' -Encoding ascii
+    if ($CheckChatLayout) {
+        $prompt = 'Chat layout smoke prompt'
+        $conversation = '[{"Name":"Layout smoke","Target":"ThisPc","Entries":[{"Role":"You","Text":"Chat layout smoke prompt"},{"Role":"Sai","Text":"This reply should wrap within the chat column when the computer view is open.\n\n---\n\nThe divider should fit both layouts."}]}]'
+        Set-Content -Path (Join-Path $env:AGENT_S_DATA_DIR 'conversations.json') -Value $conversation -Encoding ascii
+    }
     $startedAt = Get-Date
     $process = Start-Process -FilePath $Executable -WorkingDirectory (Split-Path $Executable) -PassThru
     $deadline = [DateTime]::UtcNow.AddSeconds(45)
@@ -99,6 +114,45 @@ try {
     $newAgent = Find-Element 'NewAgentButton'
     Assert-State $newAgent.Current.IsEnabled 'New agent is available without a Sai account'
     Capture 'startup'
+    if ($CheckChatLayout) {
+        $promptCondition = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::NameProperty, $prompt)
+        $promptText = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $promptCondition)
+        Assert-State ($null -ne $promptText -and -not $promptText.Current.IsOffscreen) 'Saved prompt is visible on startup'
+        $computerCondition = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'MaximizeButton')
+        $computer = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $computerCondition)
+        Assert-State ($null -eq $computer -or $computer.Current.IsOffscreen) 'Computer view starts collapsed'
+        $hiddenPrompt = $promptText.Current.BoundingRectangle
+        $hiddenSend = (Find-Element 'SendButton').Current.BoundingRectangle
+        $hiddenComposer = (Find-Element 'Composer').Current.BoundingRectangle
+        $model = (Find-Element 'ModelPill').Current.BoundingRectangle
+        # Account for the composer card's 20 px left and 8 px right padding at the current display scale.
+        $scale = $hiddenSend.Width / 34
+        $composerCenter = ($hiddenComposer.Left + $hiddenSend.Right - 12 * $scale) / 2
+        Assert-State ([Math]::Abs($composerCenter - ($model.Left + $model.Width / 2)) -le 3) 'Composer and model picker share the chat center'
+        Capture 'computer-view-hidden'
+        $toggle = (Find-Element 'PanelToggle').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+        $toggle.Invoke()
+        for ($attempt = 0; $attempt -lt 20; $attempt++) {
+            $openSend = (Find-Element 'SendButton').Current.BoundingRectangle
+            $openPrompt = $promptText.Current.BoundingRectangle
+            if ($openPrompt.Right -lt $hiddenPrompt.Right - 25 -and $openSend.Right -lt $hiddenSend.Right - 25) { break }
+            Start-Sleep -Milliseconds 100
+        }
+        Assert-State ($openPrompt.Right -lt $hiddenPrompt.Right - 25) 'Prompt moves to the narrower chat right edge when the computer view opens'
+        Assert-State ([Math]::Abs(($hiddenPrompt.Right - $hiddenSend.Right) - ($openPrompt.Right - $openSend.Right)) -le 3) 'Prompt and composer stay aligned across chat widths'
+        Capture 'computer-view-open'
+        $toggle.Invoke()
+        for ($attempt = 0; $attempt -lt 20; $attempt++) {
+            $restoredPrompt = $promptText.Current.BoundingRectangle
+            if ([Math]::Abs($restoredPrompt.Right - $hiddenPrompt.Right) -le 3) { break }
+            Start-Sleep -Milliseconds 100
+        }
+        Assert-State ([Math]::Abs($restoredPrompt.Right - $hiddenPrompt.Right) -le 3) 'Prompt returns to its original position when the computer view closes'
+        Complete-Smoke
+        return
+    }
     $newAgent.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     # With a saved Sai key and no Private computer, the dialog starts on Cloud; choose This PC explicitly.
     $privateTarget = Find-Element 'TargetPrivate'
@@ -166,11 +220,7 @@ try {
     $cancel.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     Start-Sleep -Milliseconds 300
     Assert-State (Find-Element 'AccountsButton').Current.IsEnabled 'Settings closes back to the native window'
-    $null = $process.CloseMainWindow()
-    if (-not $process.WaitForExit(10000)) { throw 'Agent S did not close cleanly.' }
-    Assert-State ($process.ExitCode -eq 0) 'Native window exits cleanly'
-    $report = @{ result = 'passed'; checks = @($checks); revision = $env:GITHUB_SHA; os = [Environment]::OSVersion.VersionString }
-    $report | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $EvidenceDirectory 'smoke.json')
+    Complete-Smoke
 }
 catch {
     Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $startedAt } -ErrorAction SilentlyContinue |
