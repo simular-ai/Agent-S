@@ -32,7 +32,13 @@ public sealed partial class MainWindow
         ScreenSurface.PreviewKeyDown += ScreenKeyDown;
         ScreenSurface.CharacterReceived += ScreenCharacter;
         Root.SizeChanged += (_, _) => { FitMaximizedScreen(); ClampPanel(); };
-        Closed += (_, _) => EndTakeOver();
+        Closed += (_, _) =>
+        {
+            // The visual tree is closing. Release the session without changing controls.
+            var session = takeOver;
+            takeOver = null;
+            session?.Dispose();
+        };
         // A resizable split, as on macOS (ideal 640, at least 420): drag the panel's left edge.
         panelWidth = Math.Max(MinPanelWidth, AppSettings.Current.ComputerPanelWidth);
         var handle = new ResizeHandle { Width = 8, HorizontalAlignment = HorizontalAlignment.Left, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), Margin = new Thickness(-4, 0, 0, 0) };
