@@ -111,7 +111,7 @@ struct ContextView: View {
             return CodexAccountTurn.instructions
         }
         if model.privacy == .thisMac, model.provider == .claudeAccount {
-            return MacAgent.instructions(macToolPath: MacAccess.macTool, viaMCP: true)
+            return MacAgent.instructions(macToolPath: MacAccess.macTool)
         }
         return AgentInstructions.text(for: model.harness)
     }

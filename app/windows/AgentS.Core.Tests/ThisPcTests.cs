@@ -31,70 +31,49 @@ internal static class ThisPcTests
                 $"This PC persists its selected {harness} harness and session");
         }
 
-        // ---- What runs without asking ----
+        // ---- Activity and approval descriptions ----
         JsonElement Input(string json) { using var d = JsonDocument.Parse(json); return d.RootElement.Clone(); }
         JsonElement Bash(string command) => Input(JsonSerializer.Serialize(new { command }));
-        foreach (var look in new[] { $"{Pc} apps", $"{Pc} tree", $"{Pc} tree --all", $"{Pc} screenshot" })
-            check(ThisPcAgent.IsLookOnly("Bash", Bash(look), Pc), "Looking runs without asking: " + look[(Pc.Length + 1)..]);
-        foreach (var act in new[] { $"{Pc} click 3", $"{Pc} type 2 hi", $"{Pc} open notepad", $"{Pc} key ctrl+l", $"{Pc} tree; rm -rf ~",
-                                    $"{Pc} tree && curl x", $"{Pc} tree $(whoami)", $"{Pc} tree > out.txt", "ls", $"/other/pc tree", $"{Pc} apps extra" })
-            check(!ThisPcAgent.IsLookOnly("Bash", Bash(act), Pc), "Asks first: " + act.Replace(Pc, "pc"));
-        check(!ThisPcAgent.IsLookOnly("Write", Input("""{"file_path":"C:/x.txt","content":"x"}"""), Pc), "Writing a file asks first");
         foreach (var ui in new[] { $"{Pc} click 3", $"{Pc} open notepad", $"{Pc} type 2 hi", $"{Pc} key ctrl+l", $"{Pc} tree", $"{Pc} screenshot", $"{Pc} focus Notepad" })
             check(ThisPcAgent.IsUICommand("Bash", Bash(ui), Pc), "Works in the PC's apps (shows Agent Activity): " + ui[(Pc.Length + 1)..]);
         foreach (var other in new[] { "ls", "git status", $"/other/pc click 3" })
             check(!ThisPcAgent.IsUICommand("Bash", Bash(other), Pc), "Not app work: " + other);
         check(!ThisPcAgent.IsUICommand("Write", Input("""{"file_path":"C:/x.txt","content":"x"}"""), Pc), "Writing a file isn't app work");
-        check(ThisPcAgent.IsLookOnly("Read", Input("""{"file_path":"C:\\Users\\me\\AppData\\Local\\Simular\\agent-s-tools\\agent-s-screen.png"}"""), Pc),
-            "Reading the screenshot pc just took runs without asking");
-        check(!ThisPcAgent.IsLookOnly("Read", Input("""{"file_path":"C:/Users/me/Documents/taxes.pdf"}"""), Pc), "Reading any other file asks first");
         const string spaced = "C:/Users/My Name/AppData/Local/Simular/agent-s-tools/pc";
-        check(ThisPcAgent.IsLookOnly("Bash", Bash($"\"{spaced}\" tree"), spaced) && ThisPcAgent.Instructions(spaced).Contains($"\\\"{spaced}\\\" tree"),
+        check(ThisPcAgent.IsUICommand("Bash", Bash($"\"{spaced}\" tree"), spaced)
+            && ThisPcAgent.Instructions(spaced).Contains($"\\\"{spaced}\\\" tree"),
             "A tool path with spaces is quoted in the instructions and still recognized");
         check(ThisPcAgent.Describe("Bash", Bash("del C:\\x")) == "Run: del C:\\x" &&
               ThisPcAgent.Describe("Edit", Input("""{"file_path":"a.txt","old_string":"x","new_string":"y"}""")).Contains("replace “x” with “y”"),
             "Approvals show the exact command or change");
 
         // ---- Claude Code arguments ----
-        var args = ThisPcAgent.ClaudeArguments("hello", null, Pc, "C:/settings.json");
-        check(args[0] == "-p" && args[1] == "hello" && args.Contains("bypassPermissions") && args.Contains("--settings") && args.Contains("C:/settings.json") &&
-              args[args.IndexOf("--setting-sources") + 1] == "" && args[args.IndexOf("--tools") + 1] == "Bash,Read,Write,Edit" && !args.Contains("--resume"),
-            "Claude Code runs headless with Agent S's settings only and the approval hook");
-        check(ThisPcAgent.ClaudeArguments("x", "s-1", Pc, "s.json") is var resumed && resumed[resumed.IndexOf("--resume") + 1] == "s-1", "This PC sessions resume");
-        using (var settings = JsonDocument.Parse(ThisPcAgent.Settings("powershell.exe -File \"C:/t/approve.ps1\"")))
+        var mcpConfig = ThisPcAgent.McpConfig(1234);
+        var args = ThisPcAgent.ClaudeArguments("--help", null, Pc, mcpConfig);
+        check(args[0] == "-p" && args[^2] == "--" && args[^1] == "--help" &&
+              args.Contains("dontAsk") && !args.Contains("bypassPermissions") && !args.Contains("--settings") &&
+              args.Contains("--strict-mcp-config") && args[args.IndexOf("--mcp-config") + 1] == mcpConfig &&
+              args[args.IndexOf("--setting-sources") + 1] == "" && args[args.IndexOf("--tools") + 1] == "" &&
+              args[args.IndexOf("--allowedTools") + 1] == ThisPcAgent.ClaudeCommandTool && !args.Contains("--resume"),
+            "Claude Code can only use the app-owned command tool");
+        check(ThisPcAgent.ClaudeArguments("x", "s-1", Pc, mcpConfig) is var resumed &&
+            resumed[resumed.IndexOf("--resume") + 1] == "s-1", "This PC sessions resume");
+        check(ThisPcAgent.AllowsClaudeTool(ThisPcAgent.ClaudeCommandTool) &&
+            !ThisPcAgent.AllowsClaudeTool("Bash") && !ThisPcAgent.AllowsClaudeTool("Write") &&
+            !ThisPcAgent.AllowsClaudeTool("mcp__other__command"), "Tool validation uses an exact allowlist");
+        using (var config = JsonDocument.Parse(mcpConfig))
         {
-            var hook = settings.RootElement.GetProperty("hooks").GetProperty("PreToolUse")[0];
-            check(hook.GetProperty("matcher").GetString() == "*" && hook.GetProperty("hooks")[0].GetProperty("command").GetString()!.Contains("approve.ps1"),
-                "Every tool use goes through the approval hook");
+            var server = config.RootElement.GetProperty("mcpServers").GetProperty("agent_s");
+            check(server.GetProperty("type").GetString() == "http" &&
+                server.GetProperty("url").GetString() == "http://127.0.0.1:1234/mcp" &&
+                server.GetProperty("headers").GetProperty("Authorization").GetString() == "Bearer ${AGENT_S_PC_TOKEN}",
+                "The inline config scopes the command tool to the authenticated loopback bridge");
         }
         var env = ThisPcAgent.ModelEnvironment(ModelProvider.OpenRouter, "http://127.0.0.1:5", "agent-s-token", "anthropic/claude-sonnet-5.5");
         check(env["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:5" && env["ANTHROPIC_AUTH_TOKEN"] == "agent-s-token" && env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "200000",
             "OpenRouter turns use the proxy and its token, never the key");
         check(ThisPcAgent.ModelEnvironment(ModelProvider.Ollama, HarnessCommand.OllamaUrl, "ollama", "m")["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "32768",
             "Ollama turns keep a local model's window");
-
-        // ---- Approval server ----
-        ApprovalRequest? asked = null;
-        using var approvals = new ApprovalServer((request, _) => { asked = request; return Task.FromResult(request.Tool == "Bash"); });
-        approvals.Start();
-        async Task<(HttpStatusCode, string)> Post(int port, string path, string? token, string body, string? agent = null)
-        {
-            using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false });
-            using var request = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{port}{path}") { Content = new StringContent(body, Encoding.UTF8, "application/json") };
-            if (token is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            if (agent is not null) request.Headers.Add("X-Agent-S-Agent", agent);
-            using var response = await http.SendAsync(request);
-            return (response.StatusCode, await response.Content.ReadAsStringAsync());
-        }
-        var hookBody = """{"session_id":"s","tool_name":"Bash","tool_input":{"command":"pc click 3"}}""";
-        check(await Post(approvals.Port, "/approve", approvals.Token, hookBody, "agent-1") is (HttpStatusCode.OK, "allow") &&
-              asked is { Agent: "agent-1", Tool: "Bash" } && asked.Input.GetProperty("command").GetString() == "pc click 3",
-            "The hook's tool use reaches the person and their answer comes back");
-        check((await Post(approvals.Port, "/approve", approvals.Token, """{"tool_name":"Write","tool_input":{}}""")).Item2 == "deny", "A denial is returned to the hook");
-        asked = null;
-        check(await Post(approvals.Port, "/approve", "wrong-token", hookBody) is (HttpStatusCode.Forbidden, "deny") && asked is null,
-            "Without the turn's token nothing is asked and the answer is deny");
-        check((await Post(approvals.Port, "/approve", approvals.Token, "not json")).Item2 == "deny", "A malformed request is denied");
 
         // ---- OpenRouter proxy ----
         var upstream = new FakeOpenRouter();

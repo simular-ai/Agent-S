@@ -1,13 +1,14 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Text.Json;
 using AgentS.Core;
 
 namespace AgentS.Windows;
 
 /// <summary>
 /// Runs "This PC" turns, like the macOS app's "This Mac": the installed Claude Code CLI on the PC itself, with
-/// Agent S's own profile, the `pc` tool, and an approval hook that asks the person before every tool use.
+/// Agent S's own profile, the `pc` tool, and an app-owned command bridge.
 /// </summary>
 internal static class ThisPcRunner
 {
@@ -81,7 +82,7 @@ internal static class ThisPcRunner
     {
         var harness = owner.ThisPcHarness;
         if (Missing(harness) is { } missing) throw new PrivateComputerException(missing);
-        var tools = InstallTools();
+        InstallTools();
 
         string baseUrl, apiKey;
         if (owner.Provider == ModelProvider.OpenRouter)
@@ -109,12 +110,9 @@ internal static class ThisPcRunner
         }
         var claude = FindClaude() ?? throw new PrivateComputerException("Install Claude Code on this PC.");
         var bash = FindGitBash() ?? throw new PrivateComputerException("Install Git for Windows.");
-        using var approvals = new ApprovalServer(decide);
-        approvals.Start();
+        using var bridge = new ThisPcMcpBridge(new ThisPcCommand(owner.Id, decide), cancellation);
+        bridge.Start();
         Directory.CreateDirectory(ProfileFolder);
-        var settings = Path.Combine(ProfileFolder, "agent-s-settings.json");
-        await File.WriteAllTextAsync(settings, ThisPcAgent.Settings(
-            $"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{tools.Approve.Replace('\\', '/')}\""), cancellation);
 
         var start = new ProcessStartInfo(claude)
         {
@@ -123,17 +121,19 @@ internal static class ThisPcRunner
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
             WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         };
-        foreach (var argument in ThisPcAgent.ClaudeArguments(prompt, resume, PcToolPath, settings)) start.ArgumentList.Add(argument);
+        foreach (var argument in ThisPcAgent.ClaudeArguments(prompt, resume, PcToolPath, ThisPcAgent.McpConfig(bridge.Port))) start.ArgumentList.Add(argument);
         // Agent S's own Claude Code profile: the person's ~/.claude settings, hooks and credentials stay out of it.
         start.Environment["CLAUDE_CONFIG_DIR"] = ProfileFolder;
         start.Environment["CLAUDE_CODE_GIT_BASH_PATH"] = bash;
-        start.Environment["AGENT_S_APPROVAL_PORT"] = approvals.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        start.Environment["AGENT_S_APPROVAL_TOKEN"] = approvals.Token;
-        start.Environment["AGENT_S_AGENT"] = owner.Id;
+        start.Environment["AGENT_S_PC_TOKEN"] = bridge.Token;
+        start.Environment["ENABLE_TOOL_SEARCH"] = "false";
+        start.Environment["MCP_TOOL_TIMEOUT"] = "1800000";
+        start.Environment["CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"] = "1800000";
         foreach (var name in new[] { "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX" })
             start.Environment.Remove(name);
         foreach (var (name, value) in ThisPcAgent.ModelEnvironment(owner.Provider, baseUrl, apiKey, model)) start.Environment[name] = value;
 
+        bridge.CanRun = true;
         using var process = Process.Start(start) ?? throw new PrivateComputerException("Could not start Claude Code.");
         process.StandardInput.Close();
         var errors = new Queue<string>();
@@ -150,6 +150,12 @@ internal static class ThisPcRunner
             try { line = await process.StandardOutput.ReadLineAsync(cancellation); }
             catch (OperationCanceledException) { break; }
             if (line is null) break;
+            if (HasUnexpectedClaudeTools(line))
+            {
+                bridge.CanRun = false;
+                try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+                throw new PrivateComputerException("This PC agents may only use Agent S's approved tools.");
+            }
             foreach (var item in HarnessStream.Parse(PrivateHarness.ClaudeCode, line))
             {
                 if (item is HarnessFinished) finished = true;
@@ -168,16 +174,29 @@ internal static class ThisPcRunner
         }
     }
 
-    /// <summary>Writes the `pc` tool and approval hook (refreshed every turn, so updates arrive with the app).</summary>
-    private static (string Pc, string Approve) InstallTools()
+    private static bool HasUnexpectedClaudeTools(string line)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(line);
+            var root = document.RootElement;
+            return root.String("type") == "system" && root.String("subtype") == "init" &&
+                root.Get("tools") is { ValueKind: JsonValueKind.Array } tools &&
+                tools.EnumerateArray().Any(tool => tool.ValueKind != JsonValueKind.String ||
+                    !ThisPcAgent.AllowsClaudeTool(tool.GetString()!));
+        }
+        catch (JsonException) { return false; }
+    }
+
+    /// <summary>Refresh the desktop tools so they receive app updates.</summary>
+    private static void InstallTools()
     {
         Directory.CreateDirectory(ToolsFolder);
-        foreach (var name in new[] { "pc", "pc.ps1", "approve.ps1" })
+        foreach (var name in new[] { "pc", "pc.ps1" })
         {
             var text = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "PcTools", name));
             // Git Bash needs LF in the wrapper; PowerShell is fine either way.
             File.WriteAllText(Path.Combine(ToolsFolder, name), name == "pc" ? text.Replace("\r\n", "\n") : text, new UTF8Encoding(name != "pc"));
         }
-        return (Path.Combine(ToolsFolder, "pc"), Path.Combine(ToolsFolder, "approve.ps1"));
     }
 }

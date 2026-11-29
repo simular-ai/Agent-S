@@ -66,7 +66,7 @@ final class DeepSeekTurn {
         Box.agentInstructions(boxName: boxName) + "\nDeepSeek lists these tools with the mcp__box__ prefix."
     }
 
-    static var macInstructions: String { MacAgent.instructions(macToolPath: MacAccess.macTool, viaMCP: true) }
+    static var macInstructions: String { MacAgent.instructions(macToolPath: MacAccess.macTool) }
 
     static var isAvailable: Bool { DeepSeekInstallation.current != nil }
 

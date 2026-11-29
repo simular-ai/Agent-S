@@ -7,10 +7,10 @@ namespace AgentS.Windows;
 
 internal sealed record ThisPcCommandResult(string Text, bool Success, byte[]? Image = null);
 
-/// <summary>The only host tool for the Codex and DeepSeek This PC harnesses.</summary>
+/// <summary>The only host tool for the This PC harnesses.</summary>
 internal sealed class ThisPcCommand(string ownerId, Func<ApprovalRequest, CancellationToken, Task<bool>> approve)
 {
-    public const string Name = "pc_command";
+    public const string Name = ThisPcAgent.CommandTool;
     public const string Description = "Run a command on the Windows PC through Git Bash. Agent S checks approval before running it.";
     public static object Schema { get; } = new
     {

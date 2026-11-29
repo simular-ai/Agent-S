@@ -7,37 +7,42 @@ struct ClaudeAccountTests {
         let command = MacClaudeCommand(prompt: "--help", resume: "session", model: "gemma4", provider: .claudeAccount,
                                        apiKey: "local-proxy-token", baseURL: "http://127.0.0.1:11434", macToolPath: "/mac")
         let env = command.environment(home: "/Users/example", configDir: "/account", path: "/bin",
-                                      approvalPort: 9999, approvalToken: "approval-token")
+                                      approvalToken: "approval-token")
         #expect(env["CLAUDE_CONFIG_DIR"] == "/account")
         #expect(env["AGENT_S_APPROVAL_TOKEN"] == "approval-token")
-        #expect(env["AGENT_S_APPROVAL_PORT"] == "9999")
         #expect(env["ENABLE_CLAUDEAI_MCP_SERVERS"] == "false")
         #expect(env["ENABLE_TOOL_SEARCH"] == "false")
         #expect(!env.keys.contains { $0.hasPrefix("ANTHROPIC_") || $0.hasPrefix("CLAUDE_CODE_MAX_") })
 
-        let args = command.arguments(settingsPath: "/claude-settings.json", mcpConfigPath: "/mac-mcp.json")
+        let args = command.arguments(mcpConfig: #"{"mcpServers":{}}"#)
         #expect(args.contains("--strict-mcp-config"))
         #expect(args.contains("--no-chrome"))
         #expect(args.drop(while: { $0 != "--tools" }).dropFirst().first == "")
         #expect(args.drop(while: { $0 != "--allowedTools" }).dropFirst().first == MacAgent.mcpCommandTool)
-        #expect(args.drop(while: { $0 != "--mcp-config" }).dropFirst().first == "/mac-mcp.json")
+        #expect(args.drop(while: { $0 != "--mcp-config" }).dropFirst().first == #"{"mcpServers":{}}"#)
         #expect(args.contains("dontAsk"))
         #expect(!args.contains("bypassPermissions"))
-        #expect(!args.contains("/claude-settings.json"))
+        #expect(args.contains("--settings"))
         #expect(args.suffix(4) == ["--resume", "session", "--", "--help"])
     }
 
-    @Test func macProxyStillUsesItsEndpointAndApprovalHook() {
+    @Test func macProxyUsesItsEndpointAndOnlyTheApprovalBridge() {
         let command = MacClaudeCommand(prompt: "Hi", resume: nil, model: "gemma4", provider: .ollama,
                                        apiKey: "ollama", baseURL: "http://127.0.0.1:11434", macToolPath: "/mac")
         let env = command.environment(home: "/Users/example", configDir: "/agent", path: "/bin",
-                                      approvalPort: 9999, approvalToken: "approval-token")
+                                      approvalToken: "approval-token")
         #expect(env["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:11434")
         #expect(env["ANTHROPIC_MODEL"] == "gemma4")
-        let args = command.arguments(settingsPath: "/claude-settings.json")
-        #expect(args.drop(while: { $0 != "--tools" }).dropFirst().first == MacAgent.tools.joined(separator: ","))
-        #expect(args.contains("/claude-settings.json"))
-        #expect(!args.contains("--mcp-config"))
+        #expect(env["MCP_TOOL_TIMEOUT"] == "1800000")
+        let args = command.arguments(mcpConfig: #"{"mcpServers":{}}"#)
+        #expect(args.drop(while: { $0 != "--tools" }).dropFirst().first == "")
+        #expect(args.drop(while: { $0 != "--allowedTools" }).dropFirst().first == MacAgent.mcpCommandTool)
+        #expect(args.drop(while: { $0 != "--mcp-config" }).dropFirst().first == #"{"mcpServers":{}}"#)
+        #expect(args.contains("--strict-mcp-config"))
+        #expect(args.contains("dontAsk"))
+        #expect(!args.contains("bypassPermissions"))
+        #expect(!args.contains("--settings"))
+        #expect(args.suffix(2) == ["--", "Hi"])
     }
 
     @Test func boxUsesNativeCredentialsAndOnlyBoxTools() {
