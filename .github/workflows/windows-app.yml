@@ -90,6 +90,13 @@ jobs:
         timeout-minutes: 3
         shell: powershell
         run: |
+          $ErrorActionPreference = 'Stop'
+          $dumpFolder = Join-Path $env:RUNNER_TEMP 'agent-s-evidence/layout/dumps'
+          New-Item -ItemType Directory -Path $dumpFolder -Force | Out-Null
+          $dumpSettings = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\AgentS.Windows.exe'
+          New-Item -Path $dumpSettings -Force | Out-Null
+          New-ItemProperty -Path $dumpSettings -Name DumpFolder -PropertyType ExpandString -Value $dumpFolder -Force | Out-Null
+          New-ItemProperty -Path $dumpSettings -Name DumpType -PropertyType DWord -Value 2 -Force | Out-Null
           & powershell.exe -NoProfile -STA -File app/windows/scripts/smoke.ps1 -Executable "${{ runner.temp }}/agent-s-windows/AgentS.Windows.exe" -EvidenceDirectory "${{ runner.temp }}/agent-s-evidence/layout" -CheckChatLayout
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload smoke report and real window captures
