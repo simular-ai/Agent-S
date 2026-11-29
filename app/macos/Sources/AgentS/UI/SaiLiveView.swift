@@ -22,7 +22,7 @@ struct SaiLiveView: View {
 
     var body: some View {
         Group {
-            if !model.hasSaiKey || model.saiMachine.isEmpty || model.saiMachine == SaiAPI.localMachine {
+            if !model.hasSelectedSaiKey || model.saiMachine.isEmpty || model.saiMachine == SaiAPI.localMachine {
                 ContentUnavailableView("No Sai computer", systemImage: "display",
                                        description: Text(model.chatBlocker ?? ""))
             } else {
@@ -34,7 +34,8 @@ struct SaiLiveView: View {
                 case .waiting:
                     sleepingComputer
                 case .live(let url):
-                    LiveWebView(url: url, key: "\(model.saiKeyRevision):\(model.saiMachine)",
+                    LiveWebView(url: url, key: "\(agent.config.saiEndpoint):\(model.saiKeyRevision):\(model.saiMachine)",
+                                usesTemporaryData: agent.config.endpoint != nil,
                                 onNeedsNewLink: newLink, onComputerStopped: computerStopped)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.hairline))
@@ -103,11 +104,14 @@ struct SaiLiveView: View {
     private func load() async {
         let machine = model.saiMachine
         let revision = model.saiKeyRevision
+        let endpoint = agent.config.saiEndpoint
+        let agentID = agent.id
         let wake = wakeRequested
         wakeRequested = false
 
         func isCurrent() -> Bool {
-            !Task.isCancelled && model.hasSaiKey && model.saiMachine == machine && model.saiKeyRevision == revision
+            !Task.isCancelled && model.selectedAgentID == agentID && model.hasSelectedSaiKey
+                && model.saiMachine == machine && model.saiKeyRevision == revision
         }
         guard isCurrent(), !machine.isEmpty, machine != SaiAPI.localMachine else { return }
 
@@ -122,11 +126,12 @@ struct SaiLiveView: View {
         do {
             if wake {
                 model.noteSaiScreenState(.starting, for: machine)
-                try await SaiAPI.wake(machine: machine)
+                try await SaiAPI.wake(machine: machine, endpoint: endpoint)
             }
             while isCurrent() {
                 do {
-                    let next = try await SaiAPI.liveURL(machine: machine, fresh: forceFresh, keyRevision: revision)
+                    let next = try await SaiAPI.liveURL(machine: machine, fresh: forceFresh, keyRevision: revision,
+                                                        endpoint: endpoint)
                     guard isCurrent() else { return }
                     guard let next else {
                         phase = .failed("Sai didn't return a live view for this computer.")
@@ -171,6 +176,7 @@ struct LiveWebView: NSViewRepresentable {
     let url: URL
     /// Which computer this is; its web view is reused whenever this one is shown again.
     let key: String
+    var usesTemporaryData = false
     var onNeedsNewLink: () -> Void = {}
     var onComputerStopped: () -> Void = {}
 
@@ -265,6 +271,7 @@ struct LiveWebView: NSViewRepresentable {
         } else {
             let coordinator = Coordinator()
             let configuration = WKWebViewConfiguration()
+            if usesTemporaryData { configuration.websiteDataStore = .nonPersistent() }
             configuration.userContentController.addUserScript(
                 WKUserScript(source: Self.previewLayout, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
             configuration.userContentController.addUserScript(
@@ -371,7 +378,7 @@ struct BoxLiveView: View {
                             }
                             if let viewURL {
                                 Link("Open", destination: viewURL).font(.caption.weight(.medium))
-                                    .help("Open the box on box.simular.ai")
+                                    .help("Open the box in your browser")
                             }
                         }
                         .padding(.horizontal, 8).padding(.vertical, 4)
@@ -393,9 +400,11 @@ struct BoxLiveView: View {
                 } description: {
                     Text(failure)
                 } actions: {
-                    Link("Open box.simular.ai", destination: Box.portal)
+                    if model.agent.config.boxEndpoint == nil {
+                        Link("Open box.simular.ai", destination: Box.portal)
+                    }
                 }
-            } else if model.hasBoxKey {
+            } else if model.hasSelectedBoxKey {
                 ProgressView("Opening your Simular Box…")
             } else {
                 ContentUnavailableView("No Simular Box key", systemImage: "cloud",
@@ -404,18 +413,23 @@ struct BoxLiveView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(16)
-        .task(id: "\(model.boxName)-\(model.hasBoxKey)-\(attempt)") { await watch() }
+        .task(id: "\(model.boxName)-\(model.hasSelectedBoxKey)-\(attempt)") { await watch() }
+        .onDisappear { inputs?.cancel() }
     }
 
     /// Sends one input to the box, after the ones before it; shows the screenshot that comes back.
     private func send(_ action: [String: Any]) {
         guard controlling else { return }
         let box = model.boxName
+        let endpoint = model.agent.config.boxEndpoint
+        let agentID = model.selectedAgentID
         let previous = inputs
         inputs = Task {
             await previous?.value
+            guard !Task.isCancelled, model.selectedAgentID == agentID, model.boxName == box, controlling else { return }
             do {
-                if let data = try await BoxAccount.act(action, box: box), let next = NSImage(data: data) {
+                if let data = try await BoxAccount.act(action, box: box, endpoint: endpoint),
+                   !Task.isCancelled, let next = NSImage(data: data) {
                     image = next
                 }
             } catch {
@@ -426,10 +440,12 @@ struct BoxLiveView: View {
 
     private func wake() {
         waking = true
+        let box = model.boxName
+        let endpoint = model.agent.config.boxEndpoint
         Task {
             defer { waking = false }
             do {
-                try await BoxAccount.wake(box: model.boxName)
+                try await BoxAccount.wake(box: box, endpoint: endpoint)
                 attempt += 1
             } catch {
                 failure = error.localizedDescription
@@ -444,16 +460,18 @@ struct BoxLiveView: View {
         image = nil
         failure = nil
         asleep = false
-        guard model.hasBoxKey else { return }
+        viewURL = nil
+        guard model.hasSelectedBoxKey else { return }
         let box = model.boxName
-        viewURL = try? await BoxAccount.viewURL(box: box)
+        let endpoint = model.agent.config.boxEndpoint
+        viewURL = try? await BoxAccount.viewURL(box: box, endpoint: endpoint)
         while !Task.isCancelled {
             do {
                 if model.agent.isRunning || image == nil || takeOver {
-                    if try await BoxAccount.isRunning(box: box) {
+                    if try await BoxAccount.isRunning(box: box, endpoint: endpoint) {
                         asleep = false
                         repeat {
-                            if let data = try await BoxAccount.screenshot(box: box), let next = NSImage(data: data) {
+                            if let data = try await BoxAccount.screenshot(box: box, endpoint: endpoint), let next = NSImage(data: data) {
                                 image = next
                                 failure = nil
                             }
@@ -466,7 +484,7 @@ struct BoxLiveView: View {
                 // Idle: wake up often enough to notice the agent starting.
                 for _ in 0..<(image == nil ? 10 : 30) where !model.agent.isRunning && !takeOver { try await Task.sleep(for: .seconds(1)) }
                 if !model.agent.isRunning, image != nil {
-                    asleep = !(try await BoxAccount.isRunning(box: box))
+                    asleep = !(try await BoxAccount.isRunning(box: box, endpoint: endpoint))
                 }
             } catch is CancellationError {
                 return

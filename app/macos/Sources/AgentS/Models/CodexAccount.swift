@@ -184,11 +184,12 @@ private enum CodexInference {
             self = .account
             return
         }
-        guard provider == .ollama || provider == .openRouter, !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        guard [.ollama, .openRouter, .openAICompatible].contains(provider),
+              !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let origin = URLComponents(string: baseURL), origin.scheme == "http", origin.host == "127.0.0.1",
               let port = origin.port, (1...65535).contains(port), origin.path.isEmpty || origin.path == "/",
               origin.user == nil, origin.password == nil, origin.query == nil, origin.fragment == nil,
-              let url = origin.url?.appendingPathComponent("v1"), provider != .openRouter || !apiKey.isEmpty else {
+              let url = origin.url?.appendingPathComponent("v1"), provider == .ollama || !apiKey.isEmpty else {
             throw CodexFailure("Choose a model and connect its provider before sending a message.")
         }
         self = .proxy(provider: provider, url: url, model: model, key: apiKey)
@@ -219,8 +220,9 @@ private enum CodexInference {
             return ["-c", "model_provider=\"openai\"", "-c", "forced_login_method=\"chatgpt\"",
                     "-c", "cli_auth_credentials_store=\"auto\""]
         case let .proxy(provider, url, _, _):
+            let title = provider == .ollama ? "Ollama" : provider.displayName
             return ["-c", "model_provider=\"\(providerID)\"", "-c",
-                    "model_providers.\(providerID)={name=\"\(provider == .ollama ? "Ollama" : "OpenRouter")\",base_url=\"\(url.absoluteString)\",env_key=\"AGENT_S_PROXY_KEY\",wire_api=\"responses\",requires_openai_auth=false,supports_websockets=false}"]
+                    "model_providers.\(providerID)={name=\"\(title)\",base_url=\"\(url.absoluteString)\",env_key=\"AGENT_S_PROXY_KEY\",wire_api=\"responses\",requires_openai_auth=false,supports_websockets=false}"]
         }
     }
 
@@ -411,19 +413,21 @@ final class CodexAccountTurn {
     }
 
     func run(prompt: String, resume: String?, dataFolder: URL, agentID: UUID,
+             model: String = "", provider: ModelProvider = .codexAccount, baseURL: String = "", apiKey: String = "",
              approve: @escaping (String) async -> Bool, onSteeringReady: @escaping (Bool) -> Void = { _ in },
              onEvent: @escaping (ClaudeEvent) -> Void) async throws {
+        let inference = try CodexInference(provider: provider, baseURL: baseURL, model: model, apiKey: apiKey)
         try await run(prompt: prompt, resume: resume, dataFolder: dataFolder, agentID: agentID,
-                      inference: .account, target: .mac(approve: approve), onSteeringReady: onSteeringReady, onEvent: onEvent)
+                      inference: inference, target: .mac(approve: approve), onSteeringReady: onSteeringReady, onEvent: onEvent)
     }
 
     func runOnBox(prompt: String, resume: String?, dataFolder: URL, agentID: UUID,
                   model: String, provider: ModelProvider, baseURL: String, apiKey: String,
-                  boxName: String?, onSteeringReady: @escaping (Bool) -> Void = { _ in },
+                  boxName: String?, boxEndpoint: URL? = nil, onSteeringReady: @escaping (Bool) -> Void = { _ in },
                   onEvent: @escaping (ClaudeEvent) -> Void) async throws {
         try checkRunning()
         let inference = try CodexInference(provider: provider, baseURL: baseURL, model: model, apiKey: apiKey)
-        let tools = try await CodexBoxTools.load(boxName: boxName)
+        let tools = try await CodexBoxTools.load(boxName: boxName, endpoint: boxEndpoint)
         try await run(prompt: prompt, resume: resume, dataFolder: dataFolder, agentID: agentID,
                       inference: inference, target: .box(tools), onSteeringReady: onSteeringReady, onEvent: onEvent)
     }

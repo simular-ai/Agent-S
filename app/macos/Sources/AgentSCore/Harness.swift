@@ -150,7 +150,7 @@ public struct CodexCommand: Equatable, Sendable {
     public var resume: String?
     public var model: String
     public var provider: ModelProvider
-    /// For OpenRouter, the Mac proxy's per-launch token (not the real key).
+    /// For hosted models, the Mac proxy's token.
     public var apiKey: String
     public var guestPort: UInt16
 
@@ -164,15 +164,16 @@ public struct CodexCommand: Equatable, Sendable {
         self.guestPort = guestPort
     }
 
-    /// Ollama through Codex's built-in --oss provider; OpenRouter as a custom Responses-API
-    /// provider pointed at the tunnel (the Mac's proxy adds the key, so the guest holds none).
+    /// Ollama uses Codex's built-in --oss provider. Hosted models use a Responses-API provider at
+    /// the tunnel, where the Mac's proxy applies the upstream key.
     var providerOptions: [String] {
-        switch provider {
+        let name = provider == .openRouter ? "OpenRouter" : provider.displayName
+        return switch provider {
         case .ollama:
             ["--oss", "--local-provider", "ollama"]
-        case .openRouter:
+        case .openRouter, .openAICompatible:
             ["-c", quote("model_provider=\"saige\""),
-             "-c", quote(#"model_providers.saige={name="OpenRouter via Agent S",base_url="http://127.0.0.1:\#(guestPort)/v1",env_key="AGENT_S_PROXY_KEY",wire_api="responses"}"#)]
+             "-c", quote(#"model_providers.saige={name="\#(name) via Agent S",base_url="http://127.0.0.1:\#(guestPort)/v1",env_key="AGENT_S_PROXY_KEY",wire_api="responses"}"#)]
         case .codexAccount:
             ["-c", quote("model_provider=\"openai\""), "-c", quote("forced_login_method=\"chatgpt\""),
              "-c", quote("cli_auth_credentials_store=\"file\"")]

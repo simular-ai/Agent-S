@@ -15,7 +15,7 @@ public enum SandboxAccount {
         case .codexAccount:
             variable = "CODEX_HOME"
             inheritedOverrides = "OPENAI_API_KEY CODEX_API_KEY CODEX_ACCESS_TOKEN OPENAI_BASE_URL CHATGPT_BASE_URL"
-        case .ollama, .openRouter:
+        case .ollama, .openRouter, .openAICompatible:
             return ""
         }
         let directory = "\"$HOME/.agent-s/\(provider.rawValue)\""
@@ -41,7 +41,7 @@ public enum SandboxAccount {
                 *) exit "$status" ;;
             esac
             """#
-        case .ollama, .openRouter:
+        case .ollama, .openRouter, .openAICompatible:
             return ""
         }
     }

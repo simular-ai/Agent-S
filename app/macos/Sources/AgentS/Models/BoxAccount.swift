@@ -3,16 +3,23 @@ import AgentSCore
 
 /// The user's personal Box key lives in the Keychain and is used to authenticate to Box MCP.
 enum BoxAccount {
-    private static let keychain = KeychainKey(name: "Agent S · Simular Box key", legacyService: "ai.simular.saige.box")
+    private static let productionKey = KeychainKey(name: "Agent S · Simular Box key", legacyService: "ai.simular.saige.box")
 
-    static var hasKey: Bool { keychain.exists }
+    private static func keychain(for endpoint: URL?) -> KeychainKey {
+        guard let endpoint else { return productionKey }
+        return KeychainKey(name: "Agent S · Simular Box key (\(endpoint.absoluteString))")
+    }
 
-    static func key() -> String? { keychain.read() }
+    static var hasKey: Bool { hasKey(for: nil) }
 
-    static func save(key: String) -> Bool { keychain.save(key) }
+    static func hasKey(for endpoint: URL?) -> Bool { keychain(for: endpoint).exists }
+
+    static func key(for endpoint: URL? = nil) -> String? { keychain(for: endpoint).read() }
+
+    static func save(key: String, for endpoint: URL? = nil) -> Bool { keychain(for: endpoint).save(key) }
 
     @discardableResult
-    static func delete() -> Bool { keychain.delete() }
+    static func delete(for endpoint: URL? = nil) -> Bool { keychain(for: endpoint).delete() }
 
     /// Claude Code, as installed on this Mac (the app runs it for box agents).
     static var claude: URL? {
@@ -31,20 +38,24 @@ extension BoxAccount {
         var errorDescription: String? { message }
     }
 
-    /// The page that shows the box's screen (box.simular.ai, signed in with the user's account).
-    static func viewURL(box: String?) async throws -> URL? {
+    /// The page that shows the box's screen, signed in with the user's account.
+    static func viewURL(box: String?, endpoint: URL? = nil) async throws -> URL? {
         var arguments: [String: Any] = [:]
         if let box, !box.isEmpty { arguments["box"] = box }
-        let status = try await callTool("box_status", arguments: arguments)
+        let status = try await callTool("box_status", arguments: arguments, endpoint: endpoint)
         guard let link = status["view_url"] as? String, let url = URL(string: link),
-              url.scheme == "https", url.host == "box.simular.ai" || url.host?.hasSuffix(".simular.ai") == true
+              url.scheme == "https", url.user == nil, url.password == nil
         else { return nil }
-        return url
+        if let endpoint {
+            return url.host?.lowercased() == endpoint.host?.lowercased()
+                && (url.port ?? 443) == (endpoint.port ?? 443) ? url : nil
+        }
+        return url.host == "box.simular.ai" || url.host?.hasSuffix(".simular.ai") == true ? url : nil
     }
 
     /// Calls `name` and returns its result's JSON text as an object.
-    static func callTool(_ name: String, arguments: [String: Any]) async throws -> [String: Any] {
-        let result = try await BoxMCP.shared.call(name, arguments: arguments)
+    static func callTool(_ name: String, arguments: [String: Any], endpoint: URL? = nil) async throws -> [String: Any] {
+        let result = try await BoxMCP.liveClient(for: endpoint).call(name, arguments: arguments)
         if let structured = result["structuredContent"] as? [String: Any], !structured.isEmpty { return structured }
         // The JSON may come as one text item or several, possibly with words around it.
         for text in (result["content"] as? [[String: Any]])?.compactMap({ $0["text"] as? String }) ?? [] {
@@ -62,44 +73,44 @@ extension BoxAccount {
 
     /// One input on the box's screen (computer_act), at x,y in the pixels of a 1280-wide
     /// screenshot. Returns the screenshot box takes after it.
-    static func act(_ action: [String: Any], box: String?) async throws -> Data? {
+    static func act(_ action: [String: Any], box: String?, endpoint: URL? = nil) async throws -> Data? {
         var arguments = action
         arguments["max_edge"] = 1280
         if let box, !box.isEmpty { arguments["box"] = box }
-        let result = try await BoxMCP.shared.call("computer_act", arguments: arguments)
+        let result = try await BoxMCP.liveClient(for: endpoint).call("computer_act", arguments: arguments)
         let image = (result["content"] as? [[String: Any]])?.first { $0["type"] as? String == "image" }
         return (image?["data"] as? String).flatMap { Data(base64Encoded: $0) }
     }
 
     /// Wakes the box (it then shows its screen).
-    static func wake(box: String?) async throws {
+    static func wake(box: String?, endpoint: URL? = nil) async throws {
         var arguments: [String: Any] = [:]
         if let box, !box.isEmpty { arguments["box"] = box }
-        _ = try await BoxMCP.shared.call("box_wake", arguments: arguments)
+        _ = try await BoxMCP.liveClient(for: endpoint).call("box_wake", arguments: arguments)
     }
 
     /// Whether the box is awake; nil when it can't be told. Asking does not wake it.
-    static func isRunning(box: String?) async throws -> Bool {
+    static func isRunning(box: String?, endpoint: URL? = nil) async throws -> Bool {
         var arguments: [String: Any] = [:]
         if let box, !box.isEmpty { arguments["box"] = box }
-        let state = (try await callTool("box_status", arguments: arguments)["state"] as? String)?.lowercased()
+        let state = (try await callTool("box_status", arguments: arguments, endpoint: endpoint)["state"] as? String)?.lowercased()
         // Only a box that says it is asleep counts as asleep; an answer that can't be read is
         // treated as awake, so the screen is tried rather than hidden.
         return !["hibernated", "hibernating", "stopped", "sleeping", "asleep", "suspended"].contains(state ?? "")
     }
 
     /// The box's screen as a PNG or JPEG, read-only.
-    static func screenshot(box: String?) async throws -> Data? {
+    static func screenshot(box: String?, endpoint: URL? = nil) async throws -> Data? {
         var arguments: [String: Any] = ["max_edge": 1280]
         if let box, !box.isEmpty { arguments["box"] = box }
-        let result = try await BoxMCP.shared.call("screenshot", arguments: arguments)
+        let result = try await BoxMCP.liveClient(for: endpoint).call("screenshot", arguments: arguments)
         let image = (result["content"] as? [[String: Any]])?.first { $0["type"] as? String == "image" }
         return (image?["data"] as? String).flatMap { Data(base64Encoded: $0) }
     }
 
     /// One JSON-RPC message; the reply may be plain JSON or a server-sent event stream.
-    static func post(key: String, session: String?, body: [String: Any]) async throws -> ([String: Any], String?) {
-        var request = URLRequest(url: URL(string: Box.mcpURL)!)
+    static func post(endpoint: URL?, key: String, session: String?, body: [String: Any]) async throws -> ([String: Any], String?) {
+        var request = URLRequest(url: endpoint ?? URL(string: Box.mcpURL)!)
         request.httpMethod = "POST"
         request.timeoutInterval = 30
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
@@ -108,7 +119,7 @@ extension BoxAccount {
         request.setValue("2025-06-18", forHTTPHeaderField: "MCP-Protocol-Version")
         if let session { request.setValue(session, forHTTPHeaderField: "Mcp-Session-Id") }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await transport.data(for: request)
         let http = response as? HTTPURLResponse
         let status = http?.statusCode ?? 0
         if status == 401 || status == 403 { throw Failure(message: "Simular Box rejected the key (it may be revoked).") }
@@ -119,19 +130,49 @@ extension BoxAccount {
             : text.split(separator: "\n").filter { $0.hasPrefix("data:") }.map { $0.dropFirst(5).trimmingCharacters(in: .whitespaces) }.last ?? ""
         return ((try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]) ?? [:], session)
     }
+
+    private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+
+    private static let transport = URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
 }
 
-/// One MCP session with box, kept across calls (the screen view asks every few seconds).
+/// Reuse the polling session for each endpoint while isolating it from the agent's tool catalogue.
+private actor BoxLiveConnections {
+    static let shared = BoxLiveConnections()
+    private var clients: [URL?: BoxMCP] = [:]
+
+    func client(for endpoint: URL?) -> BoxMCP {
+        if let client = clients[endpoint] { return client }
+        let client = BoxMCP(endpoint: endpoint)
+        clients[endpoint] = client
+        return client
+    }
+}
+
+/// One MCP session scoped to the selected server and credential.
 actor BoxMCP {
-    static let shared = BoxMCP()
+    static func liveClient(for endpoint: URL?) async -> BoxMCP {
+        await BoxLiveConnections.shared.client(for: endpoint)
+    }
+
+    private let endpoint: URL?
     private var session: String?
     private var sessionKey: String?
     private var nextID = 1
     private var catalogueKey: String?
     private var agentToolScopes: [String: Bool] = [:]
 
+    init(endpoint: URL?) {
+        self.endpoint = endpoint
+    }
+
     func call(_ name: String, arguments: [String: Any]) async throws -> [String: Any] {
-        guard let key = BoxAccount.key() else { throw BoxAccount.Failure(message: "Add your Simular Box key first.") }
+        guard let key = BoxAccount.key(for: endpoint) else { throw BoxAccount.Failure(message: "Add your Simular Box key first.") }
         do {
             return try await callOnce(name, arguments: arguments, key: key)
         } catch {
@@ -143,7 +184,7 @@ actor BoxMCP {
 
     /// Get Box's tool schemas and hide the selector, which is bound to the agent's Box by the app.
     func agentTools(box: String? = nil) async throws -> [[String: Any]] {
-        guard let key = BoxAccount.key() else { throw BoxAccount.Failure(message: "Add your Simular Box key first.") }
+        guard let key = BoxAccount.key(for: endpoint) else { throw BoxAccount.Failure(message: "Add your Simular Box key first.") }
         let definitions: [[String: Any]]
         do {
             definitions = try await listTools(key: key)
@@ -178,7 +219,7 @@ actor BoxMCP {
     /// Run an agent action once. A timeout may happen after the Box acted, so it cannot be replayed.
     func callAgentTool(_ name: String, arguments: [String: Any], box: String?) async throws -> [String: Any] {
         try Task.checkCancellation()
-        guard let key = BoxAccount.key(), catalogueKey == key else {
+        guard let key = BoxAccount.key(for: endpoint), catalogueKey == key else {
             throw BoxAccount.Failure(message: "The Box connection changed. Start another turn to reconnect.")
         }
         guard Box.allowsAgentTool(name), let acceptsBox = agentToolScopes[name],
@@ -215,13 +256,14 @@ actor BoxMCP {
     private func request(_ method: String, params: [String: Any], key: String) async throws -> [String: Any] {
         let requestSession: String?
         if sessionKey != key {
-            let (initialized, id) = try await BoxAccount.post(key: key, session: nil, body: [
+            let (initialized, id) = try await BoxAccount.post(endpoint: endpoint, key: key, session: nil, body: [
                 "jsonrpc": "2.0", "id": take(), "method": "initialize",
                 "params": ["protocolVersion": "2025-06-18", "capabilities": [:] as [String: Any],
                            "clientInfo": ["name": "Agent S", "version": "1"]],
             ])
             _ = try Self.result(initialized)
-            _ = try? await BoxAccount.post(key: key, session: id, body: ["jsonrpc": "2.0", "method": "notifications/initialized"])
+            _ = try? await BoxAccount.post(endpoint: endpoint, key: key, session: id,
+                                           body: ["jsonrpc": "2.0", "method": "notifications/initialized"])
             session = id
             sessionKey = key
             requestSession = id
@@ -229,7 +271,7 @@ actor BoxMCP {
             requestSession = session
         }
         try Task.checkCancellation()
-        let (reply, _) = try await BoxAccount.post(key: key, session: requestSession, body: [
+        let (reply, _) = try await BoxAccount.post(endpoint: endpoint, key: key, session: requestSession, body: [
             "jsonrpc": "2.0", "id": take(), "method": method, "params": params,
         ])
         return try Self.result(reply)

@@ -106,3 +106,57 @@ extension KeySetup {
                  hasKey: model.hasOpenRouterKey, save: { model.saveOpenRouterKey($0) }, remove: { model.removeOpenRouterKey() })
     }
 }
+
+/// A custom endpoint is fixed for the agent. Its key can be replaced if the server rotates it.
+struct EndpointKeySettings: View {
+    @EnvironmentObject private var model: AppModel
+    let endpoint: String
+    let hasKey: Bool
+    var onSaved: () -> Void = {}
+    @State private var key = ""
+    @State private var replacing = false
+    @State private var saveFailed = false
+
+    var body: some View {
+        LabeledContent("API endpoint") { Text(endpoint).textSelection(.enabled) }
+        if hasKey, !replacing {
+            LabeledContent("API key") {
+                HStack(spacing: 8) {
+                    Label("Saved in Keychain", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    Button("Replace…") { replacing = true }.disabled(model.agent.isRunning)
+                    Button("Remove") { model.removeSelectedEndpointKey() }
+                        .disabled(model.agent.isRunning)
+                        .help("Remove the key used by agents on this endpoint.")
+                }
+            }
+        } else {
+            SecureField("API key", text: $key, prompt: Text("Key for this endpoint"))
+            HStack {
+                Button("Save key", action: save)
+                    .disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.agent.isRunning)
+                if replacing {
+                    Button("Cancel") {
+                        key = ""
+                        replacing = false
+                        saveFailed = false
+                    }
+                }
+            }
+            if replacing {
+                Text("The new key applies to agents using this endpoint.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if saveFailed {
+                Text("Couldn’t save the endpoint key in Keychain.").font(.caption).foregroundStyle(.red)
+            }
+        }
+    }
+
+    private func save() {
+        guard model.saveSelectedEndpointKey(key) else { saveFailed = true; return }
+        key = ""
+        replacing = false
+        saveFailed = false
+        onSaved()
+    }
+}

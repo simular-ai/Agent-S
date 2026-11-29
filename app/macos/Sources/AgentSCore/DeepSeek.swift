@@ -1,7 +1,7 @@
 import Foundation
 
 /// The command that runs one DeepSeek Harness (`dsh`) turn inside the guest: headless, JSON
-/// events, the model reached through the turn's tunnel (Ollama, or the Mac's OpenRouter proxy).
+/// events, the model reached through the turn's tunnel (Ollama or the matching model proxy).
 /// dsh reads AGENTS.md, so the turn writes Agent S’s instructions there, and a patch overlay that
 /// sets the model and keeps everything else local: no session-log upload to DeepSeek, no
 /// telemetry, no DeepSeek web search. Its shell runs unconfined (the computer is the sandbox),
@@ -32,10 +32,20 @@ public struct DeepSeekCommand: Equatable, Sendable {
 
     /// The overlay applied on top of dsh's headless profile.
     public var patch: String {
-        // dsh's YAML can run JavaScript (`!!js`): keep the model id to plain id characters so it
-        // can't break out of its quoted scalar.
-        let allowed = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:/@-")
-        let id = String(model.filter { allowed.contains($0) })
+        let id: String
+        let modelLimits: String
+        if provider == .openAICompatible {
+            // A JSON string is a YAML double-quoted scalar. Keep the endpoint's exact ID
+            // without letting it introduce another field or a dsh JavaScript tag.
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.withoutEscapingSlashes]
+            id = String(decoding: try! encoder.encode(model), as: UTF8.self)
+            modelLimits = "\n            contextWindow: \(provider.contextTokens)\n            maxTokens: \(provider.maxOutputTokens)"
+        } else {
+            let allowed = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:/@-")
+            id = "\"\(String(model.filter { allowed.contains($0) }))\""
+            modelLimits = ""
+        }
         return """
         - id: llm-pi-ai
           config:
@@ -45,11 +55,11 @@ public struct DeepSeekCommand: Equatable, Sendable {
                 api: openai-completions
                 baseURL: http://127.0.0.1:\(guestPort)/v1
                 models:
-                  - id: "\(id)"
+                  - id: \(id)\(modelLimits)
         - id: agent-default-model
           config:
             provider: saige
-            model: "\(id)"
+            model: \(id)
         - id: session-log-deepseek
           disabled: true
         - id: session-telemetry-otel
@@ -69,7 +79,10 @@ public struct DeepSeekCommand: Equatable, Sendable {
     }
 
     public var remoteShell: String {
-        let patchPath = provider == .openRouter ? "/home/sai/.dsh/agent-s-openrouter.patch.yml" : Self.patchPath
+        let patchPath = switch provider {
+        case .openRouter, .openAICompatible: "/home/sai/.dsh/agent-s-\(provider.rawValue).patch.yml"
+        default: Self.patchPath
+        }
         var dsh = ["dsh", "--profile", "headless", "--patch", patchPath, "--json"]
         if let resume { dsh += ["--session-id", quote(resume)] }
         dsh.append(quote(prompt))

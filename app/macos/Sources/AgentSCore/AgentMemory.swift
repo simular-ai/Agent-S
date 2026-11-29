@@ -36,10 +36,12 @@ public struct AgentMemoryRoute: Equatable, Codable, Sendable {
     public let target: String?
     public let model: String?
     public let ollamaInference: OllamaInference?
+    public let endpoint: String?
+    public let modelEndpoint: String?
 
     public init(privacy: PrivacyMode, harness: Harness, provider: ModelProvider?, computer: CloudComputer? = nil,
                 boxName: String? = nil, saiMachine: String? = nil, ollamaInference: OllamaInference = .unconfirmed,
-                model: String? = nil) {
+                model: String? = nil, endpoint: String? = nil, modelEndpoint: String? = nil) {
         self.privacy = privacy
         self.harness = harness
         self.provider = harness == .sai ? nil : provider
@@ -51,12 +53,16 @@ public struct AgentMemoryRoute: Equatable, Codable, Sendable {
         }
         self.model = self.provider?.usesAccount == true ? nil : Self.nonempty(model)
         self.ollamaInference = self.provider == .ollama ? ollamaInference : nil
+        self.endpoint = self.computer == nil ? nil : Self.nonempty(endpoint)
+        self.modelEndpoint = self.provider == .openAICompatible ? Self.nonempty(modelEndpoint) : nil
     }
 
     /// Stable across app launches and distinct for each computer, provider, and model.
     public var continuationKey: String {
-        let parts = [privacy.rawValue, harness.rawValue, provider?.rawValue, computer?.rawValue,
+        var parts = [privacy.rawValue, harness.rawValue, provider?.rawValue, computer?.rawValue,
                      target, model, ollamaInference?.rawValue]
+        if let endpoint { parts.append(endpoint) }
+        if let modelEndpoint { parts += ["model-endpoint", modelEndpoint] }
         return parts.map { part in
             part.map { "\($0.utf8.count):\($0)" } ?? "-"
         }.joined(separator: "/")
@@ -64,6 +70,7 @@ public struct AgentMemoryRoute: Equatable, Codable, Sendable {
 
     public var allowsMemory: Bool {
         if harness == .sai { return privacy == .remote && computer == .sai && target != nil }
+        if provider == .openAICompatible, model == nil || modelEndpoint == nil { return false }
         guard let provider else { return false }
         return ModelProvider.allowed(in: privacy, harness: harness, computer: computer).contains(provider)
     }
@@ -84,7 +91,7 @@ public struct AgentMemoryRoute: Equatable, Codable, Sendable {
         case .unconfirmed: "Ollama"
         case nil: provider?.displayName
         }
-        return [location, harness.displayName, inference, model].compactMap { $0 }.joined(separator: " · ")
+        return [location, endpoint, harness.displayName, inference, model, modelEndpoint].compactMap { $0 }.joined(separator: " · ")
     }
 
     private static func nonempty(_ value: String?) -> String? {

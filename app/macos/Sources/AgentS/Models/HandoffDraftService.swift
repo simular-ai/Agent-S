@@ -9,6 +9,7 @@ enum HandoffDraftService {
         case onDevice
         case ollama(model: String)
         case openRouter(model: String, token: String)
+        case openAICompatible(model: String, token: String, usesResponses: Bool)
     }
 
     enum Failure: LocalizedError {
@@ -51,7 +52,7 @@ enum HandoffDraftService {
             }
             #endif
             throw Failure.unavailable
-        case .ollama, .openRouter:
+        case .ollama, .openRouter, .openAICompatible:
             let request = try request(instructions: instructions, prompt: prompt, using: backend)
             let data: Data
             let response: URLResponse
@@ -73,6 +74,7 @@ enum HandoffDraftService {
         let model: String
         let token: String?
         let limits: [String: Any]
+        var usesResponses = false
         switch backend {
         case .onDevice: throw Failure.unavailable
         case let .ollama(selectedModel):
@@ -95,12 +97,26 @@ enum HandoffDraftService {
                 "tool_choice": "none",
                 "plugins": [["id": "web", "enabled": false]],
             ]
+        case let .openAICompatible(selectedModel, proxyToken, responses):
+            usesResponses = responses
+            let path = responses ? "responses" : "chat/completions"
+            url = URL(string: "http://127.0.0.1:\(OpenAICompatibleProxy.port)/v1/\(path)")!
+            model = selectedModel
+            token = proxyToken
+            limits = responses ? ["max_output_tokens": maxOutputTokens, "store": false]
+                : ["max_completion_tokens": maxOutputTokens]
         }
         let messages = [
             ["role": "system", "content": instructions],
             ["role": "user", "content": prompt],
         ]
-        var body: [String: Any] = ["model": model, "stream": false, "messages": messages]
+        var body: [String: Any] = ["model": model, "stream": false]
+        if usesResponses {
+            body["instructions"] = instructions
+            body["input"] = prompt
+        } else {
+            body["messages"] = messages
+        }
         body.merge(limits) { _, limit in limit }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -120,7 +136,18 @@ enum HandoffDraftService {
             guard body["done"] as? Bool == true, body["done_reason"] as? String == "stop",
                   let reply = body["message"] as? [String: Any] else { throw Failure.invalidResponse }
             message = reply
-        case .openRouter:
+        case .openAICompatible(_, _, true):
+            guard body["status"] as? String == "completed",
+                  let output = body["output"] as? [[String: Any]],
+                  output.allSatisfy({ ["message", "reasoning"].contains($0["type"] as? String ?? "") }),
+                  let reply = output.last(where: { $0["type"] as? String == "message" }),
+                  reply["role"] as? String == "assistant",
+                  let content = reply["content"] as? [[String: Any]],
+                  content.allSatisfy({ $0["type"] as? String == "output_text" && $0["text"] is String }) else {
+                throw Failure.invalidResponse
+            }
+            return try checkedText(content.compactMap { $0["text"] as? String }.joined(separator: "\n"))
+        case .openRouter, .openAICompatible:
             guard let choices = body["choices"] as? [[String: Any]], choices.count == 1,
                   let choice = choices.first, choice["finish_reason"] as? String == "stop",
                   let reply = choice["message"] as? [String: Any] else { throw Failure.invalidResponse }

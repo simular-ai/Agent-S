@@ -9,13 +9,14 @@ struct LocalVMProviderTests {
         #expect(AgentLocation.cloud.rawValue == "cloud")
         #expect(AgentLocation.linuxVM.mode(for: .ollama) == .fullyPrivate)
         #expect(AgentLocation.linuxVM.mode(for: .openRouter) == .localVM)
+        #expect(AgentLocation.linuxVM.mode(for: .openAICompatible) == .localVM)
         #expect(AgentLocation.linuxVM.mode(for: .claudeAccount) == .localVM)
         #expect(AgentLocation.linuxVM.mode(for: .codexAccount) == .localVM)
         #expect(AgentLocation.thisMac.mode(for: .ollama) == .thisMac)
         #expect(PrivacyMode.fullyPrivate.location == PrivacyMode.localVM.location)
         #expect(ModelProvider.allowed(at: .linuxVM, harness: .claudeCode, computer: nil) == [.ollama, .openRouter, .claudeAccount])
-        #expect(ModelProvider.allowed(at: .linuxVM, harness: .codex, computer: nil) == [.ollama, .openRouter, .codexAccount])
-        #expect(ModelProvider.allowed(at: .linuxVM, harness: .deepSeek, computer: nil) == [.ollama, .openRouter])
+        #expect(ModelProvider.allowed(at: .linuxVM, harness: .codex, computer: nil) == [.ollama, .openRouter, .openAICompatible, .codexAccount])
+        #expect(ModelProvider.allowed(at: .linuxVM, harness: .deepSeek, computer: nil) == [.ollama, .openRouter, .openAICompatible])
         #expect(ModelProvider.fitting(.ollama, at: .thisMac, harness: .claudeCode, computer: nil) == .ollama)
     }
 

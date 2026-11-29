@@ -11,10 +11,8 @@ struct TaskChatSidebarSection: View {
             ForEach(taskChats.rooms, id: \.id) { room in
                 let selected = taskChats.selectedID == room.id
                 Button { taskChats.select(room.id) } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "bubble.left.and.bubble.right")
-                            .foregroundStyle(.secondary)
-                            .frame(width: 26)
+                    HStack(spacing: 12) {
+                        TaskSidebarAvatars(members: room.members)
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(verbatim: room.title).font(.body.weight(.medium)).lineLimit(1)
@@ -32,6 +30,49 @@ struct TaskChatSidebarSection: View {
                 .accessibilityAddTraits(selected ? [.isSelected] : [])
             }
         }
+    }
+}
+
+private struct TaskSidebarAvatars: View {
+    @EnvironmentObject private var model: AppModel
+    let members: [TaskChatMember]
+
+    var body: some View {
+        Group {
+            if let first = members.first {
+                if members.count == 1 {
+                    avatar(first, size: 36)
+                } else {
+                    HStack(spacing: -8) {
+                        ForEach(members.prefix(2)) { member in
+                            avatar(member, size: 22)
+                                .overlay { Circle().strokeBorder(Theme.canvas, lineWidth: 1.5) }
+                        }
+                    }
+                }
+            } else {
+                Image(systemName: "bubble.left.and.bubble.right")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: 36, height: 36)
+        .overlay(alignment: .bottomTrailing) {
+            if members.count > 2 {
+                Text("+\(members.count - 2)")
+                    .font(.system(size: 9, weight: .semibold, design: .rounded))
+                    .padding(.horizontal, 4)
+                    .frame(minWidth: 16, minHeight: 14)
+                    .background(Theme.card, in: Capsule())
+                    .overlay { Capsule().strokeBorder(Theme.hairline) }
+            }
+        }
+    }
+
+    private func avatar(_ member: TaskChatMember, size: CGFloat) -> AgentAvatar {
+        if let agent = model.agents.first(where: { $0.id == member.id }) {
+            return AgentAvatar(config: agent.config, size: size)
+        }
+        return AgentAvatar(name: member.name, avatarImage: nil, avatarColor: nil, size: size)
     }
 }
 
@@ -135,7 +176,9 @@ struct TaskChatView: View {
                         .padding(.vertical, 36)
                         .frame(maxWidth: .infinity)
                     }
-                    ForEach(room.messages, id: \.id) { TaskChatMessageRow(message: $0) }
+                    ForEach(room.messages, id: \.id) {
+                        TaskChatMessageRow(message: $0, mentionRanges: room.mentionRanges(in:))
+                    }
                     if let active {
                         TaskChatLiveRun(member: active.member, session: active.session,
                                         stop: { taskChats.stop(room.id) },
@@ -305,13 +348,14 @@ struct TaskChatView: View {
 
 private struct TaskChatMessageRow: View {
     let message: TaskChatMessage
+    let mentionRanges: (String) -> [Range<String.Index>]
 
     var body: some View {
         switch message.author {
         case .user:
             HStack {
                 Spacer(minLength: 64)
-                UserPromptBubble(prompt: message.text)
+                UserPromptBubble(prompt: message.text, mentionRanges: mentionRanges)
             }
         case let .bot(_, name, avatarColor, avatarImage):
             HStack(alignment: .top, spacing: 8) {
@@ -319,7 +363,7 @@ private struct TaskChatMessageRow: View {
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: name).font(.callout.weight(.semibold))
-                    ChatMarkdown(markdown: message.text)
+                    ChatMarkdown(markdown: message.text, mentionRanges: mentionRanges)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }

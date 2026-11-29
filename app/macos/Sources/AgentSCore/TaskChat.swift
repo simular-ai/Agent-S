@@ -34,7 +34,8 @@ public enum TaskChatRouting {
     private static let locale = Locale(identifier: "en_US_POSIX")
     private static let slugSeparators = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789").inverted
     private static let mentionStart = try! NSRegularExpression(pattern: #"(?<![\p{L}\p{N}\p{M}_@./=\\])@(?=[\p{L}\p{N}\p{M}_-])"#)
-    private static let inlineCode = #"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)"#
+    private static let inlineCode = try! NSRegularExpression(pattern: #"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)"#)
+    private static let maximumRepliesPerMember = 2
 
     public static func members(for bots: [(id: UUID, name: String)], retaining existing: [TaskChatMember] = [],
                                reservedHandles: Set<String> = []) -> [TaskChatMember] {
@@ -62,26 +63,45 @@ public enum TaskChatRouting {
 
     /// Nil means an explicit mention could not be resolved. An unaddressed message goes to the roster.
     public static func userRecipients(in text: String, members: [TaskChatMember], reservedHandles: Set<String> = []) -> [UUID]? {
+        let mentions = mentions(in: text, members: members, reservedHandles: reservedHandles)
+        let recipients = mentions.compactMap(\.id)
+        guard recipients.count == mentions.count else { return nil }
+        return nextRecipients(mentions.isEmpty ? members.map(\.id) : recipients, members: members, excluding: [])
+    }
+
+    public static func mentionRanges(in text: String, members: [TaskChatMember],
+                                     reservedHandles: Set<String> = []) -> [Range<String.Index>] {
+        mentions(in: text, members: members, reservedHandles: reservedHandles).compactMap {
+            $0.id == nil ? nil : $0.range
+        }
+    }
+
+    private static func mentions(in text: String, members: [TaskChatMember],
+                                 reservedHandles: Set<String>) -> [(id: UUID?, range: Range<String.Index>)] {
         let handles = aliases(for: members, using: \.handle)
         let names = aliases(for: members, using: \.name).filter { !reservedHandles.contains($0.key) }
         // Handles remain authoritative when somebody's display name is spelled the same way.
         let targets = handles.merging(names) { handle, _ in handle }
         let tokens = targets.keys.sorted { $0.count > $1.count }
-        var recipients: [UUID] = []
-        var addressed = false
+        var resolved: [(UUID?, Range<String.Index>)] = []
         for line in routableLines(in: text) {
-            let literal = String(line).replacingOccurrences(of: inlineCode, with: " ", options: .regularExpression)
-            let matches = mentionStart.matches(in: literal, range: NSRange(literal.startIndex..., in: literal))
-            for match in matches {
-                guard let start = Range(match.range, in: literal) else { continue }
-                addressed = true
-                let tail = literal[start.upperBound...]
-                guard let token = tokens.first(where: { matchesMention($0, in: tail) }),
-                      let ids = targets[token], ids.count == 1, let id = ids.first else { return nil }
-                recipients.append(id)
+            let bounds = NSRange(line.startIndex..<line.endIndex, in: text)
+            let code = inlineCode.matches(in: text, range: bounds).map(\.range)
+            for match in mentionStart.matches(in: text, range: bounds) {
+                guard !code.contains(where: { NSLocationInRange(match.range.location, $0) }),
+                      let start = Range(match.range, in: text) else { continue }
+                let tail = text[start.upperBound..<line.endIndex]
+                let tokensAtStart = tokens.lazy.compactMap { token in
+                    mentionEnd(for: token, in: tail).map { (token, $0) }
+                }
+                if let (token, end) = tokensAtStart.first, let ids = targets[token], ids.count == 1 {
+                    resolved.append((ids.first, start.lowerBound..<end))
+                } else {
+                    resolved.append((nil, start))
+                }
             }
         }
-        return nextRecipients(addressed ? recipients : members.map(\.id), members: members, excluding: [])
+        return resolved
     }
 
     /// A bot addresses another bot with a standalone, nonempty @handle: request line.
@@ -98,11 +118,31 @@ public enum TaskChatRouting {
         return nextRecipients(recipients, members: members, excluding: [])
     }
 
-    /// Keep order and schedule each member at most once for the current user message.
+    /// Keep the order of distinct, eligible recipients.
     public static func nextRecipients(_ candidates: [UUID], members: [TaskChatMember], excluding scheduled: Set<UUID>) -> [UUID] {
         let membership = Set(members.map(\.id))
         var seen = scheduled
         return candidates.filter { membership.contains($0) && seen.insert($0).inserted }
+    }
+
+    /// A pending user reply can take the bot’s request. Give members who already replied a
+    /// follow-up without allowing a bot exchange to keep a user message running indefinitely.
+    public static func followUps(in text: String, from sender: UUID, members: [TaskChatMember],
+                                 queuedUserReplies: Set<UUID>, scheduledReplies: [UUID: Int])
+        -> (redirect: Set<UUID>, enqueue: [UUID], limited: [UUID]) {
+        var redirect = Set<UUID>()
+        var enqueue: [UUID] = []
+        var limited: [UUID] = []
+        for id in botRecipients(in: text, members: members) where id != sender {
+            if queuedUserReplies.contains(id) {
+                redirect.insert(id)
+            } else if scheduledReplies[id, default: 0] < maximumRepliesPerMember {
+                enqueue.append(id)
+            } else {
+                limited.append(id)
+            }
+        }
+        return (redirect, enqueue, limited)
     }
 
     private static func aliases(for members: [TaskChatMember], using key: KeyPath<TaskChatMember, String>) -> [String: Set<UUID>] {
@@ -118,11 +158,12 @@ public enum TaskChatRouting {
         value.trimmingCharacters(in: .whitespacesAndNewlines).folding(options: .caseInsensitive, locale: locale)
     }
 
-    private static func matchesMention(_ token: String, in tail: Substring) -> Bool {
-        guard let range = tail.range(of: token, options: [.anchored, .caseInsensitive], locale: locale) else { return false }
-        guard range.upperBound < tail.endIndex else { return true }
+    private static func mentionEnd(for token: String, in tail: Substring) -> String.Index? {
+        guard let range = tail.range(of: token, options: [.anchored, .caseInsensitive], locale: locale) else { return nil }
+        guard range.upperBound < tail.endIndex else { return range.upperBound }
         let next = tail[range.upperBound]
-        return !next.isLetter && !next.isNumber && next != "_" && next != "-" && next != "@"
+        guard !next.isLetter, !next.isNumber, next != "_", next != "-", next != "@" else { return nil }
+        return range.upperBound
     }
 
     /// Explicit directives in Markdown block quotes, fenced code, and indented code are examples.
