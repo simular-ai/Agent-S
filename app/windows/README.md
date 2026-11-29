@@ -32,12 +32,19 @@ Use **WinUI 3 with the Windows App SDK**, Microsoft's recommended native Windows
 
 WPF is a reasonable mature alternative, but there is no existing .NET UI to preserve here. Avalonia is useful when sharing the UI across platforms; Agent S already has a native SwiftUI app and this request is for native Windows. The app uses Windows App SDK 2.7.0 and bundles .NET 10. Builds use the .NET 10 SDK for C# 14.
 
-An earlier self-contained .NET 10.0.15 build failed during WinUI startup on Windows 10
-22H2 (build 19045) with CoreCLR error `0x80131506`. The .NET 8.0.34 comparison build
-started on that machine. Microsoft ended .NET 8 support on November 10, 2026. Before
-shipping the .NET 10 candidate with Windows 10 compatibility, verify installed startup
-on build 19045 and record the bundled CoreCLR version. If it still fails, diagnose the
-startup crash or decide which Windows versions the release will support.
+The self-contained .NET 10.0.15 build at `290b4a2` failed before managed startup on
+Windows 10 22H2 build 19045.5487. The .NET Runtime event (ID 1023) reported
+`0x80131506` at offset `0x130089` in `coreclr.dll` (version 10.0.1526.53008).
+The .NET 8.0.34 comparison build started on that machine. Microsoft ended .NET 8
+support on November 10, 2026.
+
+The Windows app CI development installer temporarily publishes with
+`CETCompat=false` to test for a startup problem related to hardware-enforced stack
+protection, as reported in [dotnet/runtime#133478](https://github.com/dotnet/runtime/issues/133478).
+The release workflow keeps the default CET compatibility setting. Compare installed
+startup on the same Windows 10 VM and record the bundled CoreCLR version. Before
+shipping with Windows 10 compatibility, verify startup with the intended release
+settings on a fully serviced Windows 10 22H2 machine.
 
 ## Set up the Private computer
 
