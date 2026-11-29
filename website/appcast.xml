@@ -4,23 +4,16 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Agent S</title>
         <item>
-            <title>0.3.9</title>
-            <pubDate>Sat, 28 Nov 2026 00:33:29 -0800</pubDate>
-            <sparkle:version>7</sparkle:version>
-            <sparkle:shortVersionString>0.3.9</sparkle:shortVersionString>
+            <title>0.3.10</title>
+            <pubDate>Sun, 29 Nov 2026 00:59:23 -0800</pubDate>
+            <sparkle:version>8</sparkle:version>
+            <sparkle:shortVersionString>0.3.10</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="markdown"><![CDATA[## macOS
-
-- Press Command-V in the main chat to add a clipboard image as an attachment.
-- Chat activity summaries fit on a single line.
-- Approval preferences persist across runs and are available on each computer type.
-- If a sandbox task runs out of memory, Agent S explains how to increase the sandbox’s memory.
-]]></description>
-            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.9/Agent-S-macOS-0.3.9-arm64.dmg" length="192161975" type="application/octet-stream" sparkle:edSignature="3cYsDiTJmjwC3zQpB0T/JUAwABSnOnwOT7jD5bZ9v0C1L8Of6rP3gAtmbDuJyKvMjClgws7tIorCW0H87ThbBg=="></enclosure>
+            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.10/Agent-S-macOS-0.3.10-arm64.dmg" length="189893893" type="application/octet-stream" sparkle:edSignature="6GnyiQwqG1mNF5lChUiagDJe2DYMehpbmigWKUw37gqZKlV3CmVvuniMnzx5O2g6hnJUfRa63VHZGmeEsu0ECQ=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: 1B8mf3woB3oo8PKlRtzZYm3IaPc5iKtrJjQUqHl/sZb5cKA5W+arROGmWqolkyMmhNDFFvTQQvJ/s2fvgijsCQ==
-length: 1528
+edSignature: Dt+0SD0h4WPzFxXlWk4i127DiOPUjr78xbleWrkv1LelvyIN50Zd/lAz1GIAfvKFQYDE2wi+iEAWxziqryzwDA==
+length: 1137
 -->
