@@ -24,6 +24,11 @@
          The release workflow passes -p:AgentSChannel=Release to build "Agent S". -->
     <AgentSChannel Condition="'$(AgentSChannel)' == ''">Dev</AgentSChannel>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' == 'win-x64'">
+    <!-- Work around the .NET 10 apphost startup crash on Windows 10 22H2.
+         Re-test with CET enabled after dotnet/runtime#133478 is fixed. -->
+    <CETCompat>false</CETCompat>
+  </PropertyGroup>
   <PropertyGroup Condition="'$(AgentSChannel)' != 'Release'">
     <!-- Black development artwork. -->
     <ApplicationIcon>Assets\AgentS-Dev.ico</ApplicationIcon>

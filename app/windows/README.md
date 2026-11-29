@@ -38,13 +38,13 @@ Windows 10 22H2 build 19045.5487. The .NET Runtime event (ID 1023) reported
 The .NET 8.0.34 comparison build started on that machine. Microsoft ended .NET 8
 support on November 10, 2026.
 
-The Windows app CI development installer temporarily publishes with
-`CETCompat=false` to test for a startup problem related to hardware-enforced stack
-protection, as reported in [dotnet/runtime#133478](https://github.com/dotnet/runtime/issues/133478).
-The release workflow keeps the default CET compatibility setting. Compare installed
-startup on the same Windows 10 VM and record the bundled CoreCLR version. Before
-shipping with Windows 10 compatibility, verify startup with the intended release
-settings on a fully serviced Windows 10 22H2 machine.
+The .NET 10.0.15 development installer at `fbd5884` launched and closed cleanly
+on the same Windows 10 VM with `CETCompat=false`. The WinUI project applies this
+workaround to the x64 app executable in both development and release builds. It
+opts that executable out of CET hardware-enforced stack protection. Re-test with
+CET enabled once [dotnet/runtime#133478](https://github.com/dotnet/runtime/issues/133478)
+is fixed. Before shipping with Windows 10 compatibility, verify startup with
+the signed release candidate on a fully serviced Windows 10 22H2 machine.
 
 ## Set up the Private computer
 
