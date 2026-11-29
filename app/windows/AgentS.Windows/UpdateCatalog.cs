@@ -15,8 +15,8 @@ internal static class UpdateCatalog
         if (!File.Exists(package) || Directory.EnumerateFileSystemEntries(payload).Take(2).Count() != 1)
             throw new InvalidDataException("Expected only the update package in the catalog payload.");
 
-        var powerShell = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,
-            "WindowsPowerShell", "v1.0", "powershell.exe"))
+        var powerShellDirectory = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0");
+        var powerShell = new ProcessStartInfo(Path.Combine(powerShellDirectory, "powershell.exe"))
         {
             UseShellExecute = false,
             CreateNoWindow = true,
@@ -24,6 +24,8 @@ internal static class UpdateCatalog
         };
         foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-EncodedCommand" })
             powerShell.ArgumentList.Add(arg);
+        // A .NET child can inherit PowerShell 7's module path. Use the modules shipped with Windows PowerShell.
+        powerShell.Environment["PSModulePath"] = Path.Combine(powerShellDirectory, "Modules");
         powerShell.Environment["AGENT_S_UPDATE_CATALOG"] = catalog;
         powerShell.Environment["AGENT_S_UPDATE_PAYLOAD"] = payload;
 #if UPDATE_CATALOG_TEST

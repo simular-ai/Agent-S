@@ -61,6 +61,18 @@ try {
     $null = New-TestCatalog 'other'
     $signed = Join-Path $staging.FullName 'trusted.cat'
     Assert-Result 'Accept the matching package and trusted signer' 0 $signed $stagedPackage $trusted
+
+    # Match the module resolution order inherited by .NET when launched from pwsh.
+    $modulePath = $env:PSModulePath
+    $pwshModules = Join-Path (Split-Path -Parent (Get-Command pwsh -ErrorAction Stop).Source) 'Modules'
+    try {
+        $env:PSModulePath = "$pwshModules;$modulePath"
+        Assert-Result 'Accept the signed package with PowerShell 7 modules first in PSModulePath' 0 $signed $stagedPackage $trusted
+    }
+    finally {
+        $env:PSModulePath = $modulePath
+    }
+
     Assert-Result 'Reject a test signer under the production policy' 2 $signed $stagedPackage
     Assert-Result 'Reject the unsigned catalog' 2 $unsigned $stagedPackage $trusted
     Assert-Result 'Reject the other trusted signer' 2 (Join-Path $staging.FullName 'other.cat') $stagedPackage $trusted
