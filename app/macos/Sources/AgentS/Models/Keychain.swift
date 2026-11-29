@@ -10,8 +10,15 @@ struct KeychainKey {
     let legacyService: String?
 
     init(name: String, legacyService: String? = nil) {
-        self.name = name
-        self.legacyService = legacyService
+        if AppIdentity.isDevelopment {
+            let prefix = "Agent S · "
+            let label = name.hasPrefix(prefix) ? String(name.dropFirst(prefix.count)) : name
+            self.name = "\(AppIdentity.displayName) · \(label)"
+            self.legacyService = nil
+        } else {
+            self.name = name
+            self.legacyService = legacyService
+        }
     }
 
     /// What this launch already read: a key, or nil for "there is none".

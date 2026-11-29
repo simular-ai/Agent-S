@@ -7,10 +7,11 @@ import Network
 import AgentSCore
 
 /// What a "This Mac" agent needs on the Mac: the `mac` tool (installed in
-/// ~/.agent-s/bin, a path without spaces the model can type), simulang, and macOS's Accessibility
+/// a path without spaces the model can type), simulang, and macOS's Accessibility
 /// and Screen Recording permissions for Agent S.
 enum MacAccess {
-    static let bin = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".agent-s/bin", isDirectory: true)
+    static let bin = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
+        AppIdentity.isDevelopment ? ".agent-s-dev/bin" : ".agent-s/bin", isDirectory: true)
     static var macTool: String { bin.appendingPathComponent("mac").path }
 
     /// Writes the tools (again on every turn, so updates reach them). Only this user can change them.

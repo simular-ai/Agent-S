@@ -4,7 +4,7 @@ import Network
 /// Keeps a custom provider's API key on the Mac. A harness gets a loopback token tied to its
 /// configured endpoint, model, and key for Chat Completions or Responses requests.
 final class OpenAICompatibleProxy: @unchecked Sendable {
-    static let port: UInt16 = 11437
+    static let port: UInt16 = AppIdentity.isDevelopment ? 11438 : 11437
 
     private struct Route: Equatable {
         let baseURL: URL

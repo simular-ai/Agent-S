@@ -77,7 +77,7 @@ enum GuestImage {
         defer { try? FileManager.default.removeItem(at: folder) }
         try GuestSetup.userData(sshPublicKey: key)
             .write(to: folder.appendingPathComponent("user-data"), atomically: true, encoding: .utf8)
-        try GuestSetup.metaData(instanceId: UUID().uuidString)
+        try GuestSetup.metaData(instanceId: UUID().uuidString, hostname: files.hostname)
             .write(to: folder.appendingPathComponent("meta-data"), atomically: true, encoding: .utf8)
         try GuestSetup.networkConfig
             .write(to: folder.appendingPathComponent("network-config"), atomically: true, encoding: .utf8)

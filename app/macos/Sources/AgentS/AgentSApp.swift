@@ -10,7 +10,7 @@ struct AgentSApp: App {
     private static let mainWindowID = "main"
 
     var body: some Scene {
-        WindowGroup("Agent S", id: Self.mainWindowID) {
+        WindowGroup(AppIdentity.displayName, id: Self.mainWindowID) {
             ContentView()
                 .environmentObject(model)
                 .frame(minHeight: 560)
