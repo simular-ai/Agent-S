@@ -46,6 +46,9 @@ internal static class WslComputer
             cg=/sys/fs/cgroup/agent-s-${WSL_DISTRO_NAME:-private}
             grep -qw memory /sys/fs/cgroup/cgroup.subtree_control || echo +memory > /sys/fs/cgroup/cgroup.subtree_control
             mkdir -p "$cg" && echo {{limit}} > "$cg/memory.max"
+            # This build's display (see AppIdentity.WslDisplay), also for computers set up before Dev had its own.
+            [ -f /etc/agent-s/env ] && sed -i 's/^AGENT_S_DISPLAY=.*/AGENT_S_DISPLAY={{AppIdentity.WslDisplay}}/' /etc/agent-s/env
+            true
             """;
         // Without cgroup v2 memory control the computer still runs, within WSL's limit.
         await Exec(["-d", Distro, "-u", "root", "--cd", "/", "--exec", "/bin/bash", "-s"], TimeSpan.FromSeconds(30), cancellation,
@@ -334,8 +337,8 @@ internal static class WslComputer
                 chromium xdotool xclip scrot dbus-x11 fonts-dejavu-core
             apt-get clean
             mkdir -p /etc/agent-s /usr/local/share/agent-s
-            # WSLg owns display :0 and its socket folder is read-only, so use :99 on an abstract socket.
-            printf '%s\n' 'AGENT_S_DISPLAY=99' 'AGENT_S_XVFB_EXTRA="-nolisten unix"' > /etc/agent-s/env
+            # WSLg owns display :0 and its socket folder is read-only, so use :99 (:98 for Agent S Dev) on an abstract socket.
+            printf '%s\n' 'AGENT_S_DISPLAY={{AppIdentity.WslDisplay}}' 'AGENT_S_XVFB_EXTRA="-nolisten unix"' > /etc/agent-s/env
             echo '{{Asset("agent-s-guest.sh")}}' | base64 -d > /usr/local/bin/agent-s-guest
             echo '{{Asset("agent-s-desktop.sh")}}' | base64 -d > /usr/local/bin/agent-s-desktop
             echo '{{Asset("agent-s-dock.sh")}}' | base64 -d > /usr/local/bin/agent-s-dock

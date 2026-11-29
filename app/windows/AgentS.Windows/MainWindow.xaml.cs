@@ -564,7 +564,9 @@ public sealed partial class MainWindow : Window
     private async void NewAgent(object sender, RoutedEventArgs e)
     {
         if (busy || !storageReady) return;
-        bool privateReady = PrivateComputer.IsConfigured, loadingCloud = false, setupRunning = false;
+        bool privateReady = PrivateComputer.IsConfigured, loadingCloud = false;
+        // Setup is app-wide: it may already be running from an earlier New agent, and it keeps going after this closes.
+        bool setupRunning = PrivateSetupRunning;
         var wslState = WslComputer.Readiness.Ready;
         var secondary = Application.Current.Resources.TryGetValue("TextFillColorSecondaryBrush", out var brush)
             ? brush as Microsoft.UI.Xaml.Media.Brush : null;
@@ -630,6 +632,9 @@ public sealed partial class MainWindow : Window
         void Mark((FontIcon Icon, ProgressRing Ring, TextBlock Detail) step, string state, string detail)
         {
             step.Detail.Text = detail;
+            // The same step shows on the chat's status bar once the dialog is closed.
+            if (setupRunning && state == "working") ReportPrivateSetup(detail);
+            else if (state == "failed") ReportPrivateSetup(null, detail);
             step.Ring.IsActive = state == "working";
             step.Ring.Visibility = state == "working" ? Visibility.Visible : Visibility.Collapsed;
             step.Icon.Visibility = state == "working" ? Visibility.Collapsed : Visibility.Visible;
@@ -840,19 +845,21 @@ public sealed partial class MainWindow : Window
                     : !UseOpenRouter() && !checkedPc ? "Checking Ollama…"
                     : !UseOpenRouter() && !ollamaReady ? "Start Ollama on this PC, or choose OpenRouter."
                     : PcModelText().Length == 0 ? "Choose a model to continue." : null,
-                _ => setupRunning ? "Setting up this PC…"
-                    : !checkedPc ? "Checking this PC…"
-                    : !(privateReady && (!PrivateNeedsOllama() || (ollamaReady && modelReady))) ? "Choose Set up this PC, or pick Cloud."
+                // As on macOS, setup doesn't block creating the agent: Create starts it (or lets it keep running) in the
+                // background, and the agent's messages wait for it. Only the agent's own choices are needed here.
+                _ => !checkedPc ? "Checking this PC…"
                     : PrivateOpenRouter() && !hasOpenRouterKey ? "Add your OpenRouter key to continue."
                     : PrivateOpenRouter() && PrivateOpenRouterModel().Length == 0 ? "Choose a model to continue."
-                    : !PrivateOpenRouter() && localModel.SelectedItem is not string ? "Choose a model to continue."
-                    : !PrivateOpenRouter() && !localPanel.IsReady ? $"Download {OllamaModels.DisplayName(localPanel.Model)} to continue." : null,
+                    : !PrivateOpenRouter() && PrivateAllReady() && localModel.SelectedItem is not string ? "Choose a model to continue."
+                    : !PrivateOpenRouter() && PrivateAllReady() && !localPanel.IsReady ? $"Download {OllamaModels.DisplayName(localPanel.Model)} to continue." : null,
             };
             hint.Text = blocker ?? "";
             // The setup checklist already explains itself; don't repeat it underneath.
             bool checklistShown = mode == PrivateMode && setupCard.Visibility == Visibility.Visible && checkedPc;
             hint.Visibility = blocker is null || checklistShown ? Visibility.Collapsed : Visibility.Visible;
             dialog.IsPrimaryButtonEnabled = blocker is null;
+            // Says what Create does when the computer isn't ready yet: it starts setup in the background.
+            dialog.PrimaryButtonText = mode == PrivateMode && checkedPc && !PrivateAllReady() && !setupRunning && !restartPending ? "Create and set up" : "Create";
         }
         void SetCloudChoices(string? error)
         {
@@ -879,9 +886,10 @@ public sealed partial class MainWindow : Window
             localModel.ItemsSource = items;
             localModel.SelectedItem = items.FirstOrDefault(m => OllamaModels.Same(m, OllamaSetup.DefaultModel)) ?? items.FirstOrDefault();
         }
+        bool PrivateAllReady() => privateReady && (!PrivateNeedsOllama() || (ollamaReady && modelReady));
         void ShowReadiness()
         {
-            bool allReady = privateReady && (!PrivateNeedsOllama() || (ollamaReady && modelReady));
+            bool allReady = PrivateAllReady();
             // With OpenRouter, setup only needs the Private computer.
             ((FrameworkElement)ollamaStep.Icon.Parent).Visibility = ((FrameworkElement)modelStep.Icon.Parent).Visibility = PrivateNeedsOllama() ? Visibility.Visible : Visibility.Collapsed;
             setupCard.Visibility = allReady ? Visibility.Collapsed : Visibility.Visible;
@@ -923,7 +931,11 @@ public sealed partial class MainWindow : Window
                 Process.Start(new ProcessStartInfo("shutdown.exe", "/r /t 10 /c \"Restarting to finish setting up Agent S\"") { UseShellExecute = false, CreateNoWindow = true });
                 return;
             }
-            setupRunning = busy = true; setupButton.IsEnabled = false; Controls(); SetMode();
+            if (PrivateSetupRunning) return;
+            // Setup doesn't hold the app or this dialog: the agent can be created and used while it runs.
+            var finished = new TaskCompletionSource();
+            privateSetupTask = finished.Task;
+            setupRunning = true; setupButton.IsEnabled = false; ReportPrivateSetup("Starting…"); Controls(); SetMode();
             var current = ollamaStep;
             // Each step gets its own progress reporter, so a late update can't overwrite a finished step's ✓.
             IProgress<(string Step, double? Percent)> ProgressFor((FontIcon Icon, ProgressRing Ring, TextBlock Detail) step) =>
@@ -932,7 +944,11 @@ public sealed partial class MainWindow : Window
                     if (step.Icon.Glyph == "" && step.Icon.Visibility == Visibility.Visible) return;
                     Mark(step, "working", update.Step);
                     setupProgress.IsIndeterminate = update.Percent is null;
-                    if (update.Percent is { } value) setupProgress.Value = value;
+                    if (update.Percent is { } value)
+                    {
+                        setupProgress.Value = value;
+                        ReportPrivateSetup($"{update.Step.TrimEnd('…', '.')} {value:0}%");
+                    }
                 });
             setupProgress.Visibility = Visibility.Visible;
             try
@@ -1005,8 +1021,12 @@ public sealed partial class MainWindow : Window
             }
             finally
             {
-                setupRunning = busy = false; setupButton.IsEnabled = true;
+                setupRunning = false; setupButton.IsEnabled = true;
+                finished.TrySetResult();
+                if (PrivateComputer.IsConfigured) ReportPrivateSetup(null);
+                else if (privateSetupError is null) ReportPrivateSetup(null, restartPending ? "Restart your PC to finish, then choose Set up again." : "Setup didn't finish.");
                 setupProgress.Visibility = Visibility.Collapsed; Controls(); ShowReadiness();
+                if (PrivateComputer.IsConfigured) PrivateSetupFinished();
             }
         }
 
@@ -1065,7 +1085,6 @@ public sealed partial class MainWindow : Window
         connect.Click += async (_, _) => await Connect();
         retry.Click += async (_, _) => await LoadCloud(Refresh);
         setupButton.Click += async (_, _) => await RunSetup();
-        dialog.Closing += (_, args) => { if (setupRunning) args.Cancel = true; };
         async Task Connect()
         {
             var value = key.Password.Trim();
@@ -1076,6 +1095,20 @@ public sealed partial class MainWindow : Window
         }
 
         SetCloudChoices(null);
+        // Opened again while setup runs in the background (from an earlier New agent): say so, and refresh when it ends.
+        if (setupRunning && privateSetupTask is { } runningSetup)
+        {
+            setupButton.IsEnabled = false;
+            setupButton.Content = "Setting up in the background…";
+            setupProgress.Visibility = Visibility.Visible; setupProgress.IsIndeterminate = true;
+            _ = runningSetup.ContinueWith(_ => DispatcherQueue.TryEnqueue(async () =>
+            {
+                setupRunning = false; privateReady = PrivateComputer.IsConfigured;
+                setupButton.IsEnabled = true; setupButton.Content = privateReady ? "Set up this PC" : "Try again";
+                setupProgress.Visibility = Visibility.Collapsed;
+                await CheckPc();
+            }), TaskScheduler.Default);
+        }
         SetMode();
         _ = CheckThenShowPcModels();
         async Task CheckThenShowPcModels()
@@ -1098,8 +1131,8 @@ public sealed partial class MainWindow : Window
         }
         else if (!UseCloud())
         {
-            if (!PrivateOpenRouter() && localModel.SelectedItem is not string) return;
-            var localChoice = localModel.SelectedItem as string ?? OllamaSetup.DefaultModel;
+            // Before setup has downloaded a model, the agent uses the one setup downloads.
+            var localChoice = PrivateAllReady() ? localModel.SelectedItem as string ?? OllamaSetup.DefaultModel : OllamaSetup.DefaultModel;
             conversation.Target = ConversationTarget.Private;
             conversation.ModelId = localChoice;
             var harness = harnessChoices[Math.Max(0, localHarness.SelectedIndex)];
@@ -1118,6 +1151,9 @@ public sealed partial class MainWindow : Window
             conversation.ModelId = (model.SelectedItem as SaiModel)?.Id;
         }
         conversations.Add(conversation); Select(conversation); await Persist();
+        // The computer sets up in the background; the status bar shows its progress and messages wait for it.
+        if (conversation.Target == ConversationTarget.Private && !PrivateAllReady() && !restartPending && !PrivateSetupRunning)
+            _ = RunSetup();
     }
     private async void SelectAgent(object sender, SelectionChangedEventArgs e)
     {
@@ -1389,8 +1425,9 @@ public sealed partial class MainWindow : Window
         if (busy || selected is null || string.IsNullOrWhiteSpace(Composer.Text)) return;
         var owner = selected;
         var message = Composer.Text.Trim();
-        // While a turn runs, a message becomes a follow-up, as on macOS ("Queue a follow-up…").
-        if (running)
+        // While a turn runs, a message becomes a follow-up, as on macOS ("Queue a follow-up…"). A Private agent's
+        // message also waits while its computer is still being set up, and sends when setup finishes.
+        if (running || (owner.Target == ConversationTarget.Private && !PrivateComputer.IsConfigured && PrivateSetupRunning))
         {
             Composer.Text = "";
             Enqueue(owner, message);
@@ -1557,7 +1594,7 @@ public sealed partial class MainWindow : Window
                         usage = used; UpdateContext(); break;
                     case HarnessFinished { IsError: true } end when !reportedError:
                         reportedError = true;
-                        Add(owner, new ChatEntry { Role = "Error", Text = Readable(end.Result) ?? $"{harness.DisplayName()} reported an error." }); break;
+                        Add(owner, new ChatEntry { Role = "Error", Text = HarnessErrors.Friendly(end.Result, harness.DisplayName(), owner.Provider) }); break;
                 }
             }
         }
@@ -1604,7 +1641,7 @@ public sealed partial class MainWindow : Window
                         usage = used; UpdateContext(); break;
                     case HarnessFinished { IsError: true } end when !reportedError:
                         reportedError = true;
-                        Add(owner, new ChatEntry { Role = "Error", Text = Readable(end.Result) ?? "Claude Code reported an error." }); break;
+                        Add(owner, new ChatEntry { Role = "Error", Text = HarnessErrors.Friendly(end.Result, "Claude Code", owner.Provider) }); break;
                 }
             }
         }
@@ -1729,7 +1766,7 @@ public sealed partial class MainWindow : Window
                     case HarnessFinished { IsError: true } end when !reportedError:
                         // Codex reports a failure twice (error, then turn.failed); show it once.
                         reportedError = true;
-                        Add(owner, new ChatEntry { Role = "Error", Text = Readable(end.Result) ?? $"{harness.DisplayName()} reported an error." }); break;
+                        Add(owner, new ChatEntry { Role = "Error", Text = HarnessErrors.Friendly(end.Result, harness.DisplayName(), owner.Provider) }); break;
                 }
             }
         }
@@ -1746,21 +1783,6 @@ public sealed partial class MainWindow : Window
             try { await watching; } catch (OperationCanceledException) { }
         }
         try { await ShowPrivateScreen(await computer.Capture(CancellationToken.None)); } catch (Exception) { }
-    }
-
-    /// <summary>A harness error as words: model servers often return {"error":{"message":…}} as the text.</summary>
-    private static string? Readable(string? result)
-    {
-        if (string.IsNullOrWhiteSpace(result)) return null;
-        try
-        {
-            using var document = JsonDocument.Parse(result);
-            var root = document.RootElement;
-            if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("error", out var error))
-                return Str(error, "message") ?? (error.ValueKind == JsonValueKind.String ? error.GetString() : null) ?? result.Trim();
-        }
-        catch (JsonException) { }
-        return result.Trim();
     }
 
     /// <summary>Refreshes the Private computer's screen while a harness works, so the person can watch.</summary>

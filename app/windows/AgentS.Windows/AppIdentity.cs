@@ -25,6 +25,12 @@ internal static class AppIdentity
     /// <summary>The WSL distro that is this build's Private computer.</summary>
     public static string WslDistro => IsRelease ? "AgentS-Private" : "AgentS-Dev-Private";
 
+    /// <summary>
+    /// The X display of this build's Private desktop. WSL distros share one network namespace, so their abstract
+    /// X sockets collide: Agent S and Agent S Dev need different displays to run their computers at the same time.
+    /// </summary>
+    public static int WslDisplay => IsRelease ? 99 : 98;
+
     /// <summary>Window icon and sidebar logo; production uses indigo and development uses black.</summary>
     public static string IconFile => IsRelease ? "AgentS.ico" : "AgentS-Dev.ico";
     public static string LogoFile => IsRelease ? "AgentS.png" : "AgentS-Dev.png";
