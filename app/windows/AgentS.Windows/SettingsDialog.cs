@@ -305,12 +305,23 @@ public sealed partial class MainWindow
             var latest = tag.TrimStart('v');
             if (latest.Length == 0) return "Couldn't read the latest release.";
             if (OllamaModels.IsAtLeast(current, latest)) return $"Agent S {current} is up to date.";
-            var asset = root.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array
-                ? assets.EnumerateArray().Where(a => a.TryGetProperty("name", out var n)
-                    && n.GetString() is "AgentS-Windows-x64-Setup.exe" or "AgentS-Windows-x64.zip")
-                    .OrderByDescending(a => a.GetProperty("name").GetString() == "AgentS-Windows-x64-Setup.exe")
-                    .FirstOrDefault()
-                : default;
+            string[] preferredAssets =
+            [
+                $"AgentS-Windows-x64-Setup-{tag}.exe",
+                "AgentS-Windows-x64-Setup.exe",
+                $"AgentS-Windows-x64-Portable-{tag}.zip",
+                "AgentS-Windows-x64.zip",
+            ];
+            var asset = default(JsonElement);
+            if (root.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var name in preferredAssets)
+                {
+                    asset = assets.EnumerateArray().FirstOrDefault(a =>
+                        a.TryGetProperty("name", out var n) && n.GetString() == name);
+                    if (asset.ValueKind == JsonValueKind.Object) break;
+                }
+            }
             var page = asset.ValueKind == JsonValueKind.Object && asset.TryGetProperty("browser_download_url", out var u) ? u.GetString()
                 : root.TryGetProperty("html_url", out var h) ? h.GetString() : null;
             if (page is null || !Uri.TryCreate(page, UriKind.Absolute, out var uri) || uri.Scheme != "https" || uri.Host != "github.com")
