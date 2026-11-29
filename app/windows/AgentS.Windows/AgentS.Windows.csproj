@@ -26,7 +26,7 @@
   </PropertyGroup>
   <PropertyGroup Condition="'$(RuntimeIdentifier)' == 'win-x64'">
     <!-- Work around the .NET 10 apphost startup crash on Windows 10 22H2.
-         Re-test with CET enabled after dotnet/runtime#133478 is fixed. -->
+         Re-test startup with CET enabled on supported Windows builds before removing this. -->
     <CETCompat>false</CETCompat>
   </PropertyGroup>
   <PropertyGroup Condition="'$(AgentSChannel)' != 'Release'">

@@ -41,9 +41,10 @@ support on November 10, 2026.
 The .NET 10.0.15 development installer at `fbd5884` launched and closed cleanly
 on the same Windows 10 VM with `CETCompat=false`. The WinUI project applies this
 workaround to the x64 app executable in both development and release builds. It
-opts that executable out of CET hardware-enforced stack protection. Re-test with
-CET enabled once [dotnet/runtime#133478](https://github.com/dotnet/runtime/issues/133478)
-is fixed. Before shipping with Windows 10 compatibility, verify startup with
+opts that executable out of CET hardware-enforced stack protection, a workaround
+documented in [dotnet/runtime#133478](https://github.com/dotnet/runtime/issues/133478).
+Re-test startup with CET enabled on supported Windows builds before removing the
+workaround. Before shipping with Windows 10 compatibility, verify startup with
 the signed release candidate on a fully serviced Windows 10 22H2 machine.
 
 ## Set up the Private computer
