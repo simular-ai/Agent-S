@@ -25,6 +25,7 @@ public enum MacAgent {
           \(shellTool)(command: "\(macToolPath) screenshot")                returns a screenshot
         Refs come from the latest tree and change when the window changes: run tree again after \
         anything that changes the screen, before the next click. Use the same tool to run shell commands and work with files.
+        If another agent used the screen, run tree or take a screenshot again before continuing.
 
         Rules:
         - Never delete, overwrite, send, buy, post or sign in to anything unless the person asked \
@@ -70,7 +71,36 @@ public enum MacAgent {
 #   mac key <keys...>                press keys, e.g. mac key cmd+l   mac key return
 #   mac screenshot                   save a screenshot and print its path
 here="$(cd "$(dirname "$0")" && pwd)"
-case "$1" in
+verb="${1:-}"
+if [ "$verb" != apps ]; then
+  # Keep the lock file in place, so every invocation waits on the same inode.
+  umask 077
+  screen_dir="$HOME/.agent-s/desktop-tools"
+  /bin/mkdir -p "$screen_dir" || exit 1
+  exec 9>>"$screen_dir/.screen.lock" || exit 1
+  if ! /usr/bin/lockf -s -t 30 9; then
+    echo "The Mac screen is busy. Try again after the current screen action finishes." >&2
+    exit 1
+  fi
+
+  owner="${AGENT_S_TURN:-}"
+  owner_file="$screen_dir/.screen-owner"
+  last_owner=""
+  if [ -f "$owner_file" ]; then
+    IFS= read -r last_owner < "$owner_file"
+    case "$verb" in
+      click|type|key)
+        if [ -n "$owner" ] && [ "$owner" != "$last_owner" ]; then
+          echo "The screen context may have changed. Run mac tree or mac screenshot before trying again." >&2
+          exit 1
+        fi
+        ;;
+    esac
+  fi
+  # An interrupted operation may have already changed the screen.
+  : > "$owner_file" || exit 1
+fi
+case "$verb" in
   apps)
     osascript -e 'tell application "System Events" to get name of every application process whose background only is false' \
       | tr ',' '\n' | sed 's/^ *//'
@@ -94,6 +124,11 @@ case "$1" in
     RUST_LOG=off simulang run "$here/mac-ui.mts" "${args[@]}" 2> >(grep -v -e OPENROUTER -e '^\[info\]' >&2)
     ;;
 esac
+status=$?
+if [ "$verb" != apps ] && [ "$status" -eq 0 ]; then
+  printf '%s\n' "$owner" > "$owner_file" || exit 1
+fi
+exit "$status"
 """#
 
     /// The simulang script behind `mac tree`, `mac click`, `mac type` and `mac key`.
@@ -233,9 +268,10 @@ public struct MacClaudeCommand: Equatable, Sendable {
     /// The loopback endpoint when Agent S supplies the model provider.
     public var baseURL: String
     public var macToolPath: String
+    public var modelLimits: ModelTokenLimits?
 
     public init(prompt: String, resume: String?, model: String, provider: ModelProvider, apiKey: String,
-                baseURL: String, macToolPath: String) {
+                baseURL: String, macToolPath: String, modelLimits: ModelTokenLimits? = nil) {
         self.prompt = prompt
         self.resume = resume
         self.model = model
@@ -243,6 +279,7 @@ public struct MacClaudeCommand: Equatable, Sendable {
         self.apiKey = apiKey
         self.baseURL = baseURL
         self.macToolPath = macToolPath
+        self.modelLimits = modelLimits
     }
 
     public func arguments(mcpConfig: String) -> [String] {
@@ -275,7 +312,8 @@ public struct MacClaudeCommand: Equatable, Sendable {
             "MCP_TOOL_TIMEOUT": "1800000",
             "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT": "1800000",
         ]
-        environment.merge(provider.claudeEnvironment(baseURL: baseURL, apiKey: apiKey, model: model)) { _, value in value }
+        environment.merge(provider.claudeEnvironment(baseURL: baseURL, apiKey: apiKey, model: model,
+                                                     modelLimits: modelLimits)) { _, value in value }
         return environment
     }
 }
@@ -284,7 +322,7 @@ extension ModelProvider {
     static let claudeAccountSettings = #"{"disableClaudeAiConnectors":true,"syncClaudeAiPlugins":false,"syncClaudeAiSkills":false,"crossSessionInbound":"refuse"}"#
 
     /// The native CLI resolves authentication and its model inside the Agent S profile.
-    func claudeEnvironment(baseURL: String, apiKey: String, model: String) -> [String: String] {
+    func claudeEnvironment(baseURL: String, apiKey: String, model: String, modelLimits: ModelTokenLimits?) -> [String: String] {
         if self == .claudeAccount {
             return [
                 "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
@@ -294,13 +332,14 @@ extension ModelProvider {
                 "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS": "1",
             ]
         }
+        let limits = ModelTokenLimits.resolve(modelLimits, for: self)
         return [
             "ANTHROPIC_BASE_URL": baseURL,
             "ANTHROPIC_AUTH_TOKEN": apiKey,
             "ANTHROPIC_MODEL": model,
             "ANTHROPIC_DEFAULT_HAIKU_MODEL": model,
-            "CLAUDE_CODE_MAX_CONTEXT_TOKENS": String(contextTokens),
-            "CLAUDE_CODE_MAX_OUTPUT_TOKENS": String(maxOutputTokens),
+            "CLAUDE_CODE_MAX_CONTEXT_TOKENS": String(limits.contextTokens),
+            "CLAUDE_CODE_MAX_OUTPUT_TOKENS": String(limits.outputTokens),
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         ]
     }

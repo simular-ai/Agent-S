@@ -14,13 +14,18 @@ public struct DeepSeekCommand: Equatable, Sendable {
     public var apiKey: String
     private let guestPort: UInt16
     private let allowsSteering: Bool
+    private let modelLimits: ModelTokenLimits?
+    private let acceptsImages: Bool
+    private let guestImages: [DeepSeekGuestImage]
 
     /// Pinned: dsh is a developer preview with breaking changes between releases.
     public static let version = "0.2.2-rc.5"
     static let patchPath = "/home/sai/.dsh/agent-s.patch.yml"
 
     public init(prompt: String, resume: String?, model: String, provider: ModelProvider = .ollama,
-                apiKey: String? = nil, guestPort: UInt16 = 11434, allowsSteering: Bool = false) {
+                apiKey: String? = nil, guestPort: UInt16 = 11434, allowsSteering: Bool = false,
+                modelLimits: ModelTokenLimits? = nil, acceptsImages: Bool = false,
+                guestImages: [DeepSeekGuestImage] = []) {
         self.prompt = prompt
         self.resume = resume
         self.model = model
@@ -28,24 +33,32 @@ public struct DeepSeekCommand: Equatable, Sendable {
         self.apiKey = apiKey ?? provider.placeholderKey
         self.guestPort = guestPort
         self.allowsSteering = allowsSteering
+        self.modelLimits = modelLimits
+        self.acceptsImages = acceptsImages
+        self.guestImages = acceptsImages ? guestImages : []
     }
 
     /// The overlay applied on top of dsh's headless profile.
     public var patch: String {
         let id: String
-        let modelLimits: String
         if provider == .openAICompatible {
             // A JSON string is a YAML double-quoted scalar. Keep the endpoint's exact ID
             // without letting it introduce another field or a dsh JavaScript tag.
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.withoutEscapingSlashes]
             id = String(decoding: try! encoder.encode(model), as: UTF8.self)
-            modelLimits = "\n            contextWindow: \(provider.contextTokens)\n            maxTokens: \(provider.maxOutputTokens)"
         } else {
             let allowed = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:/@-")
             id = "\"\(String(model.filter { allowed.contains($0) }))\""
-            modelLimits = ""
         }
+        let limits = ModelTokenLimits.resolve(modelLimits, for: provider)
+        let hasLimits = provider == .openAICompatible || modelLimits?.isEmpty == false
+        let limitSettings = hasLimits
+            ? "\n            contextWindow: \(limits.contextTokens)\n            maxTokens: \(limits.outputTokens)" : ""
+        let imageSettings = acceptsImages ? "\n            input: [text, image]" : ""
+        let headroom = DeepSeekSDKProfile.compactionHeadroom(contextTokens: limits.contextTokens, outputTokens: limits.outputTokens)
+        let compactionSettings = hasLimits
+            ? "\n- id: compaction-basic\n  config:\n    headroomTokens: \(headroom)\n    maxTokens: \(max(1, headroom))" : ""
         return """
         - id: llm-pi-ai
           config:
@@ -55,11 +68,11 @@ public struct DeepSeekCommand: Equatable, Sendable {
                 api: openai-completions
                 baseURL: http://127.0.0.1:\(guestPort)/v1
                 models:
-                  - id: \(id)\(modelLimits)
+                  - id: \(id)\(limitSettings)\(imageSettings)
         - id: agent-default-model
           config:
             provider: saige
-            model: \(id)
+            model: \(id)\(compactionSettings)
         - id: session-log-deepseek
           disabled: true
         - id: session-telemetry-otel
@@ -86,11 +99,14 @@ public struct DeepSeekCommand: Equatable, Sendable {
         var dsh = ["dsh", "--profile", "headless", "--patch", patchPath, "--json"]
         if let resume { dsh += ["--session-id", quote(resume)] }
         dsh.append(quote(prompt))
+        let images = guestImages.isEmpty ? ""
+            : "AGENT_S_DSH_PROMPT_IMAGES=\(quote(String(decoding: try! JSONEncoder().encode(guestImages), as: UTF8.self))) "
         return "mkdir -p ~/work ~/.dsh && cd ~/work"
             + " && printf '%s\\n' \(quote(AgentInstructions.text(for: .deepSeek))) > AGENTS.md"
             + " && printf '%s\\n' \(quote(patch)) > \(patchPath)"
             + " && printf '%s\\n' \(quote(DeepSeekStreamingPlugin.source)) > ~/.dsh/\(DeepSeekStreamingPlugin.filename)"
             + " && DISPLAY=:0 DSH_TELEMETRY_MODE=DISABLED AGENT_S_PROXY_KEY=\(quote(apiKey)) "
+            + images
             + (allowsSteering ? "AGENT_S_STEERING=1 " : "")
             + dsh.joined(separator: " ") + (allowsSteering ? "" : " </dev/null")
     }
@@ -103,13 +119,21 @@ public struct DeepSeekCommand: Equatable, Sendable {
 /// The Box profile runs the pinned SDK runtime with only the remote Box bridge rather than the
 /// SDK's local filesystem, shell, or working-directory tools.
 public enum DeepSeekBoxProfile {
-    public static let patch = DeepSeekSDKProfile.patch(server: "box", environmentPrefix: "AGENT_S_BOX")
+    public static let patch = patch(acceptsImages: false)
+
+    public static func patch(acceptsImages: Bool) -> String {
+        DeepSeekSDKProfile.patch(server: "box", environmentPrefix: "AGENT_S_BOX", acceptsImages: acceptsImages)
+    }
 }
 
 /// The Mac profile uses the same restricted runtime with the app's approval-gated Mac bridge.
 public enum DeepSeekMacProfile {
-    public static let patch = DeepSeekSDKProfile.patch(server: "agent_s", environmentPrefix: "AGENT_S_MAC",
-                                                      toolCallTimeoutMs: 1_800_000)
+    public static let patch = patch(acceptsImages: false)
+
+    public static func patch(acceptsImages: Bool) -> String {
+        DeepSeekSDKProfile.patch(server: "agent_s", environmentPrefix: "AGENT_S_MAC",
+                                 toolCallTimeoutMs: 1_800_000, acceptsImages: acceptsImages)
+    }
 }
 
 /// DeepSeek Harness's SDK runtime: one long-lived `dsh --profile sdk-minimal` process per agent,
@@ -117,6 +141,13 @@ public enum DeepSeekMacProfile {
 public enum DeepSeekSDKProfile {
     /// The model route the patch registers. `initialize` selects it with the agent's model.
     public static let provider = "agent-s"
+
+    /// Keep DeepSeek's compaction buffer proportional to the available input window.
+    /// The harness defaults to 65,536 tokens, which can exhaust a small model's window.
+    public static func compactionHeadroom(contextTokens: Int, outputTokens: Int) -> Int {
+        guard outputTokens >= 0, contextTokens > outputTokens else { return 0 }
+        return min(65_536, (contextTokens - outputTokens - 1) / 8)
+    }
 
     public static func arguments(entry: String?, patchPath: String) -> [String] {
         (entry.map { [$0] } ?? []) + ["--profile", "sdk-minimal", "--patch", patchPath]
@@ -130,8 +161,12 @@ public enum DeepSeekSDKProfile {
         id.hasPrefix("session-") && UUID(uuidString: String(id.dropFirst("session-".count))) != nil
     }
 
-    static func patch(server: String, environmentPrefix: String, toolCallTimeoutMs: Int? = nil) -> String {
+    static func patch(server: String, environmentPrefix: String, toolCallTimeoutMs: Int? = nil,
+                      acceptsImages: Bool = false) -> String {
         let timeout = toolCallTimeoutMs.map { "\n        toolCallTimeoutMs: \($0)" } ?? ""
+        let imageSettings = acceptsImages ? "\n                input: [text, image]" : ""
+        let attachmentStorage = acceptsImages
+            ? "\n- id: attachment-local\n  config:\n    dshHome: !!js process.env.AGENT_S_DSH_ATTACHMENT_HOME ?? process.env.DSH_HOME" : ""
         return """
         - id: llm-deepseek
           disabled: true
@@ -162,7 +197,11 @@ public enum DeepSeekSDKProfile {
         - id: sessions
           config:
             root: !!js process.env.AGENT_S_DSH_SESSIONS
-            compression: none
+            compression: none\(attachmentStorage)
+        - id: compaction-basic
+          config:
+            headroomTokens: !!js Number(process.env.AGENT_S_DSH_HEADROOM ?? 65536)
+            maxTokens: !!js Math.max(1, Number(process.env.AGENT_S_DSH_HEADROOM ?? 65536))
         - insert:
             - id: agent-s-live-text
               name: ./\(DeepSeekStreamingPlugin.filename)
@@ -177,7 +216,7 @@ public enum DeepSeekSDKProfile {
                     models:
                       - id: !!js process.env.AGENT_S_MODEL
                         contextWindow: !!js Number(process.env.AGENT_S_MODEL_CONTEXT)
-                        maxTokens: !!js Number(process.env.AGENT_S_MODEL_OUTPUT)
+                        maxTokens: !!js Number(process.env.AGENT_S_MODEL_OUTPUT)\(imageSettings)
             - id: mcp-\(server)
               name: '@deepseek-ai/dsh-mcp-client'
               config:
@@ -196,6 +235,8 @@ public enum DeepSeekSDKProfile {
 
 /// Parses one DeepSeek Harness process's output and reconciles live text with committed messages.
 public struct DeepSeekStream {
+    public static let outputLimitMessage = "The model reached its output limit. Ask it to continue in this chat."
+
     private var liveAttempt: String?
 
     public init() {}
@@ -262,6 +303,9 @@ public struct DeepSeekStream {
         case "final":
             // The answer already arrived as text events; this only says how the turn ended.
             let kind = (object["reason"] as? [String: Any])?["kind"] as? String
+            if kind == "max-tokens" {
+                return [.finished(result: Self.outputLimitMessage, isError: true, costUSD: nil)]
+            }
             return [.finished(result: kind == "completed" ? nil : "DeepSeek Harness stopped: \(kind ?? "unknown")",
                               isError: kind != "completed", costUSD: nil)]
         default:

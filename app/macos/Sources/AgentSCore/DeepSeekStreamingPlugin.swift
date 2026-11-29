@@ -4,7 +4,9 @@ public enum DeepSeekStreamingPlugin {
     public static let filename = "agent-s-stream.mjs"
 
     public static let source = #"""
-    import { randomUUID } from 'node:crypto'
+    import { createHash, randomUUID } from 'node:crypto'
+    import { constants } from 'node:fs'
+    import { open, realpath } from 'node:fs/promises'
     import { createInterface } from 'node:readline'
 
     export const name = 'agent-s-live-text'
@@ -18,6 +20,7 @@ public enum DeepSeekStreamingPlugin {
         ? event => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'agent_s/stream', params: event }) + '\n')
         : event => process.stdout.write(JSON.stringify(event) + '\n')
       const announceSteering = !sdk && process.env.AGENT_S_STEERING === '1' ? setupSteering(ctx, write) : null
+      if (!sdk && process.env.AGENT_S_DSH_PROMPT_IMAGES) attachPromptImages(ctx, process.env.AGENT_S_DSH_PROMPT_IMAGES)
 
       ctx.on('agent/assistant-stream', ({ agent, frame }) => {
         if (!rootAgent) {
@@ -47,6 +50,88 @@ public enum DeepSeekStreamingPlugin {
           write({ type: 'agent_s_text_snapshot', id, text })
         }
       })
+    }
+
+    function attachPromptImages(ctx, manifest) {
+      const entries = JSON.parse(manifest)
+      const stagedPath = /^\/home\/sai\/\.agent-s-attachments-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\/\d+\/([^/\0]+)$/i
+      if (!Array.isArray(entries) || entries.length === 0 || entries.some(entry => {
+        const filename = typeof entry?.path === 'string' && stagedPath.exec(entry.path)?.[1]
+        return !filename || filename === '.' || filename === '..'
+          || typeof entry.sha256 !== 'string' || !/^[\da-f]{64}$/.test(entry.sha256)
+      })) throw new Error('Invalid Sandbox image attachment manifest.')
+
+      let pending = true
+      ctx.on('agent/pre-step', async ({ agent, messages, step, signal }, next) => {
+        const decision = await next()
+        if (!pending || decision.kind !== 'enter' || step !== 1
+          || agent.session.header.origin === 'subagent' || signal.aborted) return decision
+        const userMessage = messages.find(message => message.source.kind === 'user')
+        if (!userMessage || !decision.messages.some(message => message.id === userMessage.id)) return decision
+
+        // The pinned headless runner creates a text-only prompt. Add the images before that same
+        // message is persisted, so it keeps its original ID and later steering stays text-only.
+        pending = false
+        const store = ctx.get('attachments')
+        if (!store) throw new Error('Sandbox image attachment storage is unavailable.')
+        const { maxImageBytes, maxImagesPerMessage, maxMessageImageBytes } = store.imageLimits
+        if (entries.length > maxImagesPerMessage) throw new Error('Too many images in the Sandbox attachment batch.')
+        let remainingBytes = Math.min(\#(DeepSeekPromptImage.maximumBatchBytes), maxMessageImageBytes)
+        const inputs = []
+        for (const { path, sha256 } of entries) {
+          signal.throwIfAborted()
+          const data = await readPromptImage(path, Math.min(remainingBytes, maxImageBytes))
+          if (createHash('sha256').update(data).digest('hex') !== sha256) {
+            throw new Error('Sandbox image attachment changed after staging.')
+          }
+          inputs.push({ data, mediaType: imageMediaType(data) })
+          remainingBytes -= data.length
+        }
+        signal.throwIfAborted()
+        const attachments = await store.saveImages(inputs)
+        signal.throwIfAborted()
+        const images = attachments.map(attachment => ({ type: 'image', attachment }))
+        return {
+          ...decision,
+          messages: decision.messages.map(message => message.id === userMessage.id
+            ? { ...message, content: [...message.content, ...images] }
+            : message),
+        }
+      })
+    }
+
+    async function readPromptImage(path, maxBytes) {
+      if (await realpath(path) !== path) throw new Error('Invalid Sandbox image attachment path.')
+      const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+      try {
+        const stat = await file.stat()
+        if (!stat.isFile() || stat.size < 1) throw new Error('Invalid Sandbox image attachment file.')
+        if (stat.size > maxBytes) throw new Error('Sandbox image attachment batch exceeds the byte limit.')
+        const data = Buffer.alloc(stat.size)
+        let offset = 0
+        while (offset < data.length) {
+          const { bytesRead } = await file.read(data, offset, data.length - offset, null)
+          if (bytesRead === 0) throw new Error('Sandbox image attachment changed while being read.')
+          offset += bytesRead
+        }
+        if ((await file.read(Buffer.alloc(1), 0, 1, null)).bytesRead !== 0) {
+          throw new Error('Sandbox image attachment changed while being read.')
+        }
+        return data
+      } finally {
+        await file.close()
+      }
+    }
+
+    function imageMediaType(data) {
+      if (data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
+        return 'image/png'
+      }
+      if (data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return 'image/jpeg'
+      const signature = data.toString('latin1', 0, 6)
+      if (signature === 'GIF87a' || signature === 'GIF89a') return 'image/gif'
+      if (signature.startsWith('RIFF') && data.toString('latin1', 8, 12) === 'WEBP') return 'image/webp'
+      throw new Error('Unsupported Sandbox image attachment format.')
     }
 
     function setupSteering(ctx, write) {

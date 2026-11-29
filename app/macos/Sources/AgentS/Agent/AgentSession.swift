@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import AgentSCore
 
@@ -684,7 +685,7 @@ final class AgentSession: ObservableObject, Identifiable {
     private func finalizeTurn(success: Bool, forceSend: UUID? = nil) {
         let handoff = activeHandoffTurn
         activeHandoffTurn = nil
-        if !success || activeMemoryRoute?.privacy != .thisMac { turnAttachments?.discard() }
+        if isTaskRun || !success || activeMemoryRoute?.privacy != .thisMac { turnAttachments?.discard() }
         turnAttachments = nil
         if success, let itemID = activeTurnItemID, let index = items.lastIndex(where: { $0.id == itemID }) {
             items[index].turnProvenance = .completed(route: activeMemoryRoute)
@@ -815,7 +816,6 @@ final class AgentSession: ObservableObject, Identifiable {
                                  endpoint: config.boxEndpoint)
     }
 
-    /// Ask confirms a Simular Box task before launch.
     private func approveBoxTaskStart(turn expectedTurn: String, box: BoxApprovalTarget?) async -> Bool {
         guard turn == expectedTurn, isRunning, !isStopping, !Task.isCancelled else { return false }
         guard let box else { return true }
@@ -837,6 +837,8 @@ final class AgentSession: ObservableObject, Identifiable {
     func send(_ prompt: String, harness: Harness, shell: GuestShell, ip: String, model: String, ollamaURL: String,
               provider: ModelProvider, apiKey: String?, tunnelTo: UInt16?, memoryRoute: AgentMemoryRoute? = nil,
               verifyRoute: ((AgentMemoryRoute) async -> AgentMemoryRoute)? = nil,
+              resolveModelLimits: (() async -> ModelTokenLimits?)? = nil,
+              resolveImageInput: (() async -> Bool)? = nil,
               sandboxTurnEnded: ((SandboxTurnEnd) -> Void)? = nil, screen: @escaping () async -> String?) {
         guard !isRunning else {
             sandboxTurnEnded?(.finished)
@@ -852,10 +854,11 @@ final class AgentSession: ObservableObject, Identifiable {
         let turnID = turn
         turnPreparation = Task { @MainActor in
             defer { if turn == turnID { turnPreparation = nil } }
-            // Sending a message authorizes launch inside the local VM.
             guard turn == turnID, isRunning, !isStopping, !Task.isCancelled else { return }
             async let now = readScreen ? screen() : nil
             let verified: AgentMemoryRoute? = if let memoryRoute, let verifyRoute { await verifyRoute(memoryRoute) } else { memoryRoute }
+            let limits = await resolveModelLimits?()
+            let acceptsImages = await resolveImageInput?() == true
             let screen = await now
             guard turn == turnID, isRunning else { return }
             guard setVerifiedRoute(verified, expected: memoryRoute), handoffMayLaunch() else {
@@ -863,11 +866,17 @@ final class AgentSession: ObservableObject, Identifiable {
                 return
             }
             let paths: [String]
+            let guestImages: [DeepSeekGuestImage]
             do {
+                let images = acceptsImages ? try turnAttachments?.deepSeekImages() ?? [] : []
                 paths = try await turnAttachments?.copyToSandbox(shell: shell, ip: ip) ?? []
+                guestImages = images.map { index, image in
+                    let hash = SHA256.hash(data: image.data).map { String(format: "%02x", $0) }.joined()
+                    return DeepSeekGuestImage(path: paths[index], sha256: hash)
+                }
             } catch {
                 guard turn == turnID, !Task.isCancelled else { return }
-                notice("Couldn't copy the attachments to the sandbox. \(error.localizedDescription)", isError: true)
+                notice("Couldn’t prepare the sandbox attachments. \(error.localizedDescription)", isError: true)
                 completeTurn(success: false, stoppedSafely: true)
                 return
             }
@@ -875,18 +884,21 @@ final class AgentSession: ObservableObject, Identifiable {
             let promptForModel = modelPrompt(for: item, attachmentPaths: paths)
             let message = screen.map { "[\($0)]\n\n\(promptForModel)" } ?? promptForModel
             start(message, harness: harness, shell: shell, ip: ip, model: model, ollamaURL: ollamaURL,
-                  provider: provider, apiKey: apiKey, tunnelTo: tunnelTo)
+                  provider: provider, apiKey: apiKey, tunnelTo: tunnelTo, modelLimits: limits,
+                  acceptsImages: acceptsImages, guestImages: guestImages)
         }
     }
 
     private func start(_ prompt: String, harness: Harness, shell: GuestShell, ip: String, model: String, ollamaURL: String,
-                       provider: ModelProvider, apiKey: String?, tunnelTo: UInt16?) {
+                       provider: ModelProvider, apiKey: String?, tunnelTo: UInt16?, modelLimits: ModelTokenLimits?,
+                       acceptsImages: Bool, guestImages: [DeepSeekGuestImage]) {
         guard isRunning else { return } // stopped while the screen was being read
         let sessionKey = SandboxSessions.key(harness: harness, provider: provider)
         let steering = harness == .deepSeek ? DeepSeekSteering() : nil
         let resume = resumeOnRoute(activeMemoryRoute, legacy: sandboxSessions[sessionKey])
         let command = harness.remoteShell(prompt: prompt, resume: resume, model: model, ollamaURL: ollamaURL,
-                                          provider: provider, apiKey: apiKey, allowsSteering: steering != nil)
+                                          provider: provider, apiKey: apiKey, allowsSteering: steering != nil,
+                                          modelLimits: modelLimits, acceptsImages: acceptsImages, guestImages: guestImages)
         guard !command.isEmpty else {
             notice("This harness and provider combination is unavailable in the sandbox.", isError: true)
             finishMemoryTurn(success: false)
@@ -988,7 +1000,8 @@ final class AgentSession: ObservableObject, Identifiable {
     /// its own config folder; the box key passes through the environment only.
     func sendOnBox(_ prompt: String, command: BoxClaudeCommand, claude: URL, boxToken: String, dataFolder: URL,
                    memoryRoute: AgentMemoryRoute? = nil,
-                   verifyRoute: ((AgentMemoryRoute) async -> AgentMemoryRoute)? = nil) {
+                   verifyRoute: ((AgentMemoryRoute) async -> AgentMemoryRoute)? = nil,
+                   resolveModelLimits: (() async -> ModelTokenLimits?)? = nil) {
         guard !isRunning else { return }
         var command = command
         let usesAccount = command.provider == .claudeAccount
@@ -998,9 +1011,10 @@ final class AgentSession: ObservableObject, Identifiable {
         runClaudeInApp(prompt, claude: claude, folder: folder, provider: command.provider,
                        accountProfile: usesAccount ? ClaudeAccount.profile(in: dataFolder) : nil,
                        memoryRoute: memoryRoute, legacyResume: legacyResume, verifyRoute: verifyRoute,
-                       prepare: { configDir, promptForModel, resume in
+                       resolveModelLimits: resolveModelLimits, prepare: { configDir, promptForModel, resume, limits in
             command.prompt = promptForModel
             command.resume = resume
+            command.modelLimits = limits
             try Data(Box.mcpConfig(endpoint: command.boxEndpoint).utf8).write(to: mcp, options: .atomic)
             return (command.arguments(mcpConfigPath: mcp.path),
                     command.environment(home: FileManager.default.homeDirectoryForCurrentUser.path,
@@ -1015,7 +1029,8 @@ final class AgentSession: ObservableObject, Identifiable {
     /// All providers use the app's Mac command tool.
     func sendOnMac(_ prompt: String, command: MacClaudeCommand, claude: URL, dataFolder: URL,
                    path: String, approvalPort: UInt16, approvalToken: String, memoryRoute: AgentMemoryRoute? = nil,
-                   verifyRoute: ((AgentMemoryRoute) async -> AgentMemoryRoute)? = nil) {
+                   verifyRoute: ((AgentMemoryRoute) async -> AgentMemoryRoute)? = nil,
+                   resolveModelLimits: (() async -> ModelTokenLimits?)? = nil) {
         guard !isRunning else { return }
         var command = command
         let usesAccount = command.provider == .claudeAccount
@@ -1026,9 +1041,10 @@ final class AgentSession: ObservableObject, Identifiable {
                        accountProfile: usesAccount ? ClaudeAccount.profile(in: dataFolder) : nil,
                        workingDirectory: usesAccount ? nil : FileManager.default.homeDirectoryForCurrentUser,
                        memoryRoute: memoryRoute, legacyResume: legacyResume, verifyRoute: verifyRoute,
-                       prepare: { configDir, promptForModel, resume in
+                       resolveModelLimits: resolveModelLimits, prepare: { configDir, promptForModel, resume, limits in
             command.prompt = promptForModel
             command.resume = resume
+            command.modelLimits = limits
             var environment = command.environment(home: FileManager.default.homeDirectoryForCurrentUser.path,
                                                   configDir: configDir.path, path: path, approvalToken: approvalToken)
             environment["AGENT_S_AGENT"] = self.config.id.uuidString
@@ -1111,13 +1127,20 @@ final class AgentSession: ObservableObject, Identifiable {
     @Published private(set) var allowRestOfTurn = false
 
     @Published private(set) var macControlPaused = false
-    private var macTakeover = false
+    @Published private(set) var macTakeover = false
+    private var groupMacTakeover = false
     private var macComposerEditing = false
     private var macControlWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
 
     func setMacTakeover(_ paused: Bool) {
         guard !paused || (config.privacy == .thisMac && isRunning && !isStopping) else { return }
         macTakeover = paused
+        updateMacControl()
+    }
+
+    func setGroupMacTakeover(_ paused: Bool) {
+        guard !paused || (config.privacy == .thisMac && isRunning && !isStopping) else { return }
+        groupMacTakeover = paused
         updateMacControl()
     }
 
@@ -1129,12 +1152,13 @@ final class AgentSession: ObservableObject, Identifiable {
 
     private func clearMacControl() {
         macTakeover = false
+        groupMacTakeover = false
         macComposerEditing = false
         updateMacControl()
     }
 
     private func updateMacControl() {
-        let paused = macTakeover || macComposerEditing
+        let paused = macTakeover || groupMacTakeover || macComposerEditing
         if macControlPaused != paused { macControlPaused = paused }
         guard !paused else { return }
         let waiters = Array(macControlWaiters.values)
@@ -1240,7 +1264,8 @@ final class AgentSession: ObservableObject, Identifiable {
                                 accountProfile: URL?, workingDirectory: URL? = nil,
                                 memoryRoute: AgentMemoryRoute?, legacyResume: String?,
                                 verifyRoute: ((AgentMemoryRoute) async -> AgentMemoryRoute)? = nil,
-                                prepare: @escaping (URL, String, String?) throws -> ([String], [String: String]),
+                                resolveModelLimits: (() async -> ModelTokenLimits?)? = nil,
+                                prepare: @escaping (URL, String, String?, ModelTokenLimits?) throws -> ([String], [String: String]),
                                 toolsAllowed: @escaping @Sendable ([String]) -> Bool, toolsRule: String) {
         let item = beginTurnMessage(prompt, memoryRoute: memoryRoute)
         isRunning = true
@@ -1249,18 +1274,18 @@ final class AgentSession: ObservableObject, Identifiable {
         turn = UUID().uuidString
         let turnID = turn
         let box = boxApprovalTarget
-        let launch = { [self] in
-            guard turn == turnID, isRunning else { return }
+        let launch = { [self] (limits: ModelTokenLimits?) in
+            guard turn == turnID, isRunning, !isStopping, !Task.isCancelled else { return }
             guard handoffMayLaunch() else {
                 completeTurn(success: false, stoppedSafely: true)
                 return
             }
             let resume = resumeOnRoute(activeMemoryRoute, legacy: legacyResume)
             startClaudeInApp(modelPrompt(for: item), resume: resume, claude: claude, folder: folder,
-                             accountProfile: accountProfile, workingDirectory: workingDirectory, prepare: prepare,
+                             accountProfile: accountProfile, workingDirectory: workingDirectory, modelLimits: limits, prepare: prepare,
                              toolsAllowed: toolsAllowed, toolsRule: toolsRule, turnID: turnID)
         }
-        if box != nil || (verifyRoute != nil && memoryRoute != nil) {
+        if box != nil || resolveModelLimits != nil || (verifyRoute != nil && memoryRoute != nil) {
             turnPreparation = Task { @MainActor in
                 defer { if turn == turnID { turnPreparation = nil } }
                 if let verifyRoute, let memoryRoute {
@@ -1275,21 +1300,23 @@ final class AgentSession: ObservableObject, Identifiable {
                     if turn == turnID, !isStopping { completeTurn(success: false, stoppedSafely: true) }
                     return
                 }
-                launch()
+                let limits = await resolveModelLimits?()
+                launch(limits)
             }
         } else {
-            launch()
+            launch(nil)
         }
     }
 
     private func startClaudeInApp(_ prompt: String, resume: String?, claude: URL, folder: URL, accountProfile: URL?,
-                                  workingDirectory: URL?, prepare: (URL, String, String?) throws -> ([String], [String: String]),
+                                  workingDirectory: URL?, modelLimits: ModelTokenLimits?,
+                                  prepare: (URL, String, String?, ModelTokenLimits?) throws -> ([String], [String: String]),
                                   toolsAllowed: @escaping @Sendable ([String]) -> Bool, toolsRule: String, turnID: String) {
         let configDir = accountProfile ?? folder.appendingPathComponent("claude", isDirectory: true)
         let work = folder.appendingPathComponent("work", isDirectory: true)
         do {
             for dir in [configDir, work] { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
-            let (arguments, environment) = try prepare(configDir, prompt, resume)
+            let (arguments, environment) = try prepare(configDir, prompt, resume, modelLimits)
             let process = Process()
             process.executableURL = claude
             process.arguments = arguments
@@ -1395,21 +1422,26 @@ final class AgentSession: ObservableObject, Identifiable {
 
     func sendWithCodex(_ prompt: String, dataFolder: URL, model: String, baseURL: String = "", apiKey: String = "",
                        memoryRoute: AgentMemoryRoute? = nil,
-                       verifyRoute: ((AgentMemoryRoute) async -> AgentMemoryRoute)? = nil) {
+                       verifyRoute: ((AgentMemoryRoute) async -> AgentMemoryRoute)? = nil,
+                       resolveModelLimits: (() async -> ModelTokenLimits?)? = nil) {
         let runner = CodexAccountTurn()
         let config = config
         let usesBox = config.computer == .box
         let readiness: (Bool) -> Void = { [weak self] ready in self?.setSteeringReady(ready) }
         runHostedTurn(prompt, harness: .codex, stop: runner.stop, waitUntilStopped: runner.waitUntilStopped, steer: runner.steer,
                       memoryRoute: memoryRoute, verifyRoute: verifyRoute) { [weak self] promptForModel, resume, onEvent in
+            let limits = await resolveModelLimits?()
+            try Task.checkCancellation()
             if usesBox {
                 try await runner.runOnBox(prompt: promptForModel, resume: resume, dataFolder: dataFolder, agentID: config.id,
                                           model: model, provider: config.provider, baseURL: baseURL, apiKey: apiKey,
                                           boxName: config.boxName, boxEndpoint: config.boxEndpoint,
+                                          modelLimits: limits,
                                           onSteeringReady: readiness, onEvent: onEvent)
             } else {
                 try await runner.run(prompt: promptForModel, resume: resume, dataFolder: dataFolder, agentID: config.id,
                                      model: model, provider: config.provider, baseURL: baseURL, apiKey: apiKey,
+                                     modelLimits: limits,
                                      approve: { command in
                     guard let self else { return false }
                     return await self.requestMacCommandApproval(command)
@@ -1420,22 +1452,29 @@ final class AgentSession: ObservableObject, Identifiable {
 
     func sendWithDeepSeekOnBox(_ prompt: String, dataFolder: URL, model: String, baseURL: String, apiKey: String,
                               memoryRoute: AgentMemoryRoute? = nil,
-                              verifyRoute: ((AgentMemoryRoute) async -> AgentMemoryRoute)? = nil) {
+                              verifyRoute: ((AgentMemoryRoute) async -> AgentMemoryRoute)? = nil,
+                              resolveModelLimits: (() async -> ModelTokenLimits?)? = nil,
+                              resolveImageInput: (() async -> Bool)? = nil) {
         let runner = DeepSeekTurn()
         let config = config
         runHostedTurn(prompt, harness: .deepSeek, stop: runner.stop, waitUntilStopped: runner.waitUntilStopped,
                       steer: runner.steer, memoryRoute: memoryRoute, verifyRoute: verifyRoute) { promptForModel, resume, onEvent in
+            let limits = await resolveModelLimits?()
+            let acceptsImages = await resolveImageInput?() == true
+            try Task.checkCancellation()
             try await runner.run(prompt: promptForModel, resume: resume, model: model, baseURL: baseURL, apiKey: apiKey,
-                                 provider: config.provider,
+                                 provider: config.provider, modelLimits: limits,
                                  dataFolder: dataFolder, agentID: config.id,
                                  target: .box(config.boxName, endpoint: config.boxEndpoint),
-                                 onEvent: onEvent)
+                                 acceptsImages: acceptsImages, onEvent: onEvent)
         }
     }
 
     func sendWithDeepSeekOnMac(_ prompt: String, dataFolder: URL, model: String, baseURL: String, apiKey: String,
                                memoryRoute: AgentMemoryRoute? = nil,
-                               verifyRoute: ((AgentMemoryRoute) async -> AgentMemoryRoute)? = nil) {
+                               verifyRoute: ((AgentMemoryRoute) async -> AgentMemoryRoute)? = nil,
+                               resolveModelLimits: (() async -> ModelTokenLimits?)? = nil,
+                               resolveImageInput: (() async -> Bool)? = nil) {
         let runner = DeepSeekTurn()
         let agentID = config.id
         let provider = config.provider
@@ -1444,10 +1483,15 @@ final class AgentSession: ObservableObject, Identifiable {
             return await self.requestMacCommandApproval(command)
         }
         runHostedTurn(prompt, harness: .deepSeek, stop: runner.stop, waitUntilStopped: runner.waitUntilStopped,
-                      steer: runner.steer, memoryRoute: memoryRoute, verifyRoute: verifyRoute) { promptForModel, resume, onEvent in
+                      steer: runner.steer, memoryRoute: memoryRoute, verifyRoute: verifyRoute) { [weak self] promptForModel, resume, onEvent in
+            let limits = await resolveModelLimits?()
+            let acceptsImages = await resolveImageInput?() == true
+            try Task.checkCancellation()
+            let images = acceptsImages ? try self?.turnAttachments?.deepSeekImages().map(\.image) ?? [] : []
             try await runner.run(prompt: promptForModel, resume: resume, model: model, baseURL: baseURL, apiKey: apiKey,
-                                 provider: provider,
-                                 dataFolder: dataFolder, agentID: agentID, target: target, onEvent: onEvent)
+                                 provider: provider, modelLimits: limits,
+                                 dataFolder: dataFolder, agentID: agentID, target: target, images: images,
+                                 acceptsImages: acceptsImages, onEvent: onEvent)
         }
     }
 
@@ -1796,7 +1840,11 @@ final class AgentSession: ObservableObject, Identifiable {
                 let reply = MemoryWire.visibleText(result).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !reply.isEmpty { activeHandoffTurn?.reportedReply = reply }
             }
-            if isError { notice(result.map { "The agent stopped: \($0)" } ?? "The agent stopped with an error.", isError: true) }
+            if isError {
+                let message = result == DeepSeekStream.outputLimitMessage ? DeepSeekStream.outputLimitMessage
+                    : result.map { "The agent stopped: \($0)" } ?? "The agent stopped with an error."
+                notice(message, isError: true)
+            }
         }
     }
 
@@ -1834,6 +1882,9 @@ final class AgentSession: ObservableObject, Identifiable {
         }
         if status != 0 {
             let reason = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            if status == 1, harness == .deepSeek, reason.isEmpty, items.last?.text == DeepSeekStream.outputLimitMessage {
+                return
+            }
             let message: String
             if sandboxTurn, let recovery = SandboxTurnFailure.outOfMemoryMessage(for: reason) {
                 message = recovery

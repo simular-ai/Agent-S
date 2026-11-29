@@ -4,6 +4,7 @@ struct ChatTranscript {
         let id: String
         let content: Content
         let isCurrentTurn: Bool
+        let didCompleteTurn: Bool
     }
 
     enum Content {
@@ -21,9 +22,14 @@ struct ChatTranscript {
         let turnStart = items.lastIndex { $0.kind == .user && $0.isSteering != true }
         var rows: [Row] = []
         var index = items.startIndex
+        var didCompleteTurn = false
 
         while index < items.endIndex {
             let item = items[index]
+            if item.kind == .user, item.isSteering != true {
+                if case .completed = item.turnProvenance { didCompleteTurn = true }
+                else { didCompleteTurn = false }
+            }
             let isCurrentTurn = turnStart.map { index >= $0 } ?? false
             let content: Content
 
@@ -39,7 +45,8 @@ struct ChatTranscript {
                 index += 1
             }
 
-            rows.append(Row(id: item.id, content: content, isCurrentTurn: isCurrentTurn))
+            rows.append(Row(id: item.id, content: content, isCurrentTurn: isCurrentTurn,
+                            didCompleteTurn: didCompleteTurn))
         }
 
         self.rows = rows

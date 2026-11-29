@@ -14,6 +14,31 @@ enum MacAccess {
         AppIdentity.isDevelopment ? ".agent-s-dev/bin" : ".agent-s/bin", isDirectory: true)
     static var macTool: String { bin.appendingPathComponent("mac").path }
 
+    /// Matches the lock used by the installed mac tool, across Dev and release builds.
+    static func takeScreenLock() throws -> FileHandle? {
+        let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".agent-s/desktop-tools")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let path = folder.appendingPathComponent(".screen.lock").path
+        let descriptor = Darwin.open(path, O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        if flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
+            let error = errno
+            try? file.close()
+            if error == EWOULDBLOCK { return nil }
+            throw POSIXError(POSIXErrorCode(rawValue: error) ?? .EIO)
+        }
+        // References from an agent's previous screen observation may be invalid after manual input.
+        do {
+            try Data().write(to: folder.appendingPathComponent(".screen-owner"), options: .atomic)
+        } catch {
+            try? file.close()
+            throw error
+        }
+        return file
+    }
+
     /// Writes the tools (again on every turn, so updates reach them). Only this user can change them.
     static func install() throws {
         removeRetiredApprovals()

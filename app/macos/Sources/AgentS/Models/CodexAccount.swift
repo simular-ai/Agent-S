@@ -151,7 +151,15 @@ enum CodexAccount {
     }
 
     fileprivate static func accountPlan(on connection: CodexConnection) async throws -> HarnessAccountPlan? {
-        let result = try await connection.request("account/read", ["refreshToken": false])
+        let params = ["refreshToken": false]
+        let result: [String: Any]
+        do {
+            result = try await connection.request("account/read", params)
+        } catch let error as CodexFailure where error.message == "workspace routing discovery timed out" {
+            // This account lookup runs before submitting a turn and is safe to retry once.
+            try Task.checkCancellation()
+            result = try await connection.request("account/read", params)
+        }
         guard let account = result["account"] as? [String: Any], account["type"] as? String == "chatgpt" else { return nil }
         return HarnessAccountPlan(provider: .codexAccount, reportedPlan: account["planType"] as? String)
     }
@@ -177,9 +185,9 @@ private struct CodexFailure: LocalizedError {
 /// A proxy turn gets its own Codex profile, separate from the user's ChatGPT credentials.
 private enum CodexInference {
     case account
-    case proxy(provider: ModelProvider, url: URL, model: String, key: String)
+    case proxy(provider: ModelProvider, url: URL, model: String, key: String, contextTokens: Int?)
 
-    init(provider: ModelProvider, baseURL: String, model: String, apiKey: String) throws {
+    init(provider: ModelProvider, baseURL: String, model: String, apiKey: String, modelLimits: ModelTokenLimits? = nil) throws {
         if provider == .codexAccount {
             self = .account
             return
@@ -192,25 +200,26 @@ private enum CodexInference {
               let url = origin.url?.appendingPathComponent("v1"), provider == .ollama || !apiKey.isEmpty else {
             throw CodexFailure("Choose a model and connect its provider before sending a message.")
         }
-        self = .proxy(provider: provider, url: url, model: model, key: apiKey)
+        let context = modelLimits?.contextTokens.flatMap { $0 > 1 ? $0 : nil }
+        self = .proxy(provider: provider, url: url, model: model, key: apiKey, contextTokens: context)
     }
 
     var providerID: String {
         switch self {
         case .account: "openai"
-        case let .proxy(provider, _, _, _): "agent_s_box_\(provider.rawValue)"
+        case let .proxy(provider, _, _, _, _): "agent_s_box_\(provider.rawValue)"
         }
     }
 
     var profile: String {
         switch self {
         case .account: "codex-account"
-        case let .proxy(provider, _, _, _): "codex-box-\(provider.rawValue)"
+        case let .proxy(provider, _, _, _, _): "codex-box-\(provider.rawValue)"
         }
     }
 
     var model: String? {
-        if case let .proxy(_, _, model, _) = self { return model }
+        if case let .proxy(_, _, model, _, _) = self { return model }
         return nil
     }
 
@@ -219,15 +228,17 @@ private enum CodexInference {
         case .account:
             return ["-c", "model_provider=\"openai\"", "-c", "forced_login_method=\"chatgpt\"",
                     "-c", "cli_auth_credentials_store=\"auto\""]
-        case let .proxy(provider, url, _, _):
+        case let .proxy(provider, url, _, _, context):
             let title = provider == .ollama ? "Ollama" : provider.displayName
-            return ["-c", "model_provider=\"\(providerID)\"", "-c",
-                    "model_providers.\(providerID)={name=\"\(title)\",base_url=\"\(url.absoluteString)\",env_key=\"AGENT_S_PROXY_KEY\",wire_api=\"responses\",requires_openai_auth=false,supports_websockets=false}"]
+            var options = ["-c", "model_provider=\"\(providerID)\"", "-c",
+                           "model_providers.\(providerID)={name=\"\(title)\",base_url=\"\(url.absoluteString)\",env_key=\"AGENT_S_PROXY_KEY\",wire_api=\"responses\",requires_openai_auth=false,supports_websockets=false}"]
+            if let context { options += ["-c", "model_context_window=\(context)"] }
+            return options
         }
     }
 
     var environment: [String: String] {
-        if case let .proxy(_, _, _, key) = self { return ["AGENT_S_PROXY_KEY": key] }
+        if case let .proxy(_, _, _, key, _) = self { return ["AGENT_S_PROXY_KEY": key] }
         return [:]
     }
 }
@@ -414,19 +425,23 @@ final class CodexAccountTurn {
 
     func run(prompt: String, resume: String?, dataFolder: URL, agentID: UUID,
              model: String = "", provider: ModelProvider = .codexAccount, baseURL: String = "", apiKey: String = "",
+             modelLimits: ModelTokenLimits? = nil,
              approve: @escaping (String) async -> Bool, onSteeringReady: @escaping (Bool) -> Void = { _ in },
              onEvent: @escaping (ClaudeEvent) -> Void) async throws {
-        let inference = try CodexInference(provider: provider, baseURL: baseURL, model: model, apiKey: apiKey)
+        let inference = try CodexInference(provider: provider, baseURL: baseURL, model: model, apiKey: apiKey,
+                                           modelLimits: modelLimits)
         try await run(prompt: prompt, resume: resume, dataFolder: dataFolder, agentID: agentID,
                       inference: inference, target: .mac(approve: approve), onSteeringReady: onSteeringReady, onEvent: onEvent)
     }
 
     func runOnBox(prompt: String, resume: String?, dataFolder: URL, agentID: UUID,
                   model: String, provider: ModelProvider, baseURL: String, apiKey: String,
-                  boxName: String?, boxEndpoint: URL? = nil, onSteeringReady: @escaping (Bool) -> Void = { _ in },
+                  boxName: String?, boxEndpoint: URL? = nil, modelLimits: ModelTokenLimits? = nil,
+                  onSteeringReady: @escaping (Bool) -> Void = { _ in },
                   onEvent: @escaping (ClaudeEvent) -> Void) async throws {
         try checkRunning()
-        let inference = try CodexInference(provider: provider, baseURL: baseURL, model: model, apiKey: apiKey)
+        let inference = try CodexInference(provider: provider, baseURL: baseURL, model: model, apiKey: apiKey,
+                                           modelLimits: modelLimits)
         let tools = try await CodexBoxTools.load(boxName: boxName, endpoint: boxEndpoint)
         try await run(prompt: prompt, resume: resume, dataFolder: dataFolder, agentID: agentID,
                       inference: inference, target: .box(tools), onSteeringReady: onSteeringReady, onEvent: onEvent)

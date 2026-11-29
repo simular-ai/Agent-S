@@ -221,6 +221,7 @@ struct NewAgentSheet: View {
                             if !isFirstAgent { KeySetup.openRouter(model) }
                         } else if selectedProvider == .openAICompatible {
                             OpenAICompatibleFields(draft: $customModel, harness: harness)
+                            DisclosureGroup("Advanced") { OpenAICompatibleTokenFields(draft: $customModel) }
                         } else if let notice = selectedProvider.accountDataNotice {
                             LabeledContent("Model", value: "Automatic")
                             if let billing = selectedProvider.accountBillingLabel {

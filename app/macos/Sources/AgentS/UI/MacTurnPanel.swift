@@ -10,20 +10,30 @@ final class MacTurnPanelController: NSObject, NSWindowDelegate {
         case macUI(needsApproval: Bool)
     }
 
+    struct Entry: Identifiable {
+        let session: AgentSession
+        let groupName: String?
+        let open: () -> Void
+        let send: (String) -> Bool
+        let stop: () -> Void
+
+        var id: UUID { session.id }
+
+        @MainActor var title: String {
+            guard let groupName else { return session.config.name }
+            return "\(session.config.name) · \(groupName)"
+        }
+    }
+
     private let state = MacTurnPanelState()
     private var approvalObservations: [UUID: AnyCancellable] = [:]
     private var turnObservations: [UUID: AnyCancellable] = [:]
     private var manualSessionID: UUID?
     private var panel: NSPanel?
-    private var openConversation: ((AgentSession) -> Void)?
-    private let sendMessage: (AgentSession, String) -> Bool
     private var restoresChatOnCompletion = true
 
-    init(sendMessage: @escaping (AgentSession, String) -> Bool) {
-        self.sendMessage = sendMessage
-    }
-
-    func show(_ session: AgentSession, presentation: Presentation, openConversation: @escaping (AgentSession) -> Void) {
+    func show(_ entry: Entry, presentation: Presentation) {
+        let session = entry.session
         let id = session.id
         switch presentation {
         case .manual:
@@ -36,14 +46,17 @@ final class MacTurnPanelController: NSObject, NSWindowDelegate {
                     guard !isRunning, let self, let session else { return }
                     self.turnObservations[id] = nil
                     guard self.manualSessionID != id else { return }
-                    if self.state.selectedID == id, self.state.isKey || self.state.drafts[id]?.isEmpty == false {
+                    guard let entry = self.state.entries.first(where: { $0.id == id }) else { return }
+                    let isGroup = entry.groupName != nil
+                    let hasDraft = self.state.drafts[id]?.isEmpty == false
+                    if self.state.selectedID == id, hasDraft || (self.state.isKey && !isGroup) {
                         self.manualSessionID = id
                         return
                     }
                     let wasVisible = self.panel?.isVisible == true
-                    self.remove(session, discardDraft: false)
-                    if self.restoresChatOnCompletion, wasVisible, self.state.sessions.isEmpty {
-                        self.openConversation?(session)
+                    self.remove(session, discardDraft: isGroup)
+                    if self.restoresChatOnCompletion, wasVisible, self.state.entries.isEmpty {
+                        entry.open()
                     }
                 }
             } else if !needsApproval {
@@ -51,9 +64,12 @@ final class MacTurnPanelController: NSObject, NSWindowDelegate {
             }
         }
 
-        self.openConversation = openConversation
+        if let index = state.entries.firstIndex(where: { $0.id == id }) {
+            state.entries[index] = entry
+        } else {
+            state.entries.append(entry)
+        }
         if approvalObservations[id] == nil {
-            state.sessions.append(session)
             state.approvals[id] = Set(session.pendingMacApprovals.map(\.id))
             approvalObservations[id] = session.$items.dropFirst().sink { [weak self, weak session] items in
                 guard let self, let session else { return }
@@ -72,15 +88,18 @@ final class MacTurnPanelController: NSObject, NSWindowDelegate {
         approvalObservations[id] = nil
         turnObservations[id] = nil
         if manualSessionID == id { manualSessionID = nil }
-        state.sessions.removeAll { $0.id == id }
+        state.entries.removeAll { $0.id == id }
         state.approvals[id] = nil
         if discardDraft { state.drafts[id] = nil }
-        if state.selectedID == id { state.selectedID = state.sessions.last?.id }
-        if state.sessions.isEmpty { panel?.orderOut(nil) }
+        if state.selectedID == id { state.selectedID = state.entries.last?.id }
+        if state.entries.isEmpty { panel?.orderOut(nil) }
     }
 
     func windowWillClose(_ notification: Notification) {
         releaseTypingHold()
+        for entry in state.entries where entry.groupName != nil && entry.session.macTakeover {
+            entry.session.setMacTakeover(false)
+        }
         clearManualSession()
     }
 
@@ -90,7 +109,7 @@ final class MacTurnPanelController: NSObject, NSWindowDelegate {
 
     private func releaseTypingHold() {
         state.isKey = false
-        for session in state.sessions { session.setMacComposerEditing(false) }
+        for entry in state.entries { entry.session.setMacComposerEditing(false) }
     }
 
     func clearDraft(for session: AgentSession) { state.drafts[session.id] = nil }
@@ -102,8 +121,8 @@ final class MacTurnPanelController: NSObject, NSWindowDelegate {
     private func clearManualSession() {
         guard let id = manualSessionID else { return }
         manualSessionID = nil
-        if turnObservations[id] == nil, let session = state.sessions.first(where: { $0.id == id }) {
-            remove(session, discardDraft: false)
+        if turnObservations[id] == nil, let entry = state.entries.first(where: { $0.id == id }) {
+            remove(entry.session, discardDraft: entry.groupName != nil)
         }
     }
 
@@ -127,9 +146,7 @@ final class MacTurnPanelController: NSObject, NSWindowDelegate {
         panel.hidesOnDeactivate = false
         panel.becomesKeyOnlyIfNeeded = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .canJoinAllApplications, .ignoresCycle]
-        panel.contentView = MacTurnHostingView(rootView: MacTurnPanelContent(state: state, openConversation: { [weak self] session in
-            self?.openConversation?(session)
-        }, sendMessage: sendMessage))
+        panel.contentView = MacTurnHostingView(rootView: MacTurnPanelContent(state: state))
         let frameName = "This Mac activity panel"
         if !panel.setFrameUsingName(frameName), let screen = NSApp.mainWindow?.screen ?? NSScreen.main {
             let visible = screen.visibleFrame
@@ -143,7 +160,7 @@ final class MacTurnPanelController: NSObject, NSWindowDelegate {
 
 @MainActor
 private final class MacTurnPanelState: ObservableObject {
-    @Published var sessions: [AgentSession] = []
+    @Published var entries: [MacTurnPanelController.Entry] = []
     @Published var selectedID: UUID?
     @Published var approvals: [UUID: Set<String>] = [:]
     @Published var isKey = false
@@ -152,17 +169,15 @@ private final class MacTurnPanelState: ObservableObject {
 
 private struct MacTurnPanelContent: View {
     @ObservedObject var state: MacTurnPanelState
-    let openConversation: (AgentSession) -> Void
-    let sendMessage: (AgentSession, String) -> Bool
 
     var body: some View {
         VStack(spacing: 0) {
-            if state.sessions.count > 1 {
+            if state.entries.count > 1 {
                 Picker("Conversation", selection: $state.selectedID) {
-                    ForEach(state.sessions) { session in
-                        let waiting = !state.approvals[session.id, default: []].isEmpty
-                        Text(waiting ? "\(session.config.name) · Approval needed" : session.config.name)
-                            .tag(Optional(session.id))
+                    ForEach(state.entries) { entry in
+                        let waiting = !state.approvals[entry.id, default: []].isEmpty
+                        Text(waiting ? "\(entry.title) · Approval needed" : entry.title)
+                            .tag(Optional(entry.id))
                     }
                 }
                 .pickerStyle(.menu)
@@ -170,13 +185,13 @@ private struct MacTurnPanelContent: View {
                 .padding(.horizontal, 12)
                 .padding(.top, 8)
             }
-            if let session = state.sessions.first(where: { $0.id == state.selectedID }) {
-                MacTurnPanelView(agent: session, draft: Binding(
-                    get: { state.drafts[session.id, default: ""] },
-                    set: { state.drafts[session.id] = $0.isEmpty ? nil : $0 }
-                ), isPanelKey: state.isKey, showConversation: { openConversation(session) },
-                                 onSubmit: { sendMessage(session, $0) })
-                .id(session.id)
+            if let entry = state.entries.first(where: { $0.id == state.selectedID }) {
+                MacTurnPanelView(agent: entry.session, draft: Binding(
+                    get: { state.drafts[entry.id, default: ""] },
+                    set: { state.drafts[entry.id] = $0.isEmpty ? nil : $0 }
+                ), isPanelKey: state.isKey, groupName: entry.groupName, showConversation: entry.open,
+                                 onSubmit: entry.send, onStop: entry.stop)
+                .id(entry.id)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

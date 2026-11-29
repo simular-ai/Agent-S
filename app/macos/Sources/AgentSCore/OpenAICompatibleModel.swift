@@ -4,8 +4,9 @@ import Foundation
 public struct OpenAICompatibleModel: Codable, Equatable, Sendable {
     public let baseURL: URL
     public let model: String
+    public let limits: ModelTokenLimits?
 
-    public init(baseURL text: String, model: String) throws {
+    public init(baseURL text: String, model: String, limits: ModelTokenLimits? = nil) throws {
         let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard var url = URLComponents(string: input),
               let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased(), !host.isEmpty,
@@ -22,16 +23,19 @@ public struct OpenAICompatibleModel: Codable, Equatable, Sendable {
         guard !model.isEmpty, model.utf8.count <= 512,
               !model.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0) })
         else { throw Invalid.model }
+        try limits?.validate()
         self.baseURL = normalized
         self.model = model
+        self.limits = limits?.isEmpty == false ? limits : nil
     }
 
-    private enum CodingKeys: String, CodingKey { case baseURL, model }
+    private enum CodingKeys: String, CodingKey { case baseURL, model, limits }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         try self.init(baseURL: values.decode(String.self, forKey: .baseURL),
-                      model: values.decode(String.self, forKey: .model))
+                      model: values.decode(String.self, forKey: .model),
+                      limits: values.decodeIfPresent(ModelTokenLimits.self, forKey: .limits))
     }
 
     private enum Invalid: LocalizedError {

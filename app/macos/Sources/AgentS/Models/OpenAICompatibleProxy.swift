@@ -10,11 +10,12 @@ final class OpenAICompatibleProxy: @unchecked Sendable {
         let baseURL: URL
         let model: String
         let apiKey: String
+        var responsesOutputLimit: Int?
     }
 
     private struct Authorization {
         let token: String
-        let route: Route
+        var route: Route
     }
 
     private let lock = NSLock()
@@ -29,6 +30,14 @@ final class OpenAICompatibleProxy: @unchecked Sendable {
             let token = "agent-s-" + UUID().uuidString
             authorizations[agentID] = Authorization(token: token, route: route)
             return token
+        }
+    }
+
+    func setResponsesOutputLimit(_ limit: Int?, for agentID: UUID, token: String) {
+        lock.withLock {
+            guard var authorization = authorizations[agentID], authorization.token == token else { return }
+            authorization.route.responsesOutputLimit = limit.flatMap { $0 > 0 ? $0 : nil }
+            authorizations[agentID] = authorization
         }
     }
 
@@ -182,6 +191,10 @@ final class OpenAICompatibleProxy: @unchecked Sendable {
             return
         }
         body["model"] = route.model
+        if path == "responses", let limit = route.responsesOutputLimit {
+            let requested = body["max_output_tokens"] as? Int ?? limit
+            body["max_output_tokens"] = min(requested, limit)
+        }
         guard let payload = try? JSONSerialization.data(withJSONObject: body) else {
             await respond(connection, status: 400, message: "Invalid JSON model request.")
             return
