@@ -36,10 +36,19 @@ struct NewAgentSheet: View {
     @State private var showsOllamaCatalog = false
     @State private var openRouterModel = OpenRouter.suggested[0]
     @State private var openRouterZDR: Bool?
+    @State private var customModel = OpenAICompatibleDraft()
     @State private var saiMachine = ""
     @State private var saiModel = "auto"
     @State private var computer: CloudComputer
     @State private var boxName = ""
+    @State private var saiEndpoint = EndpointDraft(computer: .sai)
+    @State private var boxEndpoint = EndpointDraft(computer: .box)
+    @State private var customSaiMachine = ""
+    @State private var customSaiModel = "auto"
+    @State private var customSaiMachines: [SaiAPI.Machine] = []
+    @State private var customSaiModels: [SaiAPI.Model] = []
+    @State private var customSaiStatus: String?
+    @State private var saiDiscovery: Task<Void, Never>?
 
     init(_ mode: Mode) {
         self.mode = mode
@@ -119,11 +128,7 @@ struct NewAgentSheet: View {
                 }
                 if location == .cloud, !isCloudOnboarding || isBoxOnboarding {
                     Section("Computer") {
-                        if isBoxOnboarding {
-                            Link("Open Box dashboard", destination: Box.portal)
-                            Text("Sign in to choose a Box. Leave the name blank to use your default Box.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        } else {
+                        if !isBoxOnboarding {
                             Picker("Computer", selection: $computer) {
                                 ForEach(CloudComputer.allCases) { Text($0.displayName).tag($0) }
                             }
@@ -134,12 +139,20 @@ struct NewAgentSheet: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         if computer == .box {
+                            endpointFields($boxEndpoint)
+                            if isBoxOnboarding && boxEndpoint.usesProduction {
+                                Link("Open Box dashboard", destination: Box.portal)
+                                Text("Sign in to choose a Box. Leave the name blank to use your default Box.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                             TextField("Box name", text: $boxName, prompt: Text("Default Simular Box"))
-                            if isBoxOnboarding, model.hasBoxKey {
-                                Label("Box key saved", systemImage: "checkmark.circle.fill")
-                                    .foregroundStyle(.green)
-                            } else {
-                                KeySetup.box(model)
+                            if boxEndpoint.usesProduction {
+                                if isBoxOnboarding, model.hasBoxKey {
+                                    Label("Box key saved", systemImage: "checkmark.circle.fill")
+                                        .foregroundStyle(.green)
+                                } else {
+                                    KeySetup.box(model)
+                                }
                             }
                         }
                     }
@@ -163,41 +176,7 @@ struct NewAgentSheet: View {
                     }
                 }
                 if harness == .sai {
-                    Section("Sai") {
-                        if isCloudOnboarding {
-                            Link("Open Sai dashboard", destination: URL(string: "https://platform.simular.ai")!)
-                        }
-                        KeySetup.sai(model)
-                        if !isCloudOnboarding || model.hasSaiKey {
-                            Picker("Computer", selection: $saiMachine) {
-                                ForEach(model.saiMachines) { Text($0.name + ($0.online ? "" : " (offline)")).tag($0.id) }
-                                if !isCloudOnboarding {
-                                    Text("This Mac's computer (coming)").tag(SaiAPI.localMachine)
-                                }
-                                if saiMachine.isEmpty { Text("Choose a computer").tag("") }
-                            }
-                            if isCloudOnboarding, model.saiMachines.isEmpty {
-                                if let status = model.saiStatus {
-                                    Text(status).font(.caption).foregroundStyle(.red)
-                                } else {
-                                    Text("If you need a computer, add it in Sai and refresh here.")
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                                Button("Refresh computers") { Task { await model.refreshSai() } }
-                            }
-                            Picker("Model", selection: $saiModel) {
-                                ForEach(model.saiModels.filter(\.allowed)) {
-                                    Text($0.optionTitle(recommended: $0.id == "auto")).tag($0.id)
-                                }
-                                if !model.saiModels.contains(where: { $0.id == saiModel }) {
-                                    let title = saiModel == "auto" ? "Automatic (recommended)" : saiModel
-                                    Text("\(title) · Cost unavailable").tag(saiModel)
-                                }
-                            }
-                            Text("Model cost tiers show relative Sai credit costs.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
+                    saiSection
                 } else {
                     Section("Model") {
                         if availableProviders.count > 1 {
@@ -240,6 +219,8 @@ struct NewAgentSheet: View {
                             ), appliesOnCreate: true)
                             OpenRouterModelSearch(selection: $openRouterModel, showsSelectedInput: false)
                             if !isFirstAgent { KeySetup.openRouter(model) }
+                        } else if selectedProvider == .openAICompatible {
+                            OpenAICompatibleFields(draft: $customModel, harness: harness)
                         } else if let notice = selectedProvider.accountDataNotice {
                             LabeledContent("Model", value: "Automatic")
                             if let billing = selectedProvider.accountBillingLabel {
@@ -307,13 +288,14 @@ struct NewAgentSheet: View {
             }
         }
         // Sai's computers are looked up (which reads the Sai key) only once a Sai agent is chosen.
-        .task(id: harness == .sai && model.hasSaiKey) {
-            guard harness == .sai else { return }
-            await model.refreshSai()
+        .task(id: harness == .sai && saiEndpoint.usesProduction && model.hasSaiKey) {
+            guard harness == .sai, saiEndpoint.usesProduction, model.hasSaiKey else { return }
+            await model.refreshSai(production: true)
             if saiMachine.isEmpty {
                 saiMachine = model.saiMachines.first(where: \.online)?.id ?? model.saiMachines.first?.id ?? ""
             }
         }
+        .onDisappear { resetCustomSaiDiscovery() }
     }
 
     private var setupTitle: String {
@@ -338,9 +320,156 @@ struct NewAgentSheet: View {
 
     private var canCreate: Bool {
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        if selectedProvider == .openAICompatible,
+           customModel.configuration == nil || customModel.enteredKey.isEmpty { return false }
+        if let draft = activeEndpoint {
+            guard case .success = draft.parsed else { return false }
+            if !draft.usesProduction {
+                return draft.hasAvailableKey && (draft.computer == .box ||
+                    (saiDiscovery == nil && customSaiMachines.contains { $0.id == customSaiMachine }))
+            }
+        }
         guard isCloudOnboarding else { return true }
         if isBoxOnboarding { return model.hasBoxKey }
         return model.hasSaiKey && model.saiMachines.contains { $0.id == saiMachine }
+    }
+
+    private var activeEndpoint: EndpointDraft? {
+        switch cloudComputer {
+        case .sai: saiEndpoint
+        case .box: boxEndpoint
+        case nil: nil
+        }
+    }
+
+    @ViewBuilder
+    private func endpointFields(_ draft: Binding<EndpointDraft>) -> some View {
+        let connection = draft.wrappedValue
+        let defaultURL = connection.computer == .sai ? AgentEndpoint.saiDefault : AgentEndpoint.boxDefault
+        let address = Binding(get: { draft.wrappedValue.address }, set: { value in
+            var updated = draft.wrappedValue
+            let previousURL = updated.customURL
+            updated.address = value
+            if updated.customURL != previousURL { updated.key = "" }
+            draft.wrappedValue = updated
+        })
+        TextField("API endpoint", text: address, prompt: Text(defaultURL.absoluteString))
+            .help("Leave blank to use production.")
+        switch connection.parsed {
+        case .failure(let error):
+            Text(error.localizedDescription).font(.caption).foregroundStyle(.red)
+        case .success(.some):
+            if connection.hasSavedKey {
+                Label("Endpoint key saved in Keychain", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            } else {
+                SecureField("API key", text: draft.key, prompt: Text("Key for this endpoint"))
+            }
+        case .success(nil):
+            EmptyView()
+        }
+    }
+
+    private var saiSection: some View {
+        let draft = Binding(get: { saiEndpoint }, set: { updated in
+            if updated.address != saiEndpoint.address || updated.key != saiEndpoint.key { resetCustomSaiDiscovery() }
+            saiEndpoint = updated
+        })
+        return Section("Sai") {
+            endpointFields(draft)
+            if saiEndpoint.usesProduction {
+                if isCloudOnboarding {
+                    Link("Open Sai dashboard", destination: URL(string: "https://platform.simular.ai")!)
+                }
+                KeySetup.sai(model)
+                if !isCloudOnboarding || model.hasSaiKey {
+                    saiChoices(machines: model.saiMachines, models: model.saiModels,
+                               machine: $saiMachine, choice: $saiModel, includesThisMac: !isCloudOnboarding)
+                    if isCloudOnboarding, model.saiMachines.isEmpty {
+                        if let status = model.saiStatus {
+                            Text(status).font(.caption).foregroundStyle(.red)
+                        } else {
+                            Text("If you need a computer, add it in Sai and refresh here.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Button("Refresh computers") { Task { await model.refreshSai(production: true) } }
+                    }
+                }
+            } else if saiEndpoint.customURL != nil {
+                Button(customSaiMachines.isEmpty ? "Load computers" : "Refresh computers") { loadCustomSaiDiscovery() }
+                    .disabled(!saiEndpoint.hasAvailableKey || saiDiscovery != nil)
+                if saiDiscovery != nil {
+                    ProgressView().controlSize(.small).accessibilityLabel("Loading Sai computers")
+                }
+                if let customSaiStatus {
+                    Text(customSaiStatus).font(.caption).foregroundStyle(.red)
+                }
+                if !customSaiMachines.isEmpty {
+                    saiChoices(machines: customSaiMachines, models: customSaiModels,
+                               machine: $customSaiMachine, choice: $customSaiModel)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func saiChoices(machines: [SaiAPI.Machine], models: [SaiAPI.Model], machine: Binding<String>,
+                            choice: Binding<String>, includesThisMac: Bool = false) -> some View {
+        Picker("Computer", selection: machine) {
+            ForEach(machines) { Text($0.name + ($0.online ? "" : " (offline)")).tag($0.id) }
+            if includesThisMac { Text("This Mac's computer (coming)").tag(SaiAPI.localMachine) }
+            if machine.wrappedValue.isEmpty { Text("Choose a computer").tag("") }
+        }
+        let allowed = models.filter(\.allowed)
+        Picker("Model", selection: choice) {
+            ForEach(allowed) { Text($0.optionTitle(recommended: $0.id == "auto")).tag($0.id) }
+            if !allowed.contains(where: { $0.id == choice.wrappedValue }) {
+                let title = choice.wrappedValue == "auto" ? "Automatic (recommended)" : choice.wrappedValue
+                Text("\(title) · Cost unavailable").tag(choice.wrappedValue)
+            }
+        }
+        Text("Model cost tiers show relative Sai credit costs.")
+            .font(.caption).foregroundStyle(.secondary)
+    }
+
+    private func resetCustomSaiDiscovery() {
+        saiDiscovery?.cancel()
+        saiDiscovery = nil
+        customSaiMachines = []
+        customSaiModels = []
+        customSaiMachine = ""
+        customSaiModel = "auto"
+        customSaiStatus = nil
+    }
+
+    private func loadCustomSaiDiscovery() {
+        guard let url = saiEndpoint.customURL, saiDiscovery == nil else { return }
+        guard let key = SaiAPI.key(endpoint: url) ?? (saiEndpoint.enteredKey.isEmpty ? nil : saiEndpoint.enteredKey) else {
+            customSaiStatus = "Enter an API key for this endpoint."
+            return
+        }
+        customSaiStatus = nil
+        saiDiscovery = Task {
+            defer { if !Task.isCancelled { saiDiscovery = nil } }
+            do {
+                let machines = try await SaiAPI.machines(apiKey: key, endpoint: url)
+                let models = (try? await SaiAPI.models(apiKey: key, endpoint: url)) ?? []
+                guard !Task.isCancelled else { return }
+                customSaiMachines = machines
+                customSaiModels = models
+                if !machines.contains(where: { $0.id == customSaiMachine }) {
+                    customSaiMachine = (machines.first(where: \.online) ?? machines.first)?.id ?? ""
+                }
+                if customSaiModel != "auto", !models.contains(where: { $0.id == customSaiModel && $0.allowed }) {
+                    customSaiModel = "auto"
+                }
+                if machines.isEmpty { customSaiStatus = "No Sai computers are available for this key." }
+            } catch {
+                guard !Task.isCancelled else { return }
+                customSaiMachines = []
+                customSaiModels = []
+                customSaiStatus = error.localizedDescription
+            }
+        }
     }
 
     private var localSandboxMemoryBytes: UInt64 {
@@ -398,18 +527,34 @@ struct NewAgentSheet: View {
     }
 
     private func create() {
+        guard canCreate else { return }
+        let draft = activeEndpoint
+        let endpoint: String?
+        do {
+            endpoint = try draft?.parsed.get() ?? nil
+        } catch {
+            setupError = error.localizedDescription
+            return
+        }
+        let usesCustomSai = cloudComputer == .sai && endpoint != nil
+        let usesCustomModel = harness != .sai && selectedProvider == .openAICompatible
+        let customKey = usesCustomModel ? customModel.enteredKey : ""
         let config = AgentConfig(
             name: name.trimmingCharacters(in: .whitespacesAndNewlines), privacy: location.mode(for: selectedProvider), harness: harness,
             provider: selectedProvider,
             ollamaModel: ollamaModel, openRouterModel: openRouterModel,
-            saiMachine: saiMachine, saiModel: saiModel,
+            saiMachine: usesCustomSai ? customSaiMachine : saiMachine, saiModel: usesCustomSai ? customSaiModel : saiModel,
             cloudComputer: cloudComputer,
-            boxName: boxName.trimmingCharacters(in: .whitespaces).isEmpty ? nil : boxName.trimmingCharacters(in: .whitespaces))
+            boxName: boxName.trimmingCharacters(in: .whitespaces).isEmpty ? nil : boxName.trimmingCharacters(in: .whitespaces),
+            endpoint: endpoint,
+            customModel: usesCustomModel ? customModel.configuration : nil)
         do {
             if isFirstAgent {
-                try model.completeFirstAgentSetup(config)
+                try model.completeFirstAgentSetup(config, customModelKey: customKey)
             } else {
-                try model.createAgent(config, selectAfterCreation: !isCloudOnboarding)
+                let endpointKey = draft?.hasSavedKey == false ? draft?.enteredKey ?? "" : ""
+                try model.createAgent(config, endpointKey: endpointKey, customModelKey: customKey,
+                                      selectAfterCreation: !isCloudOnboarding)
             }
         } catch {
             setupError = "Couldn’t save your agent. \(error.localizedDescription)"
@@ -427,5 +572,30 @@ struct NewAgentSheet: View {
         case .newAgent:
             dismiss()
         }
+    }
+
+    private struct EndpointDraft {
+        let computer: CloudComputer
+        var address = ""
+        var key = ""
+
+        var parsed: Result<String?, Error> { Result { try AgentEndpoint.parse(address, for: computer) } }
+        var usesProduction: Bool {
+            if case .success(nil) = parsed { return true }
+            return false
+        }
+        var customURL: URL? {
+            guard case .success(let value?) = parsed else { return nil }
+            return URL(string: value)
+        }
+        var enteredKey: String { key.trimmingCharacters(in: .whitespacesAndNewlines) }
+        var hasSavedKey: Bool {
+            guard let customURL else { return false }
+            switch computer {
+            case .sai: return SaiAPI.hasKey(endpoint: customURL)
+            case .box: return BoxAccount.hasKey(for: customURL)
+            }
+        }
+        var hasAvailableKey: Bool { !enteredKey.isEmpty || hasSavedKey }
     }
 }

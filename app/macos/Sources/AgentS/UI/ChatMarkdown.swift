@@ -8,18 +8,30 @@ import SwiftUI
 
 struct ChatMarkdown: View {
     let markdown: String
+    var mentionRanges: ((String) -> [Range<String.Index>])? = nil
 
     var body: some View {
-        let blocks = MarkdownContent(parsing: markdown).blocks.map(\.forChat)
+        let blocks = MarkdownContent(parsing: markdown).blocks.map { $0.forChat(mentionRanges: mentionRanges) }
         if Self.containsRawHTML(markdown) || (blocks.isEmpty && !markdown.isEmpty) {
-            Text((try? AttributedString(
-                markdown: markdown,
-                options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-            )) ?? AttributedString(markdown))
-            .textSelection(.enabled)
+            Text(fallbackText).textSelection(.enabled)
         } else {
             formattedReply(blocks)
         }
+    }
+
+    private var fallbackText: AttributedString {
+        var content = (try? AttributedString(markdown: markdown,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(markdown)
+        guard let mentionRanges else { return content }
+        for mention in mentionRanges(String(content.characters)) {
+            guard let range = Range(mention, in: content) else { continue }
+            for run in Array(content[range].runs) where run.link == nil && run.inlinePresentationIntent?.contains(.code) != true {
+                var style = run.inlinePresentationIntent ?? []
+                style.insert(.stronglyEmphasized)
+                content[run.range].inlinePresentationIntent = style
+            }
+        }
+        return content
     }
 
     private func formattedReply(_ blocks: [MarkdownBlock]) -> some View {
@@ -94,22 +106,30 @@ struct ChatMarkdown: View {
 
 private extension MarkdownBlock {
     /// Preserve reply line breaks and keep image and diagram content readable without fetching it.
-    var forChat: Self {
+    func forChat(mentionRanges: ((String) -> [Range<String.Index>])?) -> Self {
+        func inlinesForChat(_ inlines: [MarkdownInline]) -> [MarkdownInline] {
+            inlines.flatMap { $0.forChat(mentionRanges: mentionRanges) }
+        }
+
+        func itemForChat(_ item: ListItem) -> ListItem {
+            ListItem(blocks: item.blocks.map { $0.forChat(mentionRanges: mentionRanges) }, isChecked: item.isChecked)
+        }
+
         switch self {
         case let .paragraph(inlines):
-            return .paragraph(inlines.map(\.forChat))
+            return .paragraph(inlinesForChat(inlines))
         case let .heading(level, inlines):
-            return .heading(level: level, content: inlines.map(\.forChat))
+            return .heading(level: level, content: inlinesForChat(inlines))
         case let .aside(kind, blocks):
-            return .aside(kind: kind, content: blocks.map(\.forChat))
+            return .aside(kind: kind, content: blocks.map { $0.forChat(mentionRanges: nil) })
         case let .unorderedList(items):
-            return .unorderedList(items.map(\.forChat))
+            return .unorderedList(items.map(itemForChat))
         case let .orderedList(start, items):
-            return .orderedList(start: start, items: items.map(\.forChat))
+            return .orderedList(start: start, items: items.map(itemForChat))
         case let .table(table):
             return .table(TableData(
-                headerRow: .init(cells: table.headerRow.cells.map { $0.map(\.forChat) }),
-                bodyRows: table.bodyRows.map { row in .init(cells: row.cells.map { $0.map(\.forChat) }) },
+                headerRow: .init(cells: table.headerRow.cells.map(inlinesForChat)),
+                bodyRows: table.bodyRows.map { row in .init(cells: row.cells.map(inlinesForChat)) },
                 columnAlignments: table.columnAlignments
             ))
         case let .mermaid(source):
@@ -133,27 +153,34 @@ private extension MarkdownBlock {
     }
 }
 
-private extension ListItem {
-    var forChat: Self { ListItem(blocks: blocks.map(\.forChat), isChecked: isChecked) }
-}
-
 private extension MarkdownInline {
-    var forChat: Self {
+    func forChat(mentionRanges: ((String) -> [Range<String.Index>])?) -> [Self] {
         switch self {
         case .softBreak:
-            return .hardBreak
+            return [.hardBreak]
         case let .image(_, alt, _):
-            return .text(alt.isEmpty ? "[Image]" : "[Image: \(alt)]")
+            return [.text(alt.isEmpty ? "[Image]" : "[Image: \(alt)]")]
         case let .emphasis(inlines):
-            return .emphasis(inlines.map(\.forChat))
+            return [.emphasis(inlines.flatMap { $0.forChat(mentionRanges: mentionRanges) })]
         case let .strong(inlines):
-            return .strong(inlines.map(\.forChat))
+            return [.strong(inlines.flatMap { $0.forChat(mentionRanges: nil) })]
         case let .strikethrough(inlines):
-            return .strikethrough(inlines.map(\.forChat))
+            return [.strikethrough(inlines.flatMap { $0.forChat(mentionRanges: mentionRanges) })]
         case let .link(destination, title, inlines):
-            return .link(destination: destination, title: title, content: inlines.map(\.forChat))
-        case .text, .code, .inlineMath, .hardBreak:
-            return self
+            return [.link(destination: destination, title: title, content: inlines.flatMap { $0.forChat(mentionRanges: nil) })]
+        case let .text(text):
+            guard let mentionRanges, text.contains("@") else { return [self] }
+            var inlines: [Self] = []
+            var start = text.startIndex
+            for mention in mentionRanges(text) where mention.lowerBound >= start {
+                if start < mention.lowerBound { inlines.append(.text(String(text[start..<mention.lowerBound]))) }
+                inlines.append(.strong([.text(String(text[mention]))]))
+                start = mention.upperBound
+            }
+            if start < text.endIndex { inlines.append(.text(String(text[start...]))) }
+            return inlines
+        case .code, .inlineMath, .hardBreak:
+            return [self]
         }
     }
 }

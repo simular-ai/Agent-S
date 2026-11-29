@@ -41,7 +41,7 @@ public struct ClaudeCommand: Equatable, Sendable {
 
     /// The remote shell line, every value single-quoted for the guest's shell.
     public var remoteShell: String {
-        guard provider != .codexAccount else { return "" }
+        guard provider != .codexAccount, provider != .openAICompatible else { return "" }
         let usesAccount = provider == .claudeAccount
         var env = ["DISPLAY=:0"]
         if usesAccount {

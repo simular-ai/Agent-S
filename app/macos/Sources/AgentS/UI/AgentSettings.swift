@@ -70,6 +70,8 @@ struct AgentSettings: View {
                     SaiSettings()
                 } else if model.provider == .openRouter {
                     OpenRouterSettings()
+                } else if model.provider == .openAICompatible {
+                    OpenAICompatibleSettings().id(model.selectedAgentID)
                 }
             }
             .formStyle(.grouped)
@@ -102,7 +104,7 @@ extension ModelProvider {
         switch self {
         case .claudeAccount: "Uses your Claude plan"
         case .codexAccount: "Uses your ChatGPT plan"
-        case .ollama, .openRouter: nil
+        case .ollama, .openRouter, .openAICompatible: nil
         }
     }
 }

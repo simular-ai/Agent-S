@@ -73,7 +73,15 @@ public enum Box {
 
     /// The MCP config Claude Code loads: box only, the key read from the environment (never
     /// written to disk or shown to the model).
-    public static let mcpConfig = #"{"mcpServers":{"box":{"type":"http","url":"\#(mcpURL)","headers":{"Authorization":"Bearer ${BOX_TOKEN}"}}}}"#
+    public static let mcpConfig = mcpConfig(endpoint: nil)
+
+    public static func mcpConfig(endpoint: URL?) -> String {
+        let server: [String: Any] = ["type": "http", "url": endpoint?.absoluteString ?? mcpURL,
+                                     "headers": ["Authorization": "Bearer ${BOX_TOKEN}"]]
+        // These values are always JSON-serializable.
+        let data = try! JSONSerialization.data(withJSONObject: ["mcpServers": ["box": server]])
+        return String(decoding: data, as: UTF8.self)
+    }
 
     public static func instructions(boxName: String?) -> String {
         instructions(boxName: boxName, appRoutesTools: false)
@@ -118,11 +126,12 @@ public struct BoxClaudeCommand: Equatable, Sendable {
     public var provider: ModelProvider
     public var apiKey: String
     public var boxName: String?
+    public var boxEndpoint: URL?
     /// The loopback endpoint when Agent S supplies the model provider.
     public var baseURL: String
 
     public init(prompt: String, resume: String?, model: String, provider: ModelProvider, apiKey: String,
-                boxName: String?, baseURL: String) {
+                boxName: String?, baseURL: String, boxEndpoint: URL? = nil) {
         self.prompt = prompt
         self.resume = resume
         self.model = model
@@ -130,6 +139,7 @@ public struct BoxClaudeCommand: Equatable, Sendable {
         self.apiKey = apiKey
         self.boxName = boxName
         self.baseURL = baseURL
+        self.boxEndpoint = boxEndpoint
     }
 
     public func arguments(mcpConfigPath: String) -> [String] {

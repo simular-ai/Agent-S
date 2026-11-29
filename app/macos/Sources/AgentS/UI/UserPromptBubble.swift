@@ -5,6 +5,7 @@ struct UserPromptBubble: View {
     let prompt: String
     var senderName: String? = nil
     var neutral = false
+    var mentionRanges: ((String) -> [Range<String.Index>])? = nil
     @State private var isClipped = false
     @State private var isExpanded = false
     @State private var isHovered = false
@@ -15,7 +16,8 @@ struct UserPromptBubble: View {
         // Bound SwiftUI's layout work for large pasted prompts.
         let prefix = prompt.prefix(500)
         let exceedsPreviewLength = prefix.endIndex != prompt.endIndex
-        let displayedText = Text(verbatim: !isExpanded && exceedsPreviewLength ? String(prefix) + "…" : prompt)
+        let truncated = !isExpanded && exceedsPreviewLength
+        let displayedText = displayText(truncated ? prefix : prompt[...], truncated: truncated)
         let showsActions = isExpanded || exceedsPreviewLength || isClipped
         let shape = RoundedRectangle(cornerRadius: incoming ? 14 : 20)
 
@@ -42,6 +44,17 @@ struct UserPromptBubble: View {
         }
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
+    }
+
+    private func displayText(_ content: Substring, truncated: Bool) -> Text {
+        let text = String(content) + (truncated ? "…" : "")
+        guard let mentionRanges, content.contains("@") else { return Text(verbatim: text) }
+        var marked = AttributedString(text)
+        for mention in mentionRanges(prompt) where mention.upperBound <= content.endIndex {
+            guard let range = Range(mention, in: marked) else { continue }
+            marked[range].inlinePresentationIntent = .stronglyEmphasized
+        }
+        return Text(marked)
     }
 
     @ViewBuilder private func header(showsActions: Bool) -> some View {
