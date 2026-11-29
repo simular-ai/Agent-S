@@ -316,7 +316,25 @@ jobs:
           $stagedPackage = Join-Path $payload.FullName $packages[0].Name
           Copy-Item -LiteralPath $package -Destination $stagedPackage
           dotnet run --project app/windows/AgentS.Core.Tests -c Release --no-build -- verify-update-catalog $stagedPackage "$package.cat"
-          if ($LASTEXITCODE -ne 0) { throw 'The final signed catalog does not authenticate the full update package.' }
+          if ($LASTEXITCODE -ne 0) {
+            # Run diagnostics with the same Windows PowerShell used by UpdateCatalog,
+            # including when the release source is pinned to an older tag.
+            $env:AGENT_S_UPDATE_CATALOG = "$package.cat"
+            $env:AGENT_S_UPDATE_PAYLOAD = $payload.FullName
+            $diagnostics = @'
+          $signature = Get-AuthenticodeSignature -LiteralPath $env:AGENT_S_UPDATE_CATALOG
+          Write-Host "Catalog signature status: $($signature.Status) ($($signature.StatusMessage))"
+          Write-Host "Catalog timestamp certificate present: $([bool]$signature.TimeStamperCertificate)"
+          $publisherMatches = $signature.SignerCertificate.Subject -match '(?:^|,\s*)O="Simular, Inc\."(?:,|$)'
+          Write-Host "Catalog publisher matches Simular: $publisherMatches"
+          $validation = Test-FileCatalog -Path $env:AGENT_S_UPDATE_PAYLOAD -CatalogFilePath $env:AGENT_S_UPDATE_CATALOG
+          Write-Host "Catalog package validation: $validation"
+          '@
+            $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($diagnostics))
+            $windowsPowerShell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell/v1.0/powershell.exe'
+            & $windowsPowerShell -NoProfile -NonInteractive -EncodedCommand $encoded
+            throw 'The final signed catalog does not authenticate the full update package.'
+          }
           ./app/windows/scripts/installer-smoke.ps1 -Setup $setup -EvidenceDirectory (Join-Path $env:RUNNER_TEMP 'agent-s-evidence/installer') -RequireSigned
 
       - name: Upload release assets
