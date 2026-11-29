@@ -115,27 +115,38 @@ try {
         $promptCondition = New-Object System.Windows.Automation.PropertyCondition(
             [System.Windows.Automation.AutomationElement]::NameProperty, $prompt)
         $promptText = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $promptCondition)
-        Assert-State ($null -ne $promptText -and -not $promptText.Current.IsOffscreen) 'Saved prompt is visible with the computer view open'
-        $openPrompt = $promptText.Current.BoundingRectangle
-        $openSend = (Find-Element 'SendButton').Current.BoundingRectangle
+        Assert-State ($null -ne $promptText -and -not $promptText.Current.IsOffscreen) 'Saved prompt is visible on startup'
+        $computerCondition = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'MaximizeButton')
+        $computer = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $computerCondition)
+        Assert-State ($null -eq $computer -or $computer.Current.IsOffscreen) 'Computer view starts collapsed'
+        $hiddenPrompt = $promptText.Current.BoundingRectangle
+        $hiddenSend = (Find-Element 'SendButton').Current.BoundingRectangle
+        $hiddenComposer = (Find-Element 'Composer').Current.BoundingRectangle
+        $model = (Find-Element 'ModelPill').Current.BoundingRectangle
+        # Account for the composer card's 20 px left and 8 px right padding at the current display scale.
+        $scale = $hiddenSend.Width / 34
+        $composerCenter = ($hiddenComposer.Left + $hiddenSend.Right - 12 * $scale) / 2
+        Assert-State ([Math]::Abs($composerCenter - ($model.Left + $model.Width / 2)) -le 3) 'Composer and model picker share the chat center'
+        Capture 'computer-view-hidden'
         $toggle = (Find-Element 'PanelToggle').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
         $toggle.Invoke()
         for ($attempt = 0; $attempt -lt 20; $attempt++) {
-            $hiddenSend = (Find-Element 'SendButton').Current.BoundingRectangle
-            $hiddenPrompt = $promptText.Current.BoundingRectangle
-            if ($hiddenPrompt.Right -gt $openPrompt.Right + 25 -and $hiddenSend.Right -gt $openSend.Right + 25) { break }
+            $openSend = (Find-Element 'SendButton').Current.BoundingRectangle
+            $openPrompt = $promptText.Current.BoundingRectangle
+            if ($openPrompt.Right -lt $hiddenPrompt.Right - 25 -and $openSend.Right -lt $hiddenSend.Right - 25) { break }
             Start-Sleep -Milliseconds 100
         }
-        Assert-State ($hiddenPrompt.Right -gt $openPrompt.Right + 25) 'Prompt moves to the expanded chat right edge when the computer view is hidden'
+        Assert-State ($openPrompt.Right -lt $hiddenPrompt.Right - 25) 'Prompt moves to the narrower chat right edge when the computer view opens'
         Assert-State ([Math]::Abs(($hiddenPrompt.Right - $hiddenSend.Right) - ($openPrompt.Right - $openSend.Right)) -le 3) 'Prompt and composer stay aligned across chat widths'
-        Capture 'computer-view-hidden'
+        Capture 'computer-view-open'
         $toggle.Invoke()
         for ($attempt = 0; $attempt -lt 20; $attempt++) {
             $restoredPrompt = $promptText.Current.BoundingRectangle
-            if ([Math]::Abs($restoredPrompt.Right - $openPrompt.Right) -le 3) { break }
+            if ([Math]::Abs($restoredPrompt.Right - $hiddenPrompt.Right) -le 3) { break }
             Start-Sleep -Milliseconds 100
         }
-        Assert-State ([Math]::Abs($restoredPrompt.Right - $openPrompt.Right) -le 3) 'Prompt returns to its original position when the computer view reopens'
+        Assert-State ([Math]::Abs($restoredPrompt.Right - $hiddenPrompt.Right) -le 3) 'Prompt returns to its original position when the computer view closes'
         Complete-Smoke
         return
     }

@@ -131,11 +131,14 @@ public sealed partial class MainWindow
         window.AppWindow.IsShownInSwitchers = false;
         // A little larger than macOS's 388 x 354 panel, since it holds the whole chat; bottom-right of the main window's screen.
         double scale = Content.XamlRoot?.RasterizationScale ?? 1.0;
-        int width = (int)(420 * scale), height = (int)(520 * scale);
-        var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
-        window.AppWindow.Resize(new global::Windows.Graphics.SizeInt32(width, height));
-        window.AppWindow.Move(new global::Windows.Graphics.PointInt32(
-            area.X + Math.Max(0, area.Width - width - (int)(18 * scale)), area.Y + Math.Max(0, area.Height - height - (int)(18 * scale))));
+        var display = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary);
+        var area = display.WorkArea;
+        int width = Math.Min((int)(420 * scale), area.Width);
+        int height = Math.Min((int)(520 * scale), area.Height);
+        int inset = (int)(18 * scale);
+        window.AppWindow.MoveAndResize(new global::Windows.Graphics.RectInt32(
+            area.X + Math.Max(0, area.Width - width - inset),
+            area.Y + Math.Max(0, area.Height - height - inset), width, height), display);
         // Closing hides it; it comes back with the next app work or the button. It closes for good with the main window.
         window.AppWindow.Closing += (_, args) => { if (!activityClosesWithApp) { args.Cancel = true; HideActivity(); } };
         Closed += (_, _) => { activityClosesWithApp = true; window.Close(); };

@@ -35,7 +35,6 @@ public sealed partial class MainWindow
         Closed += (_, _) => EndTakeOver();
         // A resizable split, as on macOS (ideal 640, at least 420): drag the panel's left edge.
         panelWidth = Math.Max(MinPanelWidth, AppSettings.Current.ComputerPanelWidth);
-        if (panelOpen) ComputerColumn.Width = new GridLength(panelWidth);
         var handle = new ResizeHandle { Width = 8, HorizontalAlignment = HorizontalAlignment.Left, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), Margin = new Thickness(-4, 0, 0, 0) };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(handle, "Resize the computer panel");
         double startX = 0, startWidth = 0;
