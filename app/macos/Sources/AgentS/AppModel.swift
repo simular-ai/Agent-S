@@ -49,13 +49,17 @@ final class AppModel: ObservableObject {
         var isFresh: Bool { checkedAt.duration(to: .now) < .seconds(300) }
     }
 
-    private struct AccountRoute: Hashable {
+    struct AccountRoute: Hashable, Sendable {
         let provider: ModelProvider
         let inSandbox: Bool
 
         init(_ config: AgentConfig) {
-            provider = config.provider
-            inSandbox = config.usesLocalComputer
+            self.init(provider: config.provider, inSandbox: config.usesLocalComputer)
+        }
+
+        init(provider: ModelProvider, inSandbox: Bool) {
+            self.provider = provider
+            self.inSandbox = inSandbox
         }
     }
 
@@ -168,6 +172,9 @@ final class AppModel: ObservableObject {
     private var accountChecks: [AccountRoute: UUID] = [:]
     private var accountSignIns: [AccountRoute: Task<Void, Never>] = [:]
     private var sandboxAccountGeneration = UUID()
+    @Published private var weeklyLimits: [AccountRoute: WeeklySubscriptionLimit] = [:]
+    private var weeklyLimitChecks: [AccountRoute: UUID] = [:]
+    private var lastWeeklyLimitCheck: [AccountRoute: ContinuousClock.Instant] = [:]
 
     let files = GuestFiles.standard
     let vm: LinuxVM
@@ -858,6 +865,7 @@ final class AppModel: ObservableObject {
 
     private func adopt(_ session: AgentSession) {
         session.attachMemory(dataFolder: files.root)
+        observeWeeklyLimits(for: session)
         session.onChange = { [weak self] in
             self?.objectWillChange.send()
             self?.saveAgents()
@@ -1756,6 +1764,75 @@ final class AppModel: ObservableObject {
 
     var accountStatus: AccountStatus { accountStatus(for: agent.config) }
 
+    private func observeWeeklyLimits(for session: AgentSession) {
+        session.onWeeklySubscriptionLimit = { [weak self] provider, inSandbox, limit in
+            guard let self else { return }
+            let route = AccountRoute(provider: provider, inSandbox: inSandbox)
+            guard self.accountComputerReady(for: route), self.accountSignIns[route] == nil,
+                  limit.resetsAt > .now else { return }
+            self.weeklyLimitChecks[route] = nil
+            self.setWeeklyLimit(limit, for: route)
+        }
+    }
+
+    func weeklyLimit(for config: AgentConfig) -> WeeklySubscriptionLimit? {
+        let route = AccountRoute(config)
+        guard let limit = weeklyLimits[route], limit.resetsAt > .now else { return nil }
+        return limit
+    }
+
+    func codexLimitRoutes(for members: [UUID]) -> Set<AccountRoute> {
+        let memberIDs = Set(members)
+        return Set(agents.compactMap { session in
+            let route = AccountRoute(session.config)
+            guard memberIDs.contains(session.id), route.provider == .codexAccount,
+                  accountComputerReady(for: route), accountSignIns[route] == nil else { return nil }
+            return route
+        })
+    }
+
+    func refreshWeeklyLimits(for routes: Set<AccountRoute>) async {
+        await withTaskGroup(of: Void.self) { group in
+            for route in routes {
+                group.addTask { await self.refreshCodexWeeklyLimit(for: route) }
+            }
+        }
+    }
+
+    private func refreshCodexWeeklyLimit(for route: AccountRoute) async {
+        guard !Task.isCancelled, accountComputerReady(for: route), accountSignIns[route] == nil,
+              weeklyLimitChecks[route] == nil else { return }
+        let now = ContinuousClock.now
+        if let last = lastWeeklyLimitCheck[route], last.duration(to: now) < .seconds(45) { return }
+        let check = UUID()
+        weeklyLimitChecks[route] = check
+        lastWeeklyLimitCheck[route] = now
+        defer {
+            if weeklyLimitChecks[route] == check {
+                weeklyLimitChecks[route] = nil
+                if Task.isCancelled { lastWeeklyLimitCheck[route] = nil }
+            }
+        }
+        let sandbox = route.inSandbox ? guestIP.map { (shell: shell, ip: $0) } : nil
+        do {
+            let limit = try await CodexAccount.weeklyLimit(dataFolder: files.root, sandbox: sandbox)
+            guard !Task.isCancelled, weeklyLimitChecks[route] == check else { return }
+            setWeeklyLimit(limit, for: route)
+        } catch {
+            // Keep the last reported window until it resets if loading is temporarily unavailable.
+        }
+    }
+
+    private func setWeeklyLimit(_ limit: WeeklySubscriptionLimit?, for route: AccountRoute) {
+        if weeklyLimits[route] != limit { weeklyLimits[route] = limit }
+    }
+
+    private func clearWeeklyLimit(for route: AccountRoute) {
+        weeklyLimitChecks[route] = nil
+        lastWeeklyLimitCheck[route] = nil
+        setWeeklyLimit(nil, for: route)
+    }
+
     private func accountStatus(for config: AgentConfig) -> AccountStatus {
         accountStatuses[AccountRoute(config)] ?? .unchecked
     }
@@ -1820,6 +1897,7 @@ final class AppModel: ObservableObject {
         }
         guard accountChecks[route] == check else { return }
         accountChecks[route] = nil
+        if !Task.isCancelled, status == .signedOut { clearWeeklyLimit(for: route) }
         accountStatuses[route] = Task.isCancelled ? (previous == .checking ? .unchecked : previous) : status
     }
 
@@ -1850,6 +1928,7 @@ final class AppModel: ObservableObject {
         if route.inSandbox, sandboxHasActiveTurn { return }
         let generation = sandboxAccountGeneration
         accountChecks[route] = nil
+        clearWeeklyLimit(for: route)
         accountStatuses[route] = .connecting
         let task = Task { @MainActor in
             defer { accountSignIns[route] = nil }
@@ -2524,6 +2603,7 @@ final class AppModel: ObservableObject {
 
         let route = memoryRoute(for: session)
         let verifyRoute = memoryRouteVerifier(for: config.provider)
+        observeWeeklyLimits(for: session)
         let dispatch = {
             self.dispatchChatTurn(prompt, to: session, route: route, verifyRoute: verifyRoute,
                                   includesScreenContext: false)
@@ -2861,6 +2941,9 @@ final class AppModel: ObservableObject {
         sandboxAccountGeneration = UUID()
         accountChecks = accountChecks.filter { !$0.key.inSandbox }
         accountStatuses = accountStatuses.filter { !$0.key.inSandbox }
+        for provider in [ModelProvider.codexAccount, .claudeAccount] {
+            clearWeeklyLimit(for: AccountRoute(provider: provider, inSandbox: true))
+        }
         for (route, task) in accountSignIns where route.inSandbox { task.cancel() }
     }
 }

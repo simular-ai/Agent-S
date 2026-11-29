@@ -122,7 +122,7 @@ struct SandboxAccountTests {
     }
 
     @Test func startsDeviceCodeAppServerWithTheGuestCodexProfile() {
-        let command = SandboxAccount.codexDeviceSignInCommand
+        let command = SandboxAccount.codexAppServerCommand
         #expect(command.hasPrefix(SandboxAccount.profileEnvironment(for: .codexAccount)))
         #expect(command.contains(#"cli_auth_credentials_store="file""#))
         #expect(command.contains(#"forced_login_method="chatgpt""#))

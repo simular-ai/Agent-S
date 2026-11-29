@@ -160,6 +160,7 @@ struct TaskChatView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.canvas)
+        .modifier(GroupSubscriptionLimits(memberIDs: room.members.map(\.id)))
         .onDrop(of: [.fileURL, .image], isTargeted: $isImageDropTargeted) { acceptImageDrop($0, in: room.id) }
     }
 
@@ -938,6 +939,7 @@ struct TaskChatEditor: View {
             .padding(12)
         }
         .frame(width: 450, height: 500)
+        .modifier(GroupSubscriptionLimits(memberIDs: memberIDs))
     }
 
     private func membership(_ id: UUID) -> Binding<Bool> {
@@ -964,6 +966,22 @@ struct TaskChatEditor: View {
     }
 }
 
+private struct GroupSubscriptionLimits: ViewModifier {
+    @EnvironmentObject private var model: AppModel
+    let memberIDs: [UUID]
+
+    func body(content: Content) -> some View {
+        let routes = model.codexLimitRoutes(for: memberIDs)
+        content.task(id: routes) {
+            guard !routes.isEmpty else { return }
+            while !Task.isCancelled {
+                await model.refreshWeeklyLimits(for: routes)
+                try? await Task.sleep(for: .seconds(60))
+            }
+        }
+    }
+}
+
 private struct TaskChatMemberLine: View {
     @EnvironmentObject private var model: AppModel
     let name: String
@@ -983,7 +1001,20 @@ private struct TaskChatMemberLine: View {
                 AgentAvatar(name: name, avatarImage: nil, avatarColor: nil, size: 24).accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: session?.config.name ?? name).font(.callout.weight(.medium)).lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(verbatim: session?.config.name ?? name).font(.callout.weight(.medium)).lineLimit(1)
+                    if let session, let limit = model.weeklyLimit(for: session.config) {
+                        TimelineView(.explicit([.distantPast, limit.resetsAt])) { context in
+                            if context.date < limit.resetsAt {
+                                Text("Weekly limit · \(limit.remainingPercent)% left")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .help("Resets \(limit.resetsAt.formatted(date: .abbreviated, time: .shortened))")
+                            }
+                        }
+                        .layoutPriority(1)
+                    }
+                }
                 Text(verbatim: handle.map { "@\($0) · \(route)" } ?? route)
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }

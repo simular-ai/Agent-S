@@ -160,6 +160,7 @@ final class AgentSession: ObservableObject, Identifiable {
     /// Called when something worth saving changed (the definition, or a finished turn).
     var onChange: (() -> Void)?
     var onTurnEnded: ((AgentSession, Bool) -> Void)?
+    var onWeeklySubscriptionLimit: ((ModelProvider, Bool, WeeklySubscriptionLimit) -> Void)?
     var onForcedFollowUpReady: ((AgentSession, UUID) -> Void)?
     var onHandoffConversationReset: ((AgentSession) -> Void)?
     var onHandoffDecision: ((UUID, Bool) -> Void)?
@@ -1557,8 +1558,13 @@ final class AgentSession: ObservableObject, Identifiable {
                 let resume = self.resumeOnRoute(self.activeMemoryRoute, legacy: legacyResume)
                 try await run(self.modelPrompt(for: item), resume, { event in
                     guard self.turn == turnID else { return }
-                    if memoryRoute == nil, let context, case let .started(id, _) = event { self.boxSessions[context] = id }
-                    else { self.apply([event]) }
+                    if harness == .codex, case let .weeklySubscriptionLimit(limit) = event {
+                        self.onWeeklySubscriptionLimit?(.codexAccount, false, limit)
+                    } else if memoryRoute == nil, let context, case let .started(id, _) = event {
+                        self.boxSessions[context] = id
+                    } else {
+                        self.apply([event])
+                    }
                 })
                 completed = self.turn == turnID && !Task.isCancelled
                 if self.turn == turnID { self.finishMemoryTurn(success: completed) }
@@ -1815,6 +1821,16 @@ final class AgentSession: ObservableObject, Identifiable {
 
     private func apply(_ events: [ClaudeEvent], sandboxSessionKey: String? = nil) {
         for event in events {
+            if case let .weeklySubscriptionLimit(limit) = event {
+                if let sandboxSessionKey {
+                    if sandboxSessionKey == SandboxSessions.key(harness: .claudeCode, provider: .claudeAccount) {
+                        onWeeklySubscriptionLimit?(.claudeAccount, true, limit)
+                    }
+                } else if activeAccountProvider == .claudeAccount {
+                    onWeeklySubscriptionLimit?(.claudeAccount, false, limit)
+                }
+                continue
+            }
             if case .finished(_, true, _) = event { memoryTurn?.canCommit = false }
             let visible = memoryTurn?.wire.consume(event) ?? [event]
             for event in visible { applyVisible(event, sandboxSessionKey: sandboxSessionKey) }
@@ -1827,7 +1843,7 @@ final class AgentSession: ObservableObject, Identifiable {
             setSteeringReady(true)
         case let .steeringResult(id, accepted):
             deepSeekSteering?.acknowledge(id: id, accepted: accepted)
-        case .userInputReceived:
+        case .userInputReceived, .weeklySubscriptionLimit:
             break
         case let .started(id, _):
             guard !recordRouteSession(id) else { return }
