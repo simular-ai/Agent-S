@@ -136,9 +136,7 @@ jobs:
 
       - uses: actions/setup-dotnet@v4.3.1
         with:
-          dotnet-version: |
-            10.0.x
-            8.0.x
+          dotnet-version: '10.0.x'
 
       - name: API and stream contract tests (no credentials)
         run: dotnet run --project app/windows/AgentS.Core.Tests -c Release
@@ -176,6 +174,24 @@ jobs:
             -Executable "${{ runner.temp }}/agent-s-windows/AgentS.Windows.exe" `
             -EvidenceDirectory "${{ runner.temp }}/agent-s-evidence"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify and install the Velopack CLI
+        if: inputs.publish_installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tools = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'velopack-tool')
+          $package = Join-Path $tools.FullName 'vpk.1.2.161.nupkg'
+          Invoke-WebRequest -Uri 'https://api.nuget.org/v3-flatcontainer/vpk/1.2.161/vpk.1.2.161.nupkg' -OutFile $package
+          $hash = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash
+          if ($hash -ine 'ac9be73846d9a7a76483f8684abd1503cd50703b992727429dcdc045589c5e08') {
+            throw 'The Velopack CLI package does not match the reviewed SHA-256.'
+          }
+          $config = Join-Path $tools.FullName 'NuGet.Config'
+          '<configuration><packageSources><clear/><add key="verified-local" value="."/></packageSources></configuration>' |
+            Set-Content -LiteralPath $config
+          dotnet tool install --global vpk --version 1.2.161 --configfile $config
+          if ($LASTEXITCODE -ne 0) { throw 'Could not install the verified Velopack CLI.' }
 
       # --- Signing -------------------------------------------------------
       # Requires: certificate profile exists, and this app has the
@@ -257,8 +273,6 @@ jobs:
           SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
         run: |
           $ErrorActionPreference = 'Stop'
-          dotnet tool install --global vpk --version 1.2.161
-          if ($LASTEXITCODE -ne 0) { throw 'Could not install the pinned Velopack CLI.' }
           $metadata = Join-Path $env:RUNNER_TEMP 'installer-signing.json'
           @{
             Endpoint = $env:SIGNING_ENDPOINT
@@ -290,20 +304,25 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $directory = Join-Path $env:RUNNER_TEMP 'agent-s-installer'
           $setup = Join-Path $directory 'AgentS-Windows-x64-Setup.exe'
-          $catalogs = @(Get-ChildItem -LiteralPath $directory -Filter '*.cat' -File)
-          if ($catalogs.Count -ne 1) { throw 'Expected exactly one signed catalog.' }
-          foreach ($file in @($setup, $catalogs[0].FullName)) {
-            $signature = Get-AuthenticodeSignature -LiteralPath $file
-            if ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate -or
-                $signature.SignerCertificate.Subject -notmatch '(?:^|,\s*)O="Simular, Inc\."(?:,|$)') {
-              throw "Invalid or unexpected Authenticode signature: $file"
-            }
+          $signature = Get-AuthenticodeSignature -LiteralPath $setup
+          if ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate -or
+              $signature.SignerCertificate.Subject -notmatch '(?:^|,\s*)O="Simular, Inc\."(?:,|$)') {
+            throw "Invalid or unexpected Authenticode signature: $setup"
           }
+          $packages = @(Get-ChildItem -LiteralPath $directory -Filter '*-full.nupkg' -File)
+          if ($packages.Count -ne 1) { throw 'Expected exactly one full update package.' }
+          $package = $packages[0].FullName
+          $payload = New-Item -ItemType Directory -Path (Join-Path $directory 'verify-payload')
+          $stagedPackage = Join-Path $payload.FullName $packages[0].Name
+          Copy-Item -LiteralPath $package -Destination $stagedPackage
+          dotnet run --project app/windows/AgentS.Core.Tests -c Release --no-build -- verify-update-catalog $stagedPackage "$package.cat"
+          if ($LASTEXITCODE -ne 0) { throw 'The final signed catalog does not authenticate the full update package.' }
           ./app/windows/scripts/installer-smoke.ps1 -Setup $setup -EvidenceDirectory (Join-Path $env:RUNNER_TEMP 'agent-s-evidence/installer') -RequireSigned
 
       - name: Upload release assets
         shell: pwsh
         env:
+          PUBLISH_INSTALLER: ${{ inputs.publish_installer }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag }}
         run: |
@@ -430,6 +449,10 @@ jobs:
             # Safe to reuse only because Assert-DraftTarget pinned this draft to
             # $env:RELEASE_SHA: the ZIP on it was built from that same commit.
             Write-Host "Draft $env:TAG already holds $zipName built from $env:RELEASE_SHA; reusing it and discarding this run's rebuilt ZIP."
+            if ($env:PUBLISH_INSTALLER -eq 'true') {
+              $previous = $release.assets | Where-Object { $_.name -eq $zipName }
+              Write-Host "The ZIP asset $($previous.id) uploaded at $($previous.created_at) and the installer from run $env:GITHUB_RUN_ID are separate builds."
+            }
             $zip = Join-Path $env:RUNNER_TEMP "draft-$zipName"
             Save-Asset $release $zipName $zip
           }

@@ -16,9 +16,12 @@ same Private computer as the ZIP. Start Agent S from the Start menu after instal
 
 For the installer pilot, dispatch **Windows release** on `main` for a new release tag with
 `publish_installer` enabled. The protected release job signs and smoke-tests the installer
-before publishing it alongside the ZIP. It publishes the update index after the signed
-package and catalog. Verify a fresh install, a ZIP-to-installer migration, and an in-app
-upgrade between two signed versions before making the installer the website default.
+and verifies that the final full update package matches its signed catalog before
+publishing it alongside the ZIP. The job publishes the update index after the signed
+package and catalog. Verify a fresh install and ZIP-to-installer profile migration on
+the first signed version. From that installed version, use **Restart to update** and
+confirm that the process exits, the app relaunches on the second signed version, and
+the existing profile is intact before making the installer the website default.
 
 ## Framework choice
 
@@ -27,7 +30,14 @@ Use **WinUI 3 with the Windows App SDK**, Microsoft's recommended native Windows
 - [WinUI documentation](https://learn.microsoft.com/en-us/windows/apps/winui)
 - [Windows App SDK releases](https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/downloads)
 
-WPF is a reasonable mature alternative, but there is no existing .NET UI to preserve here. Avalonia is useful when sharing the UI across platforms; Agent S already has a native SwiftUI app and this request is for native Windows. The app uses Windows App SDK 2.7.0 and bundles .NET 8. Builds use the .NET 10 SDK for C# 14.
+WPF is a reasonable mature alternative, but there is no existing .NET UI to preserve here. Avalonia is useful when sharing the UI across platforms; Agent S already has a native SwiftUI app and this request is for native Windows. The app uses Windows App SDK 2.7.0 and bundles .NET 10. Builds use the .NET 10 SDK for C# 14.
+
+An earlier self-contained .NET 10.0.15 build failed during WinUI startup on Windows 10
+22H2 (build 19045) with CoreCLR error `0x80131506`. The .NET 8.0.34 comparison build
+started on that machine. Microsoft ended .NET 8 support on November 10, 2026. Before
+shipping the .NET 10 candidate with Windows 10 compatibility, verify installed startup
+on build 19045 and record the bundled CoreCLR version. If it still fails, diagnose the
+startup crash or decide which Windows versions the release will support.
 
 ## Set up the Private computer
 
@@ -124,7 +134,7 @@ The computer panel shows screenshots and offers **Open computer**, **Wake box**,
 
 ## Build
 
-Use Windows 11 x64, Visual Studio with the **WinUI application development** workload and the **.NET 10 SDK**. Install the **.NET 8 runtime** to run the core contract checks. Windows App SDK/WebView/native build tooling must be available on the machine. From the repository root:
+Use Windows 11 x64, Visual Studio with the **WinUI application development** workload and the **.NET 10 SDK**. Windows App SDK/WebView/native build tooling must be available on the machine. From the repository root:
 
 ```powershell
 dotnet run --project app/windows/AgentS.Core.Tests -c Release
@@ -143,7 +153,7 @@ To use Sai, add a key from [Sai API keys](https://platform.simular.ai/api-keys) 
 
 Publishing must preserve `resources.pri`. The project invokes the SDK’s `GenerateProjectPriFile` target before resolving publish output and names the application index `resources.pri`; without it, compilation can pass while startup fails to locate `MainWindow.xaml`. CI checks the published index and launches the actual executable to catch this regression. Startup diagnostics are opt-in via `AGENT_S_STARTUP_DIAGNOSTICS` for the credential-free smoke run; they do not handle or hide the failure.
 
-The core contract checks also run on Linux/macOS with the .NET 10 SDK and .NET 8 runtime. They use a fake HTTP transport, not a production account, and do not establish live API or UI correctness.
+The core contract checks also run on Linux/macOS with the .NET 10 SDK. They use a fake HTTP transport, not a production account, and do not establish live API or UI correctness.
 
 ## Route to feature parity
 
@@ -162,6 +172,12 @@ The core contract checks also run on Linux/macOS with the .NET 10 SDK and .NET 8
 Conversations store their target. Private turns use the installed Ollama model and the local guest. Sai turns use the existing API and retain their server session IDs. Closing during a remote turn offers server abort when its session ID is known. Losing the stream leaves completion unconfirmed.
 
 ## Verification and release gates
+
+Windows CI also runs the app's catalog verifier against a full development package with
+test certificates. The tests cover a matching package and rejection of an unsigned
+catalog, another signer, tampering, an extra file, and a renamed package. The verifier
+compiled into the app requires the production signer and a timestamp. The signed
+in-app restart and profile migration run through the installer pilot.
 
 Local Linux verification is limited to core compilation and API/stream contract checks. Windows CI covers native compilation/publishing, opening and fitting the window to the desktop without credentials, disabled Send/Stop, opening the Private agent form, opening/closing Settings, the masked key field and clean exit. Its separate `windows-smoke-evidence` artifact contains a machine-readable report and real-window captures for review. This test never enters an API key or starts a remote task. Credential save/read/remove and authenticated flows still require a Windows test account. Do not treat these as verified by the portable tests.
 
