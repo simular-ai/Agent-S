@@ -117,6 +117,7 @@ public struct DeepSeekSDKTurnTracker {
                 let reason = data["reason"] as? [String: Any]
                 let kind = reason?["kind"] as? String
                 if kind == "completed" { failure = nil }
+                else if kind == "max-tokens" { failure = DeepSeekStream.outputLimitMessage }
                 else {
                     let error = (reason?["error"] as? [String: Any])?["message"] as? String
                     failure = error ?? "DeepSeek Harness stopped: \(kind ?? "unknown")"

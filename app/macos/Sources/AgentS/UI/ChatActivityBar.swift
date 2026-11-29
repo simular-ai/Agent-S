@@ -14,7 +14,7 @@ struct ChatTranscriptRow: View {
             ChatRow(item: item, onHandoffDecision: onHandoffDecision, neutralUserMessages: neutralUserMessages)
         case let .activity(steps):
             ChatActivityBar(steps: steps, isCurrentTurnRunning: isRunning && row.isCurrentTurn,
-                            showsWorking: showsWorking)
+                            showsWorking: showsWorking, didCompleteTurn: row.didCompleteTurn)
         }
     }
 }
@@ -24,11 +24,13 @@ struct ChatActivityBar: View {
     let steps: ArraySlice<ChatItem>
     let isCurrentTurnRunning: Bool
     let showsWorking: Bool
+    var didCompleteTurn = false
     @State private var expanded = false
     @State private var expandedStepID: String?
 
     var body: some View {
-        let status = summary
+        let status = Summary(steps: steps, isCurrentTurnRunning: isCurrentTurnRunning,
+                             showsWorking: showsWorking, didCompleteTurn: didCompleteTurn)
         return VStack(alignment: .leading, spacing: 0) {
             Button { expanded.toggle() } label: {
                 HStack(spacing: 8) {
@@ -54,17 +56,15 @@ struct ChatActivityBar: View {
 
             if expanded {
                 Divider().padding(.horizontal, 12)
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(steps) { step in stepRow(step) }
-                }
-                .padding(.horizontal, 8).padding(.vertical, 4)
+                ChatActivitySteps(steps: steps, isCurrentTurnRunning: isCurrentTurnRunning,
+                                  expandedStepSelection: $expandedStepID)
             }
         }
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
         .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.hairline).allowsHitTesting(false) }
     }
 
-    private struct Summary {
+    struct Summary {
         let title: String
         let count: String?
         let issue: String?
@@ -75,54 +75,68 @@ struct ChatActivityBar: View {
             [count, issue, isWorking ? "Running" : (issue == nil ? "Completed" : nil)]
                 .compactMap { $0 }.joined(separator: ", ")
         }
-    }
 
-    private var summary: Summary {
-        var active: ChatItem?
-        var failureCount = 0
-        var lastFailure: ChatItem?
-        var unfinished = 0
-        for step in steps {
-            if case let .step(_, done, failed, _) = step.kind {
-                if failed {
-                    failureCount += 1
-                    lastFailure = step
-                } else if !done {
-                    if isCurrentTurnRunning { active = step }
-                    else { unfinished += 1 }
+        var symbol: String { hasFailure ? "exclamationmark.circle" : issue == nil ? "checkmark.circle" : "clock" }
+
+        init(steps: ArraySlice<ChatItem>, isCurrentTurnRunning: Bool, showsWorking: Bool, didCompleteTurn: Bool) {
+            var active: ChatItem?
+            var failureCount = 0
+            var unfinished = 0
+            for step in steps {
+                if case let .step(_, done, failed, _) = step.kind {
+                    if failed { failureCount += 1 }
+                    else if !done {
+                        if isCurrentTurnRunning { active = step }
+                        else { unfinished += 1 }
+                    }
                 }
             }
-        }
 
-        let count = steps.count > 1 ? "\(steps.count) steps" : nil
-        let titles = [failureCount > 0 ? "\(failureCount) failed" : nil, unfinished > 0 ? "\(unfinished) unfinished" : nil]
-            .compactMap { $0 }
-        let isWorking = active != nil || showsWorking
-        let workingStep = active ?? steps.last
-        let finishedStep = lastFailure ?? (steps.count == 1 ? steps.first : nil)
-        let title = (isWorking ? workingStep : finishedStep).flatMap(stepTitle) ?? "Activity"
-        return Summary(title: title, count: count,
-                       issue: titles.isEmpty ? nil : titles.joined(separator: " · "),
-                       isWorking: isWorking, hasFailure: failureCount > 0)
+            let working = active != nil || showsWorking
+            let allFailed = failureCount > 0 && failureCount == steps.count
+            isWorking = working
+            hasFailure = !working && !didCompleteTurn && allFailed
+            count = steps.count > 1 ? "\(steps.count) steps" : nil
+            if hasFailure { issue = "\(failureCount) failed" }
+            else if !working, !didCompleteTurn, unfinished > 0 { issue = "\(unfinished) unfinished" }
+            else { issue = nil }
+
+            let step = working ? active ?? steps.last : (steps.count == 1 ? steps.first : nil)
+            title = step?.activityStepTitle ?? "Activity"
+        }
     }
 
     @ViewBuilder private func statusIcon(_ status: Summary) -> some View {
         if status.isWorking {
             ProgressView().controlSize(.mini)
         } else {
-            let symbol = status.hasFailure ? "exclamationmark.circle" : status.issue == nil ? "checkmark.circle" : "clock"
             let color: Color = status.hasFailure ? .red : .secondary
-            Image(systemName: symbol).foregroundStyle(color)
+            Image(systemName: status.symbol).foregroundStyle(color)
         }
+    }
+}
+
+/// The steps and their expandable details, independent of the activity header.
+struct ChatActivitySteps: View {
+    let steps: ArraySlice<ChatItem>
+    let isCurrentTurnRunning: Bool
+    /// A caller that hides the list can keep its selection across close and reopen.
+    @Binding var expandedStepSelection: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(steps) { step in stepRow(step) }
+        }
+        .padding(.horizontal, 8).padding(.vertical, 4)
     }
 
     @ViewBuilder private func stepRow(_ item: ChatItem) -> some View {
-        if case let .step(name, done, failed, output) = item.kind, let title = stepTitle(item) {
-            let open = expandedStepID == item.id
+        if case let .step(name, done, failed, output) = item.kind, let title = item.activityStepTitle {
+            let open = expandedStepSelection == item.id
             let active = !done && isCurrentTurnRunning
             let status = failed ? "Failed" : done ? "Completed" : active ? "Running" : "Unfinished"
             let symbol = failed ? "exclamationmark.circle" : done ? "checkmark" : active ? "circle.dotted" : "clock"
-            Button { expandedStepID = open ? nil : item.id } label: {
+            Button { expandedStepSelection = open ? nil : item.id } label: {
                 HStack(spacing: 8) {
                     Image(systemName: symbol).font(.caption).frame(width: 14)
                         .foregroundStyle(failed ? Color.red : .secondary)
@@ -173,9 +187,11 @@ struct ChatActivityBar: View {
             }
         }
     }
+}
 
-    private func stepTitle(_ step: ChatItem) -> String? {
-        guard case let .step(name, _, _, _) = step.kind else { return nil }
-        return ToolActivity.activityTitle(tool: name, summary: step.text, detail: step.toolInput)
+extension ChatItem {
+    var activityStepTitle: String? {
+        guard case let .step(name, _, _, _) = kind else { return nil }
+        return ToolActivity.activityTitle(tool: name, summary: text, detail: toolInput)
     }
 }

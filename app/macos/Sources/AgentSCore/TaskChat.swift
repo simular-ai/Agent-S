@@ -22,11 +22,49 @@ public struct TaskChatMessage: Identifiable, Equatable, Codable, Sendable {
     public let id: UUID
     public let author: Author
     public let text: String
+    public let attachmentNames: [String]?
 
-    public init(id: UUID = UUID(), author: Author, text: String) {
+    public init(id: UUID = UUID(), author: Author, text: String, attachmentNames: [String]? = nil) {
         self.id = id
         self.author = author
         self.text = text
+        self.attachmentNames = attachmentNames
+    }
+}
+
+/// Shared chat members can work on the same physical computer.
+public enum TaskComputerID: Hashable, Sendable {
+    case sandbox
+    case thisMac
+    case sai(endpoint: URL, machine: String)
+    case box(endpoint: URL, name: String?)
+
+    public init?(location: AgentLocation, computer: CloudComputer?, endpoint: URL?, machine: String?, box: String?) {
+        switch location {
+        case .linuxVM: self = .sandbox
+        case .thisMac: self = .thisMac
+        case .cloud:
+            guard let computer, let endpoint else { return nil }
+            switch computer {
+            case .sai: self = .sai(endpoint: endpoint, machine: machine ?? "")
+            case .box:
+                let name = box?.trimmingCharacters(in: .whitespacesAndNewlines)
+                self = .box(endpoint: endpoint, name: name?.isEmpty == false ? name : nil)
+            }
+        }
+    }
+
+    public func conflicts(with other: Self) -> Bool {
+        // On This Mac, the desktop tool owns the lock while a screen operation runs.
+        self != .thisMac && sharesDesktop(with: other)
+    }
+
+    public func sharesDesktop(with other: Self) -> Bool {
+        if case let .box(endpoint, name) = self, case let .box(otherEndpoint, otherName) = other {
+            // The default Box can refer to a named Box on the same endpoint.
+            return endpoint == otherEndpoint && (name == nil || otherName == nil || name == otherName)
+        }
+        return self == other
     }
 }
 
@@ -35,6 +73,8 @@ public enum TaskChatRouting {
     private static let slugSeparators = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789").inverted
     private static let mentionStart = try! NSRegularExpression(pattern: #"(?<![\p{L}\p{N}\p{M}_@./=\\])@(?=[\p{L}\p{N}\p{M}_-])"#)
     private static let inlineCode = try! NSRegularExpression(pattern: #"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)"#)
+    private static let continuation = try! NSRegularExpression(
+        pattern: #"(?i)\A(?:please[ \t,]+)?(?:continue|keep[ \t]+going|go[ \t]+on)(?:[ \t,]+please)?[ \t]*[.!?…]*\z"#)
     private static let maximumRepliesPerMember = 2
 
     public static func members(for bots: [(id: UUID, name: String)], retaining existing: [TaskChatMember] = [],
@@ -76,6 +116,12 @@ public enum TaskChatRouting {
         }
     }
 
+    /// A bare instruction to resume the previous request, without replacing or redirecting it.
+    public static func isContinuationRequest(_ text: String) -> Bool {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return continuation.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    }
+
     private static func mentions(in text: String, members: [TaskChatMember],
                                  reservedHandles: Set<String>) -> [(id: UUID?, range: Range<String.Index>)] {
         let handles = aliases(for: members, using: \.handle)
@@ -107,15 +153,28 @@ public enum TaskChatRouting {
     /// A bot addresses another bot with a standalone, nonempty @handle: request line.
     public static func botRecipients(in text: String, members: [TaskChatMember]) -> [UUID] {
         let handles = aliases(for: members, using: \.handle)
-        let recipients = routableLines(in: text).compactMap { line -> UUID? in
-            guard line.first == "@", let separator = line.firstIndex(of: ":") else { return nil }
-            let handle = folded(String(line[line.index(after: line.startIndex)..<separator]))
-            let request = line[line.index(after: separator)...]
-            guard request.contains(where: { !$0.isWhitespace }),
-                  let ids = handles[handle], ids.count == 1 else { return nil }
+        let recipients = botDirectives(in: text).compactMap { directive -> UUID? in
+            guard let ids = handles[directive.handle], ids.count == 1 else { return nil }
             return ids.first
         }
         return nextRecipients(recipients, members: members, excluding: [])
+    }
+
+    /// The text addressed to this handle, in the order the sender wrote the requests.
+    public static func botRequest(in text: String, to member: TaskChatMember) -> String? {
+        let handle = folded(member.handle)
+        let requests = botDirectives(in: text).filter { $0.handle == handle }.map(\.request)
+        return requests.isEmpty ? nil : requests.joined(separator: "\n")
+    }
+
+    private static func botDirectives(in text: String) -> [(handle: String, request: String)] {
+        routableLines(in: text).compactMap { line in
+            guard line.first == "@", let separator = line.firstIndex(of: ":") else { return nil }
+            let handle = folded(String(line[line.index(after: line.startIndex)..<separator]))
+            let request = line[line.index(after: separator)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !handle.isEmpty, !request.isEmpty else { return nil }
+            return (handle, request)
+        }
     }
 
     /// Keep the order of distinct, eligible recipients.

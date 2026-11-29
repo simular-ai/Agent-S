@@ -31,11 +31,25 @@ private struct ConversationWorkspace: View {
     @Binding var showComputer: Bool
     @State private var showSettings = false
     @State private var takeOverSandbox = false
+    @State private var openTaskComputerID: UUID?
+    @State private var expandedTaskComputer: TaskComputerID?
     /// The computer's screen fills the window: sidebar, chat and context are hidden.
     @State private var maximized = false
 
     private var showsTask: Bool { taskChats.selectedID != nil }
     private var showsAgentComputer: Bool { showComputer && !showsTask }
+    private var taskComputerRoom: TaskChatRoom? {
+        guard let id = taskChats.selectedID, openTaskComputerID == id else { return nil }
+        return taskChats.rooms.first { $0.id == id }
+    }
+
+    private var taskComputerVisibility: Binding<Bool> {
+        Binding(get: { taskComputerRoom != nil }, set: { visible in
+            if !visible, let roomID = openTaskComputerID { model.releaseGroupComputerControl(in: roomID) }
+            openTaskComputerID = visible ? taskChats.selectedID : nil
+            if !visible { expandedTaskComputer = nil }
+        })
+    }
 
     var body: some View {
         Group {
@@ -58,10 +72,27 @@ private struct ConversationWorkspace: View {
             if !local { takeOverSandbox = false }
         }
         .onChange(of: model.vm.machine == nil) { _, stopped in
-            if stopped { takeOverSandbox = false }
+            if stopped {
+                takeOverSandbox = false
+                model.reconcileGroupComputerControl(taskComputerRoom?.computers.map(\.id).filter { $0 != .sandbox } ?? [])
+            }
         }
         .onChange(of: showsTask) { _, opened in
             if opened { showComputer = false }
+        }
+        .onChange(of: taskChats.selectedID) { previous, _ in
+            if let previous { model.releaseGroupComputerControl(in: previous) }
+            openTaskComputerID = nil
+            expandedTaskComputer = nil
+        }
+        .onChange(of: taskComputerRoom?.computers.map(\.id)) { _, computers in
+            model.reconcileGroupComputerControl(computers ?? [])
+        }
+        .onChange(of: expandedTaskComputer) { _, computer in
+            if let computer { model.reconcileGroupComputerControl([computer]) }
+        }
+        .onDisappear {
+            if let roomID = openTaskComputerID { model.releaseGroupComputerControl(in: roomID) }
         }
         .onChange(of: model.sandboxSignInRequest) {
             if !showsTask { showComputer = true }
@@ -81,11 +112,16 @@ private struct ConversationWorkspace: View {
     }
 
     private var layout: some View {
-        HStack(spacing: 0) {
-            Sidebar(showSettings: $showSettings)
-                .frame(width: 260)
-                .layoutPriority(1)
-            Divider()
+        let taskRoom = taskComputerRoom
+        let taskScreenIsExpanded = taskRoom?.computers.contains { $0.id == expandedTaskComputer } == true
+        let showsPanel = showsAgentComputer || taskRoom != nil
+        return HStack(spacing: 0) {
+            if !taskScreenIsExpanded {
+                Sidebar(showSettings: $showSettings)
+                    .frame(width: 260)
+                    .layoutPriority(1)
+                Divider()
+            }
             HSplitView {
                 // Split panes host their own views and reapply the window's title bar inset.
                 ZStack {
@@ -94,26 +130,33 @@ private struct ConversationWorkspace: View {
                         .disabled(showsTask)
                         .allowsHitTesting(!showsTask)
                         .accessibilityHidden(showsTask)
-                    TaskChatView()
+                    TaskChatView(showsComputer: taskComputerVisibility)
                         .opacity(showsTask ? 1 : 0)
                         .disabled(!showsTask)
                         .allowsHitTesting(showsTask)
                         .accessibilityHidden(!showsTask)
                 }
                 .ignoresSafeArea(.container, edges: .top)
-                .frame(minWidth: 380, maxWidth: .infinity)
+                .opacity(taskScreenIsExpanded ? 0 : 1)
+                .disabled(taskScreenIsExpanded)
+                .allowsHitTesting(!taskScreenIsExpanded)
+                .accessibilityHidden(taskScreenIsExpanded)
+                .frame(minWidth: taskScreenIsExpanded ? 0 : 380, maxWidth: taskScreenIsExpanded ? 0 : .infinity)
                 // Keep a zero-width pane when closed so HSplitView updates the minimum width.
                 // Its height must stay flexible so the empty pane doesn't constrain the chat.
                 ZStack {
-                    if showsAgentComputer {
+                    if let taskRoom {
+                        TaskComputerPanel(room: taskRoom, expandedComputer: $expandedTaskComputer)
+                            .id(taskRoom.id)
+                    } else if showsAgentComputer {
                         ComputerPanel(showComputer: $showComputer, showSettings: $showSettings, maximized: $maximized,
                                       takeOver: $takeOverSandbox)
                     }
                 }
                 .ignoresSafeArea(.container, edges: .top)
-                .frame(minWidth: showsAgentComputer ? 420 : 0,
-                       idealWidth: showsAgentComputer ? ContentView.panelWidth : 0,
-                       maxWidth: showsAgentComputer ? .infinity : 0,
+                .frame(minWidth: showsAgentComputer ? 420 : taskRoom == nil ? 0 : 310,
+                       idealWidth: showsAgentComputer ? ContentView.panelWidth : taskRoom == nil ? 0 : 390,
+                       maxWidth: showsPanel ? .infinity : 0,
                        minHeight: 0, maxHeight: .infinity)
             }
         }
@@ -347,8 +390,8 @@ struct Sidebar: View {
 
     private var createMenu: some View {
         Menu {
-            Button("Create agent", systemImage: "person.badge.plus") { creating = .linuxVM }
-            Button("Create task", systemImage: "checklist") { createsTask = true }
+            Button("New Agent", systemImage: "person.badge.plus") { creating = .linuxVM }
+            Button("New Group Chat", systemImage: "bubble.left.and.bubble.right") { createsTask = true }
         } label: {
             Image(systemName: "plus")
                 .font(.system(size: 14, weight: .medium))
@@ -362,7 +405,7 @@ struct Sidebar: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .accessibilityLabel("Create")
-        .help("Create an agent or task")
+        .help("Create an agent or group chat")
     }
 }
 

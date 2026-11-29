@@ -24,7 +24,9 @@ enum OpenRouter {
         let id: String
         let name: String
         let contextLength: Int?
+        let maxCompletionTokens: Int?
         let inputCapability: ModelInputCapability?
+        let acceptsImages: Bool?
         let pricing: OpenRouterModelPricing
     }
 
@@ -36,12 +38,17 @@ enum OpenRouter {
         return list.compactMap { item in
             guard let id = item["id"] as? String else { return nil }
             let architecture = item["architecture"] as? [String: Any]
-            let capability = ModelInputCapability.fromInputModalities(architecture?["input_modalities"] as? [String])
+            let modalities = architecture?["input_modalities"] as? [String]
+            let capability = ModelInputCapability.fromInputModalities(modalities)
             let prices = item["pricing"] as? [String: Any]
             let pricing = OpenRouterModelPricing(modelID: id, prompt: prices?["prompt"] as? String,
                                                  completion: prices?["completion"] as? String)
+            let upstream = item["top_provider"] as? [String: Any]
             return Model(id: id, name: item["name"] as? String ?? id,
-                         contextLength: item["context_length"] as? Int, inputCapability: capability, pricing: pricing)
+                         contextLength: (upstream?["context_length"] as? Int) ?? (item["context_length"] as? Int),
+                         maxCompletionTokens: upstream?["max_completion_tokens"] as? Int,
+                         inputCapability: capability, acceptsImages: ModelInputCapability.imageInput(in: modalities),
+                         pricing: pricing)
         }
     }
 
@@ -94,6 +101,7 @@ final class OpenRouterProxy: @unchecked Sendable {
     /// Only Agent S's harnesses get these launch-local credentials. The upstream key stays on the Mac.
     private let tokenLock = NSLock()
     private var tokens: [UUID: String] = [:]
+    private var responsesLimits: [UUID: (model: String, output: Int)] = [:]
     @MainActor var onCharge: ((UUID, Decimal) -> Void)?
     private var listener: NWListener?
     private let queue = DispatchQueue(label: "ai.simular.agent-s.openrouter-proxy")
@@ -113,7 +121,17 @@ final class OpenRouterProxy: @unchecked Sendable {
     }
 
     func revokeToken(for agentID: UUID) {
-        tokenLock.withLock { tokens[agentID] = nil }
+        tokenLock.withLock {
+            tokens[agentID] = nil
+            responsesLimits[agentID] = nil
+        }
+    }
+
+    func setResponsesOutputLimit(_ limit: Int?, model: String, for agentID: UUID, token: String) {
+        tokenLock.withLock {
+            guard tokens[agentID] == token else { return }
+            responsesLimits[agentID] = limit.flatMap { $0 > 0 ? (model, $0) : nil }
+        }
     }
 
     var isRunning: Bool { listener != nil }
@@ -201,13 +219,20 @@ final class OpenRouterProxy: @unchecked Sendable {
             return
         }
         let enforceZDR = requiresZDR()
-        let body: Data
+        var body: Data
         do {
             body = try OpenRouterRequestPolicy.body(request.body, method: request.method, path: url.path,
                                                     requiresZDR: enforceZDR)
         } catch {
             respond(connection, status: 400, body: #"{"error":{"message":"This request could not be routed with Agent S’s OpenRouter retention setting."}}"#)
             return
+        }
+        if request.method == "POST", url.path == "/api/v1/responses",
+           let limits = tokenLock.withLock({ responsesLimits[agentID] }),
+           var json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
+           json["model"] as? String == limits.model {
+            json["max_output_tokens"] = min(json["max_output_tokens"] as? Int ?? limits.output, limits.output)
+            body = (try? JSONSerialization.data(withJSONObject: json)) ?? body
         }
         var upstream = URLRequest(url: url)
         upstream.httpMethod = request.method

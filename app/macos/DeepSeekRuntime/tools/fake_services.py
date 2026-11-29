@@ -44,7 +44,15 @@ class Model(http.server.BaseHTTPRequestHandler):
             chunk({}, 'stop')
         else:
             last = messages[-1].get('content')
-            reply = 'Echo: ' + (last if isinstance(last, str) else 'tool result')
+            if 'verify image input' in text:
+                expected = ('data:image/png;base64,'
+                            'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFElEQVR4nGP4z8DAAMIM////ZwAAHu8E/KPItPcAAAAASUVORK5CYII=')
+                images = [block.get('image_url', {}).get('url')
+                          for message in messages if message['role'] == 'user' and isinstance(message.get('content'), list)
+                          for block in message['content'] if block['type'] == 'image_url']
+                reply = 'Image data received.' if expected in images else 'Image data missing.'
+            else:
+                reply = 'Echo: ' + (last if isinstance(last, str) else 'tool result')
             for word in reply.split(' '):
                 chunk({'role': 'assistant', 'content': word + ' '})
             chunk({}, 'stop')

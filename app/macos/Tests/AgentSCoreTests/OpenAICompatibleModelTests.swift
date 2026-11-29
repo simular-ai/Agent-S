@@ -11,6 +11,40 @@ struct OpenAICompatibleModelTests {
         #expect(try JSONDecoder().decode(OpenAICompatibleModel.self, from: JSONEncoder().encode(route)) == route)
     }
 
+    @Test func keepsSavedModelsWithoutManualOverrides() throws {
+        let data = Data(#"{"baseURL":"https://models.example/v1","model":"org/model"}"#.utf8)
+        let saved = try JSONDecoder().decode(OpenAICompatibleModel.self, from: data)
+        #expect(saved.limits == nil)
+        let limits = ModelTokenLimits(outputTokens: 40_000)
+        let route = try OpenAICompatibleModel(baseURL: saved.baseURL.absoluteString, model: saved.model, limits: limits)
+        #expect(try JSONDecoder().decode(OpenAICompatibleModel.self, from: JSONEncoder().encode(route)).limits == limits)
+    }
+
+    @Test func resolvesKnownLimitsAndOnlyEstimatesMissingValues() {
+        let both = ModelTokenLimits(contextTokens: 100_000, outputTokens: 40_000)
+        #expect(ModelTokenLimits.resolve(both, for: .openAICompatible) == (100_000, 40_000))
+        let onlyContext = ModelTokenLimits(contextTokens: 4_096)
+        #expect(ModelTokenLimits.resolve(onlyContext, for: .openAICompatible) == (4_096, 2_048))
+        let onlyOutput = ModelTokenLimits(outputTokens: 40_000)
+        let resolved = ModelTokenLimits.resolve(onlyOutput, for: .openAICompatible)
+        #expect(resolved.outputTokens == 40_000)
+        #expect(resolved.contextTokens > resolved.outputTokens)
+        let fullOutput = ModelTokenLimits(contextTokens: 131_072, outputTokens: 131_072)
+        #expect(ModelTokenLimits.resolve(fullOutput, for: .openAICompatible) == (131_072, 114_688))
+        let unusable = ModelTokenLimits(contextTokens: 1, outputTokens: -20)
+        #expect(ModelTokenLimits.resolve(unusable, for: .openAICompatible)
+            == (ModelProvider.openAICompatible.contextTokens, ModelProvider.openAICompatible.maxOutputTokens))
+    }
+
+    @Test func validatesManualLimits() throws {
+        let validOutputOnly = ModelTokenLimits(outputTokens: 40_000)
+        try validOutputOnly.validate()
+        let invalid = ModelTokenLimits(contextTokens: 8_192, outputTokens: 8_192)
+        #expect(throws: (any Error).self) {
+            try OpenAICompatibleModel(baseURL: "https://models.example/v1", model: "model", limits: invalid)
+        }
+    }
+
     @Test(arguments: ["127.0.0.1", "[::1]", "localhost"])
     func allowsLocalHTTP(_ host: String) throws {
         let route = try OpenAICompatibleModel(baseURL: "http://\(host):8080/v1", model: "model")
@@ -42,6 +76,40 @@ struct OpenAICompatibleModelTests {
             #expect(shell.contains("agent-s-openai-compatible.patch.yml"))
         } else {
             #expect(shell.contains(#"wire_api="responses""#))
+        }
+    }
+
+    @Test func usesKnownLimitsForGuestInference() {
+        let limits = ModelTokenLimits(contextTokens: 128_000, outputTokens: 32_000)
+        let baseURL = "http://127.0.0.1:11436"
+        let deepSeek = Harness.deepSeek.remoteShell(prompt: "Hello", resume: nil, model: "org/model", ollamaURL: baseURL,
+                                                    provider: .openAICompatible, modelLimits: limits)
+        #expect(deepSeek.contains("contextWindow: 128000\n            maxTokens: 32000"))
+        #expect(deepSeek.contains("headroomTokens: 11999"))
+        let codex = Harness.codex.remoteShell(prompt: "Hello", resume: nil, model: "org/model", ollamaURL: baseURL,
+                                              provider: .openAICompatible, modelLimits: limits)
+        #expect(codex.contains("model_context_window=128000"))
+        #expect(!codex.contains("32000"))
+    }
+
+    @Test func suppliesOpenRouterLimitsToClaudeCode() {
+        let limits = ModelTokenLimits(contextTokens: 128_000, outputTokens: 32_000)
+        let baseURL = "http://127.0.0.1:11435"
+        let sandbox = Harness.claudeCode.remoteShell(prompt: "Hello", resume: nil, model: "org/model", ollamaURL: baseURL,
+                                                    provider: .openRouter, modelLimits: limits)
+        #expect(sandbox.contains("CLAUDE_CODE_MAX_CONTEXT_TOKENS=128000"))
+        #expect(sandbox.contains("CLAUDE_CODE_MAX_OUTPUT_TOKENS=32000"))
+        let box = BoxClaudeCommand(prompt: "Hello", resume: nil, model: "org/model", provider: .openRouter,
+                                   apiKey: "token", boxName: nil, baseURL: baseURL, modelLimits: limits)
+        let mac = MacClaudeCommand(prompt: "Hello", resume: nil, model: "org/model", provider: .openRouter,
+                                   apiKey: "token", baseURL: baseURL, macToolPath: "/tmp/mac", modelLimits: limits)
+        for environment in [
+            box.environment(home: "/tmp/home", configDir: "/tmp/claude", boxToken: "box-token"),
+            mac.environment(home: "/tmp/home", configDir: "/tmp/claude", path: "/usr/bin",
+                            approvalToken: "approval-token"),
+        ] {
+            #expect(environment["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "128000")
+            #expect(environment["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "32000")
         }
     }
 }
