@@ -109,13 +109,13 @@ public sealed partial class MainWindow
         if (!maximized)
         {
             ScreenCard.ClearValue(FrameworkElement.HeightProperty);
-            LiveView.Height = 260;
+            LiveViewHost.Height = 260;
             return;
         }
         var header = ScreenSection.Children[0] is FrameworkElement head ? head.ActualHeight : 40;
         var height = Math.Max(200, PanelScroll.ActualHeight - header - ScreenSection.Padding.Top - ScreenSection.Padding.Bottom - ScreenSection.Spacing);
         ScreenCard.Height = height;
-        LiveView.Height = height - 2;
+        LiveViewHost.Height = height - 2;
     }
 
     // ---- Take over --------------------------------------------------------------------------------

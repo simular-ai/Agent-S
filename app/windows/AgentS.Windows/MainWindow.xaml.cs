@@ -45,6 +45,8 @@ public sealed partial class MainWindow : Window
     /// <summary>This PC: approve the rest of the current turn's actions without asking (reset every turn).</summary>
     private bool approveRestOfTurn;
     private Uri? liveViewUri;
+    private WebView2? liveView;
+    private bool windowClosed;
 
     public MainWindow()
     {
@@ -68,7 +70,14 @@ public sealed partial class MainWindow : Window
         InitializeComputerView();
         InitializeChatExtras();
         ModelBrowser.Agents = () => conversations;
-        Closed += (_, _) => { updateTimer?.Stop(); run?.Cancel(); client?.Dispose(); };
+        Closed += (_, _) =>
+        {
+            windowClosed = true;
+            updateTimer?.Stop();
+            run?.Cancel();
+            client?.Dispose();
+            liveView?.Close();
+        };
     }
 
     [DllImport("user32.dll")]
@@ -377,7 +386,7 @@ public sealed partial class MainWindow : Window
             && (!IsBox || (boxState == "Running" && Secrets.ReadBox() is not null));
         bool showLive = !IsPrivate && !IsThisPc && !IsBox && liveViewUri is not null && CurrentComputer?.Online == true;
         PrivateScreen.Visibility = showImage ? Visibility.Visible : Visibility.Collapsed;
-        LiveView.Visibility = showLive ? Visibility.Visible : Visibility.Collapsed;
+        LiveViewHost.Visibility = showLive ? Visibility.Visible : Visibility.Collapsed;
         ScreenPlaceholder.Visibility = showImage || showLive ? Visibility.Collapsed : Visibility.Visible;
         PlaceholderAction.Visibility = Visibility.Collapsed;
         if (selected is null)
@@ -468,11 +477,21 @@ public sealed partial class MainWindow : Window
         {
             if (!liveLinks.TryGetValue(computer.Id, out var cached) || cached.Until < DateTime.UtcNow)
             { cached = (await client.LiveLink(computer.Id), DateTime.UtcNow.AddMinutes(23)); liveLinks[computer.Id] = cached; }
-            if (CurrentComputer?.Id != computer.Id) return;
-            if (liveViewUri != cached.Uri) { liveViewUri = cached.Uri; LiveView.Source = cached.Uri; }
+            if (windowClosed || CurrentComputer?.Id != computer.Id) return;
+            if (liveViewUri != cached.Uri)
+            {
+                // Only a live Sai session needs the embedded browser and its dispatcher resources.
+                if (liveView is null)
+                {
+                    liveView = new WebView2();
+                    LiveViewHost.Content = liveView;
+                }
+                liveView.Source = cached.Uri;
+                liveViewUri = cached.Uri;
+            }
         }
         catch { liveViewUri = null; }
-        Controls();
+        if (!windowClosed) Controls();
     }
 
     private Computer? CurrentComputer => selected?.Target == ConversationTarget.Sai
