@@ -71,7 +71,10 @@ function Capture([string]$name) {
 function Complete-Smoke {
     $null = $process.CloseMainWindow()
     if (-not $process.WaitForExit(10000)) { throw 'Agent S did not close cleanly.' }
-    Assert-State ($process.ExitCode -eq 0) 'Native window exits cleanly'
+    if ($process.ExitCode -ne 0) {
+        throw ('Agent S exited with code 0x{0:X8}.' -f $process.ExitCode)
+    }
+    Assert-State $true 'Native window exits cleanly'
     $report = @{ result = 'passed'; checks = @($checks); revision = $env:GITHUB_SHA; os = [Environment]::OSVersion.VersionString }
     $report | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $EvidenceDirectory 'smoke.json')
 }
