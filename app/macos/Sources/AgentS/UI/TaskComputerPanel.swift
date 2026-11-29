@@ -23,7 +23,7 @@ struct TaskComputerPanel: View {
             }
             if computers.isEmpty {
                 ContentUnavailableView("No group computers", systemImage: "display",
-                                       description: Text("Use Edit group to add agents and see their computers here."))
+                                       description: Text("Use the members button to add agents and see their computers here."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 previews(selected.map { [$0] } ?? computers, isExpanded: selected != nil, activeMemberID: activeMemberID)

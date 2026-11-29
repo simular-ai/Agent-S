@@ -49,6 +49,8 @@ struct AgentConfig: Codable, Identifiable, Equatable {
     var endpoint: String?
     var customModel: OpenAICompatibleModel?
     var autoApproveActions: Bool? = nil
+    // Older sandbox chats start on Send. Only a sandbox-specific choice changes that default.
+    var askBeforeSandboxRuns: Bool? = nil
 }
 
 /// An agent as saved on disk: its definition, its chat, and its harness sessions (so it resumes
@@ -113,6 +115,7 @@ struct ChatItem: Identifiable, Equatable, Codable {
     var kind: Kind
     var text: String
     var toolInput: String? = nil
+    var toolDescription: String? = nil
     var isSteering: Bool? = nil
     var approvalTitle: String? = nil
     var isTaskApproval: Bool? = nil
@@ -855,6 +858,13 @@ final class AgentSession: ObservableObject, Identifiable {
         turnPreparation = Task { @MainActor in
             defer { if turn == turnID { turnPreparation = nil } }
             guard turn == turnID, isRunning, !isStopping, !Task.isCancelled else { return }
+            if activeHandoffTurn == nil, !autoApproveActions {
+                guard await requestLocalApproval(turn: turnID, title: "Start task",
+                                                 text: "Allow this run to use the sandbox?", isTaskApproval: true) else {
+                    if turn == turnID, !isStopping { completeTurn(success: false, stoppedSafely: true) }
+                    return
+                }
+            }
             async let now = readScreen ? screen() : nil
             let verified: AgentMemoryRoute? = if let memoryRoute, let verifyRoute { await verifyRoute(memoryRoute) } else { memoryRoute }
             let limits = await resolveModelLimits?()
@@ -1191,11 +1201,16 @@ final class AgentSession: ObservableObject, Identifiable {
         return isLiveMacTurn(expectedTurn)
     }
 
-    var autoApproveActions: Bool { config.autoApproveActions == true }
+    var autoApproveActions: Bool {
+        config.usesLocalComputer ? config.askBeforeSandboxRuns != true : config.autoApproveActions == true
+    }
 
     func setAutoApproveActions(_ enabled: Bool) {
         if !enabled { allowRestOfTurn = false }
-        if autoApproveActions != enabled { config.autoApproveActions = enabled }
+        if autoApproveActions != enabled {
+            if config.usesLocalComputer { config.askBeforeSandboxRuns = !enabled }
+            else { config.autoApproveActions = enabled }
+        }
         guard enabled, isRunning, !isStopping else { return }
         for item in pendingMacApprovals {
             if case let .approval(id, false, _, nil) = item.kind {
@@ -1715,11 +1730,14 @@ final class AgentSession: ObservableObject, Identifiable {
             let title = input["title"] as? String
             let detail = ToolActivity.detail(input: input)
             if let index = items.lastIndex(where: { $0.id == id }) {
-                if let title { items[index].text = title }
+                if let title {
+                    items[index].text = title
+                    items[index].toolDescription = title
+                }
                 if let detail { items[index].toolInput = detail }
             } else {
                 let name = event["toolName"] as? String ?? "tool"
-                apply([.toolCall(id: callId, name: name, summary: title ?? name, detail: detail)])
+                apply([.toolCall(id: callId, name: name, summary: title ?? name, detail: detail, description: title)])
             }
         case "data-progress":
             // Progress lines belong to the latest running step.
@@ -1822,10 +1840,10 @@ final class AgentSession: ObservableObject, Identifiable {
             updateText(id: id, text: text, append: true)
         case let .textSnapshot(id, text):
             updateText(id: id, text: text, append: false)
-        case let .toolCall(id, name, summary, detail):
+        case let .toolCall(id, name, summary, detail, description):
             items.append(ChatItem(id: id.isEmpty ? UUID().uuidString : "\(turn)/\(id)",
                                   kind: .step(name: name, done: false, failed: false, output: ""),
-                                  text: summary, toolInput: detail))
+                                  text: summary, toolInput: detail, toolDescription: description))
         case let .toolResult(id, output, isError):
             if let index = items.lastIndex(where: { $0.id == "\(turn)/\(id)" }),
                case let .step(name, _, _, _) = items[index].kind {

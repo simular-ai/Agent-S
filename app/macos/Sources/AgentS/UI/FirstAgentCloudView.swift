@@ -39,6 +39,7 @@ struct FirstAgentCloudView: View {
                 Text("Your local setup can continue while you connect a cloud computer.")
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
+                CloudTrialCreditsNote()
             }
 
             VStack(alignment: .leading, spacing: 6) {
@@ -119,5 +120,23 @@ struct FirstAgentCloudView: View {
             CodexAccount.executable == nil ? nil : .codex,
             !DeepSeekTurn.isAvailable ? nil : .deepSeek,
         ].compactMap { $0 }
+    }
+}
+
+struct CloudTrialCreditsNote: View {
+    private let title: String
+
+    init(_ title: String = "Free trial credits for Sai Computer and Simular Box") {
+        self.title = title
+    }
+
+    var body: some View {
+        Label(title, systemImage: "gift")
+            .font(.callout.weight(.semibold))
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color.indigo.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+            .fixedSize(horizontal: false, vertical: true)
     }
 }

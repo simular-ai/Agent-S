@@ -13,7 +13,7 @@ public enum ClaudeEvent: Equatable, Sendable {
     case textDelta(id: String, text: String)
     case textSnapshot(id: String, text: String)
     /// A tool call: which tool, and a one-line summary of what it was asked to do.
-    case toolCall(id: String, name: String, summary: String, detail: String? = nil)
+    case toolCall(id: String, name: String, summary: String, detail: String? = nil, description: String? = nil)
     /// What a tool call returned (clipped), and whether it failed.
     case toolResult(id: String, output: String, isError: Bool)
     /// The turn ended. `isError` when Claude Code reported a failed turn.
@@ -42,6 +42,7 @@ public struct ClaudeStream {
     public static let maxToolOutput = 2_000
     private var latestMessages: [String: String] = [:]
     private var pendingTextBlocks: [String: [Int]] = [:]
+    private var messagesWithToolCalls: Set<String> = []
 
     public init() {}
 
@@ -74,6 +75,9 @@ public struct ClaudeStream {
                 events = beginMessage(messageID, parent: parent)
             }
             let blocks = message["content"] as? [[String: Any]] ?? []
+            if let messageID, blocks.contains(where: { $0["type"] as? String == "tool_use" }) {
+                messagesWithToolCalls.insert(messageID)
+            }
             events += blocks.compactMap { block in
                 switch block["type"] as? String {
                 case "text":
@@ -92,7 +96,8 @@ public struct ClaudeStream {
                     return .toolCall(id: block["id"] as? String ?? "",
                                      name: name,
                                      summary: Self.summarize(tool: name, input: input),
-                                     detail: ToolActivity.detail(input: input))
+                                     detail: ToolActivity.detail(input: input),
+                                     description: input["description"] as? String)
                 default:
                     return nil
                 }
@@ -151,8 +156,9 @@ public struct ClaudeStream {
 
     /// A replacement message may follow a cut-off stream, including after its message_stop.
     private mutating func beginMessage(_ id: String, parent: String) -> [ClaudeEvent] {
-        guard let previous = latestMessages.updateValue(id, forKey: parent),
-              let abandoned = pendingTextBlocks.removeValue(forKey: previous) else { return [] }
+        guard let previous = latestMessages.updateValue(id, forKey: parent), previous != id else { return [] }
+        let hadToolCall = messagesWithToolCalls.remove(previous) != nil
+        guard let abandoned = pendingTextBlocks.removeValue(forKey: previous), !hadToolCall else { return [] }
         return abandoned.map { .textSnapshot(id: Self.textID(previous, $0), text: "") }
     }
 

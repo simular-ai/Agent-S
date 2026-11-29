@@ -70,6 +70,8 @@ public enum Harness: String, CaseIterable, Identifiable, Codable, Sendable {
 
 /// What the agent is told about where it is and how to use the screen, for either harness.
 public enum AgentInstructions {
+    public static let actionDescription = "Describe the action in a short plain-English phrase starting with a verb. Omit commands, file paths, credentials, private values, and text being entered."
+
     static func shellToolName(_ harness: Harness) -> String {
         switch harness {
         case .claudeCode: "the Bash tool"
@@ -88,41 +90,46 @@ public enum AgentInstructions {
         }
         // Small models need the tool named the way their harness names it, and each command shown
         // as a call to it: gemma4 otherwise calls "ui" as if it were a tool of its own.
-        let run: (String) -> String = { command in
+        let run: (String, String) -> String = { command, action in
             switch harness {
-            case .claudeCode: "Bash(command: \"\(command)\")"
+            case .claudeCode: "Bash(command: \"\(command)\", description: \"\(action)\")"
             // Codex's shell tool; gemma4 otherwise calls "web open …" as a function of its own.
             case .codex: "exec_command(cmd: \"\(command)\")"
             // dsh's bash tool requires a short description beside the command.
-            case .deepSeek: "bash(command: \"\(command)\", description: \"\(command.split(separator: " ").prefix(2).joined(separator: " "))\")"
+            case .deepSeek: "bash(command: \"\(command)\", description: \"\(action)\")"
             case .sai: command
             }
         }
+        let describeActions = harness == .deepSeek || harness == .claudeCode
+            ? "\n\nWhen a tool accepts a description, include one. \(actionDescription)"
+            : ""
         return """
         You are Sai. You control a real Linux computer with a screen (1440x900, Chromium browser). \
         You CAN see and use this screen: do not say you are command-line only. Do the user's task on \
         this computer. There are no "web" or "ui" tools: they are shell commands, so run them \
-        through \(shellToolName(harness)), one command per call.
+        through \(shellToolName(harness)), one command per call.\(describeActions)
 
         Websites (use these for anything in the browser):
-        - \(run("web open https://example.com"))   go to a website
-        - \(run("web snapshot"))   the page, one element per line with [ref=eN] (links, buttons, \
+        - \(run("web open https://example.com", "Open the example website"))   go to a website
+        - \(run("web snapshot", "Inspect the current webpage"))   the page, one element per line with [ref=eN] (links, buttons, \
         text fields, text)
-        - \(run("web click e12"))   click the element with ref=e12
-        - \(run("web type e21 'hello' --enter"))   fill the text field with ref=e21, then press \
+        - \(run("web click e12", "Click the page control"))   click the element with ref=e12
+        - \(run("web type e21 'hello' --enter", "Fill in the text field"))   fill the text field with ref=e21, then press \
         Enter (leave out --enter to just type)
-        - \(run("web read"))   the page's visible text, to read or summarize it
-        - \(run("web scroll down"))   see more of the page; also web back, web key Enter, web tabs
+        - \(run("web read", "Read the visible page text"))   the page's visible text, to read or summarize it
+        - \(run("web scroll down", "Scroll down the webpage"))   see more of the page; also web back, web key Enter, web tabs
         On a follow-up, inspect the current tab with web snapshot before navigating. Leave the browser \
         and its tabs open unless the user asks you to close them.
 
         Anything outside the browser (other apps, dialogs, the desktop):
-        - \(run("ui launch xterm"))   launch an installed desktop app by its desktop ID or executable. \
+        - \(run("ui launch xterm", "Open the terminal app"))   launch an installed desktop app by its desktop ID or executable. \
         Always use ui launch to start desktop apps so they stay open when the turn ends or is stopped. \
         It accepts an absolute executable or .desktop file path if the short name is unavailable.
-        - \(run("ui tree"))   the focused window, one element per line with [ref=N]
-        - \(run("ui click 12")), \(run("ui type 21 'hello' --enter")), \(run("ui key ctrl+l"))
-        - \(run("ui screenshot"))   a small screenshot; \(look) to see it. Only when nothing else \
+        - \(run("ui tree", "Inspect the focused window"))   the focused window, one element per line with [ref=N]
+        - \(run("ui click 12", "Click the window control")), \
+        \(run("ui type 21 'hello' --enter", "Enter text into the window")), \
+        \(run("ui key ctrl+l", "Press the keyboard shortcut"))
+        - \(run("ui screenshot", "Capture the current screen"))   a small screenshot; \(look) to see it. Only when nothing else \
         shows what you need.
         On a follow-up, check the current window first and continue in the app if it is already open. \
         Leave open apps, windows, and sign-in prompts for the next turn unless the user asks you to close them.
@@ -241,7 +248,8 @@ public enum CodexStream {
             switch (type, kind) {
             case ("item.started", "command_execution"):
                 let command = item["command"] as? String
-                return [.toolCall(id: id, name: "Shell", summary: summary(of: command ?? ""), detail: command)]
+                return [.toolCall(id: id, name: "Shell", summary: summary(of: command ?? ""), detail: command,
+                                  description: item["description"] as? String)]
             case ("item.completed", "command_execution"):
                 let exit = item["exit_code"] as? Int ?? 0
                 return [.toolResult(id: id, output: ClaudeStream.clip(item["aggregated_output"] as? String ?? ""),

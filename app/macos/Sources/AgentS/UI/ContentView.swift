@@ -6,7 +6,8 @@ import AgentSCore
 /// panel on the right that the Computer button opens and closes. Setup lives in a settings sheet.
 struct ContentView: View {
     @EnvironmentObject private var model: AppModel
-    @State private var showComputer = false
+    @AppStorage("openAgentComputerPanels") private var agentComputerPanels = ComputerPanelPreferences()
+    @AppStorage("openGroupComputerPanels") private var groupComputerPanels = ComputerPanelPreferences()
 
     var body: some View {
         if model.needsFirstAgentSetup {
@@ -14,13 +15,33 @@ struct ContentView: View {
                 .frame(minWidth: 641, maxWidth: .infinity, maxHeight: .infinity)
                 .background(Theme.canvas)
         } else if model.needsFirstAgentPreparation {
-            FirstAgentPreparationView { showComputer = true }
+            FirstAgentPreparationView { agentComputerPanels[model.selectedAgentID] = true }
                 .frame(minWidth: 641)
                 .background(Theme.canvas)
         } else {
-            ConversationWorkspace(showComputer: $showComputer)
+            ConversationWorkspace(agentComputerPanels: $agentComputerPanels, groupComputerPanels: $groupComputerPanels)
                 .environmentObject(model.agent)
                 .environmentObject(model.taskChats)
+        }
+    }
+}
+
+private struct ComputerPanelPreferences: RawRepresentable {
+    private var openIDs: Set<UUID> = []
+
+    init() {}
+
+    init?(rawValue: String) {
+        openIDs = Set(rawValue.split(separator: ",").compactMap { UUID(uuidString: String($0)) })
+    }
+
+    var rawValue: String { openIDs.map(\.uuidString).sorted().joined(separator: ",") }
+
+    subscript(id: UUID) -> Bool {
+        get { openIDs.contains(id) }
+        set {
+            if newValue { openIDs.insert(id) }
+            else { openIDs.remove(id) }
         }
     }
 }
@@ -28,33 +49,41 @@ struct ContentView: View {
 private struct ConversationWorkspace: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var taskChats: TaskChats
-    @Binding var showComputer: Bool
+    @Binding var agentComputerPanels: ComputerPanelPreferences
+    @Binding var groupComputerPanels: ComputerPanelPreferences
     @State private var showSettings = false
     @State private var takeOverSandbox = false
-    @State private var openTaskComputerID: UUID?
     @State private var expandedTaskComputer: TaskComputerID?
     /// The computer's screen fills the window: sidebar, chat and context are hidden.
     @State private var maximized = false
 
     private var showsTask: Bool { taskChats.selectedID != nil }
-    private var showsAgentComputer: Bool { showComputer && !showsTask }
+    private var showsAgentComputer: Bool { !showsTask && agentComputerPanels[model.selectedAgentID] }
+    private var agentComputerVisibility: Binding<Bool> {
+        let id = model.selectedAgentID
+        return Binding(get: { agentComputerPanels[id] }, set: { agentComputerPanels[id] = $0 })
+    }
+
     private var taskComputerRoom: TaskChatRoom? {
-        guard let id = taskChats.selectedID, openTaskComputerID == id else { return nil }
+        guard let id = taskChats.selectedID, groupComputerPanels[id] else { return nil }
         return taskChats.rooms.first { $0.id == id }
     }
 
     private var taskComputerVisibility: Binding<Bool> {
-        Binding(get: { taskComputerRoom != nil }, set: { visible in
-            if !visible, let roomID = openTaskComputerID { model.releaseGroupComputerControl(in: roomID) }
-            openTaskComputerID = visible ? taskChats.selectedID : nil
-            if !visible { expandedTaskComputer = nil }
+        guard let id = taskChats.selectedID else { return .constant(false) }
+        return Binding(get: { groupComputerPanels[id] }, set: { visible in
+            groupComputerPanels[id] = visible
+            if !visible {
+                model.releaseGroupComputerControl(in: id)
+                expandedTaskComputer = nil
+            }
         })
     }
 
     var body: some View {
         Group {
             if maximized, showsAgentComputer {
-                ComputerPanel(showComputer: $showComputer, showSettings: $showSettings, maximized: $maximized,
+                ComputerPanel(showComputer: agentComputerVisibility, showSettings: $showSettings, maximized: $maximized,
                               takeOver: $takeOverSandbox)
             } else {
                 layout
@@ -62,11 +91,15 @@ private struct ConversationWorkspace: View {
         }
         .background(Theme.canvas)
         .ignoresSafeArea(.container, edges: .top)
-        .onChange(of: showComputer) { _, open in
+        .onChange(of: showsAgentComputer) { _, open in
             if !open {
                 maximized = false
                 takeOverSandbox = false
             }
+        }
+        .onChange(of: model.selectedAgentID) {
+            maximized = false
+            takeOverSandbox = false
         }
         .onChange(of: model.agent.config.usesLocalComputer) { _, local in
             if !local { takeOverSandbox = false }
@@ -77,12 +110,8 @@ private struct ConversationWorkspace: View {
                 model.reconcileGroupComputerControl(taskComputerRoom?.computers.map(\.id).filter { $0 != .sandbox } ?? [])
             }
         }
-        .onChange(of: showsTask) { _, opened in
-            if opened { showComputer = false }
-        }
         .onChange(of: taskChats.selectedID) { previous, _ in
             if let previous { model.releaseGroupComputerControl(in: previous) }
-            openTaskComputerID = nil
             expandedTaskComputer = nil
         }
         .onChange(of: taskComputerRoom?.computers.map(\.id)) { _, computers in
@@ -92,10 +121,10 @@ private struct ConversationWorkspace: View {
             if let computer { model.reconcileGroupComputerControl([computer]) }
         }
         .onDisappear {
-            if let roomID = openTaskComputerID { model.releaseGroupComputerControl(in: roomID) }
+            if let roomID = taskChats.selectedID { model.releaseGroupComputerControl(in: roomID) }
         }
         .onChange(of: model.sandboxSignInRequest) {
-            if !showsTask { showComputer = true }
+            if !showsTask { agentComputerPanels[model.selectedAgentID] = true }
         }
         .sheet(isPresented: $showSettings) {
             VStack(spacing: 0) {
@@ -125,7 +154,7 @@ private struct ConversationWorkspace: View {
             HSplitView {
                 // Split panes host their own views and reapply the window's title bar inset.
                 ZStack {
-                    ChatView(showComputer: $showComputer)
+                    ChatView(showComputer: agentComputerVisibility)
                         .opacity(showsTask ? 0 : 1)
                         .disabled(showsTask)
                         .allowsHitTesting(!showsTask)
@@ -149,7 +178,7 @@ private struct ConversationWorkspace: View {
                         TaskComputerPanel(room: taskRoom, expandedComputer: $expandedTaskComputer)
                             .id(taskRoom.id)
                     } else if showsAgentComputer {
-                        ComputerPanel(showComputer: $showComputer, showSettings: $showSettings, maximized: $maximized,
+                        ComputerPanel(showComputer: agentComputerVisibility, showSettings: $showSettings, maximized: $maximized,
                                       takeOver: $takeOverSandbox)
                     }
                 }

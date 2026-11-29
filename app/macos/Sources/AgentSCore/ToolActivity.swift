@@ -27,7 +27,11 @@ public enum ToolActivity {
     }
 
     /// A more specific transcript label that keeps raw arguments and results in the details.
-    public static func activityTitle(tool: String, summary: String, detail: String? = nil) -> String {
+    public static func activityTitle(tool: String, summary: String, detail: String? = nil,
+                                     description: String? = nil) -> String {
+        if let description = actionDescription(description, tool: tool, input: detail ?? (description == summary ? "" : summary)) {
+            return description
+        }
         let specific: String?
         switch toolKind(tool) {
         case "bash", "bash-local", "bash_local", "shell", "exec_command", "command_execution",
@@ -49,7 +53,29 @@ public enum ToolActivity {
             specific = nil
         }
         // Free-form provider titles can describe text being typed or include other input values.
-        return specific ?? title(tool: tool, summary: tool, detail: detail)
+        let fallback = title(tool: tool, summary: tool, detail: detail)
+        return specific ?? (fallback == "Use a tool" ? formattedToolName(tool) ?? fallback : fallback)
+    }
+
+    public static func toolLabel(_ tool: String) -> String {
+        let kind = toolKind(tool)
+        if kind.hasPrefix("browser_") { return "Browser" }
+        switch kind {
+        case "bash", "bash-local", "bash_local": return "Bash"
+        case "shell", "exec_command", "command_execution": return "Terminal"
+        case "mac", "mac_command", MacAgent.mcpCommandTool: return "Mac"
+        default: return formattedToolName(tool) ?? "Tool"
+        }
+    }
+
+    private static func formattedToolName(_ tool: String) -> String? {
+        let kind = toolKind(tool)
+        let name = kind.components(separatedBy: "__").last ?? kind
+        guard !["tool", "unknown"].contains(name),
+              name.range(of: #"\A[a-z][a-z0-9_-]{0,39}\z"#, options: .regularExpression) != nil else { return nil }
+        let words = name.split { $0 == "_" || $0 == "-" }
+        guard let first = words.first else { return nil }
+        return first.capitalized + (words.count > 1 ? " " + words.dropFirst().joined(separator: " ") : "")
     }
 
     private static func toolKind(_ tool: String) -> String {
@@ -90,7 +116,8 @@ public enum ToolActivity {
     }
 
     /// A provider may supply prose, but older summaries can also be raw commands, paths or input.
-    private static func providerTitle(_ summary: String, tool: String, detail: String?) -> String? {
+    private static func providerTitle(_ summary: String, tool: String, detail: String?,
+                                      verbs: Set<String> = providerTitleVerbs) -> String? {
         let title = summary.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty, title.count <= 120,
               title.caseInsensitiveCompare(tool) != .orderedSame,
@@ -98,12 +125,32 @@ public enum ToolActivity {
               !title.contains(where: { $0.isNewline || "/\\`$;|<>={}[]".contains($0) }) else { return nil }
         let words = title.split(whereSeparator: \.isWhitespace)
         guard words.count > 1, words[0].first?.isUppercase == true,
-              providerTitleVerbs.contains(words[0].lowercased()) else { return nil }
+              verbs.contains(words[0].lowercased()) else { return nil }
         let punctuation = CharacterSet(charactersIn: ".,!?")
         guard !words.dropFirst().contains(where: {
             $0.trimmingCharacters(in: punctuation).contains(".") || $0.hasPrefix("-")
         }) else { return nil }
         return title
+    }
+
+    /// Model descriptions are display metadata. Keep sensitive inputs in the expanded details.
+    private static func actionDescription(_ description: String?, tool: String, input: String) -> String? {
+        guard let description, description.utf8.count <= 240 else { return nil }
+        let kind = toolKind(tool)
+        let sensitive = #"(?i)(?:password|passwd|passphrase|credential|secret|authorization|(?:api|private)[ _-]?key|token|cookie|clipboard)"#
+        let entersText = #"(?i)(?:\b(?:mac|web|ui)\s+(?:type|fill)\b|\bxdotool\s+type\b)"#
+        guard !kind.hasSuffix("_type"), !kind.hasSuffix("_fill"),
+              !["computer_act", "desk", "gui_plan"].contains(kind),
+              kind.range(of: sensitive, options: .regularExpression) == nil,
+              input.range(of: sensitive, options: .regularExpression) == nil,
+              input.range(of: entersText, options: .regularExpression) == nil else { return nil }
+        let text = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !["run a terminal command", "run a command", "use a tool"].contains(text.lowercased()),
+              !text.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+              text.range(of: sensitive, options: .regularExpression) == nil,
+              text.range(of: #"[@\"']|[A-Za-z0-9_-]{25,}|\b[0-9]{6,}\b"#, options: .regularExpression) == nil,
+              let first = text.first else { return nil }
+        return providerTitle(first.uppercased() + text.dropFirst(), tool: tool, detail: input, verbs: actionDescriptionVerbs)
     }
 
     private static func sameAction(_ title: String, _ fallback: String?) -> Bool {
@@ -116,6 +163,12 @@ public enum ToolActivity {
         "list", "look", "navigate", "open", "press", "read", "review", "scroll", "search",
         "select", "switch", "take", "type", "wait",
     ]
+
+    private static let actionDescriptionVerbs = providerTitleVerbs.subtracting(["enter", "type"]).union([
+        "analyze", "build", "calculate", "compare", "compile", "confirm", "connect", "copy", "create", "download",
+        "edit", "evaluate", "export", "fetch", "filter", "generate", "install", "measure", "parse", "prepare",
+        "remove", "rename", "replace", "request", "run", "save", "start", "test", "update", "validate", "verify", "write",
+    ])
 
     private static func commandTitle(_ source: String, wrapped: Bool = false) -> String? {
         let command = source.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -237,7 +290,14 @@ public enum ToolActivity {
             return "Run \(command)"
         case "pytest": return "Run Python tests"
         case "python", "python3":
-            return Array(arguments.prefix(2)) == ["-m", "pytest"] ? "Run Python tests" : nil
+            return Array(arguments.prefix(2)) == ["-m", "pytest"] ? "Run Python tests" : "Run Python"
+        case "node": return "Run Node.js"
+        case "jq": return "Process JSON with jq"
+        case "sed", "awk": return "Process text with \(command)"
+        case "head", "tail": return "Read part of a file"
+        case "stat": return "Inspect file metadata"
+        case "diff": return "Compare files"
+        case "sort", "uniq": return "Process lines with \(command)"
         case "cargo":
             if first == "test" { return "Run Rust tests" }
             if first == "build" { return "Build a Rust project" }

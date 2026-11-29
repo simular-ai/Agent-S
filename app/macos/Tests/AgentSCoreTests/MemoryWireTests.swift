@@ -118,6 +118,51 @@ struct MemoryWireTests {
         #expect(completion.operations == nil)
     }
 
+    @Test func startsASeparateReplyWhenTheSameStreamIDResumesAfterActivity() throws {
+        var wire = MemoryWire()
+        let tool = ClaudeEvent.toolCall(id: "call", name: "Read", summary: "Read a file")
+        let result = ClaudeEvent.toolResult(id: "call", output: "Test output", isError: false)
+        #expect(wire.consume(.textDelta(id: "same", text: "Checking")) == [.textDelta(id: "same", text: "Checking")])
+        #expect(wire.consume(tool) == [tool])
+        #expect(wire.consume(.textSnapshot(id: "same", text: "Checking.")) == [.textDelta(id: "same", text: ".")])
+
+        let resumed = wire.consume(.textDelta(id: "same", text: "Found "))
+        guard case let .textDelta(replyID, text) = try #require(resumed.first) else { Issue.record("Expected a delta"); return }
+        #expect(resumed.count == 1 && replyID != "same" && text == "Found ")
+        #expect(wire.consume(result) == [result])
+        #expect(wire.consume(.textDelta(id: "same", text: "it")) == [.textDelta(id: replyID, text: "it")])
+        #expect(wire.consume(.textSnapshot(id: "same", text: "Found the file.")) ==
+                [.textSnapshot(id: replyID, text: "Found the file.")])
+        #expect(wire.finish().events.isEmpty)
+    }
+
+    @Test func doesNotExposeAnUnfinishedTrailerWhenAnIDIsReusedAfterActivity() {
+        var wire = MemoryWire()
+        let markers = markers(in: wire)
+        let tool = ClaudeEvent.toolCall(id: "call", name: "Read", summary: "Read a file")
+        #expect(wire.consume(.textDelta(id: "same", text: "Checking." + markers.open.prefix(10))) ==
+                [.textDelta(id: "same", text: "Checking.")])
+        #expect(wire.consume(tool) == [tool])
+        let privateSuffix = String(markers.open.dropFirst(10)) + #"{"operations":[]}"# + markers.close
+        #expect(wire.consume(.textDelta(id: "same", text: privateSuffix)).isEmpty)
+        #expect(wire.finish().operations == nil)
+    }
+
+    @Test func letsAReplyReuseTheIDAfterACompletedTrailerAndTool() throws {
+        var wire = MemoryWire()
+        let markers = markers(in: wire)
+        let tool = ClaudeEvent.toolCall(id: "call", name: "Read", summary: "Read a file")
+        let prior = #"{"operations":[{"op":"add","kind":"decision","text":"Earlier."}]}"#
+        let final = #"{"operations":[{"op":"add","kind":"decision","text":"Later."}]}"#
+        #expect(wire.consume(.textDelta(id: "same", text: "Checking." + markers.open + prior + markers.close)) ==
+                [.textDelta(id: "same", text: "Checking.")])
+        #expect(wire.consume(tool) == [tool])
+        let resumed = wire.consume(.textDelta(id: "same", text: "Done." + markers.open + final + markers.close))
+        guard case let .textDelta(replyID, text) = try #require(resumed.first) else { Issue.record("Expected a delta"); return }
+        #expect(resumed.count == 1 && replyID != "same" && text == "Done.")
+        #expect(wire.finish().operations == [.add(kind: .decision, text: "Later.")])
+    }
+
     @Test func showsTheReplyAfterSteeringPastAnEarlierMemoryTrailer() {
         var wire = MemoryWire()
         let markers = markers(in: wire)

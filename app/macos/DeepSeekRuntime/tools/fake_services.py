@@ -34,8 +34,11 @@ class Model(http.server.BaseHTTPRequestHandler):
 
         if messages[-1]['role'] == 'user' and 'use tool' in text:
             name = request['tools'][0]['function']['name']
+            chunk({'role': 'assistant', 'content': 'I will run the synthetic command.'})
             chunk({'role': 'assistant', 'tool_calls': [{'index': 0, 'id': 'call_1', 'type': 'function',
-                   'function': {'name': name, 'arguments': json.dumps({'command': 'echo synthetic'})}}]})
+                   'function': {'name': name, 'arguments': json.dumps({
+                       'command': 'echo synthetic', 'description': 'Run the synthetic command',
+                   })}}]})
             chunk({}, 'tool_calls')
         elif messages[-1]['role'] == 'user' and 'go slow' in text:
             for word in ['Working ', 'slowly ', 'now.']:
@@ -76,8 +79,12 @@ class MCP(http.server.BaseHTTPRequestHandler):
                                'capabilities': {'tools': {}}, 'serverInfo': {'name': 'Synthetic', 'version': '1'}}
         elif method == 'tools/list':
             reply['result'] = {'tools': [{'name': 'mac_command', 'description': 'Run a command.',
-                                          'inputSchema': {'type': 'object', 'properties': {'command': {'type': 'string'}},
-                                                          'required': ['command']}}]}
+                                          'inputSchema': {
+                                              'type': 'object',
+                                              'properties': {'command': {'type': 'string'},
+                                                             'description': {'type': 'string'}},
+                                              'required': ['command'],
+                                          }}]}
         elif method == 'tools/call':
             reply['result'] = {'content': [{'type': 'text', 'text': 'synthetic output'}], 'isError': False}
         else:

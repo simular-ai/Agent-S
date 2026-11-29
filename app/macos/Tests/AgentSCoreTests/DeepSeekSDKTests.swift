@@ -35,6 +35,15 @@ struct DeepSeekSDKProjectionTests {
             ["message": ["content": [["type": "text", "text": "A subagent."]]]])).isEmpty)
     }
 
+    @Test func carriesTheMacCommandDescriptionSeparatelyFromTheCommand() {
+        var projection = DeepSeekSDKProjection(sessionId: "session-a")
+        #expect(projection.consume(method: "session.event", params: event("session-a", "tool/call",
+            ["callId": "call_1", "name": "mcp__agent_s__mac_command",
+             "arguments": #"{"command":"ls","description":"List workspace files"}"#])) ==
+            [.toolCall(id: "call_1", name: "mcp__agent_s__mac_command", summary: "ls", detail: "ls",
+                       description: "List workspace files")])
+    }
+
     @Test func prefersLiveTextFromThePlugin() {
         var projection = DeepSeekSDKProjection(sessionId: "session-a")
         #expect(projection.consume(method: "agent_s/stream",
@@ -200,7 +209,13 @@ struct DeepSeekSDKRuntimeTests {
         let session = DeepSeekSDKProfile.newSessionID()
         let first = try await runtime.turn(session, ["Please use tool"])
         #expect(first.failure == nil)
-        #expect(first.events.contains { if case let .toolCall(_, name, _, _) = $0 { name == "mcp__agent_s__mac_command" } else { false } })
+        let narration = try #require(first.events.firstIndex {
+            if case let .textSnapshot(_, text) = $0 { text == "I will run the synthetic command." } else { false }
+        })
+        let toolCall = try #require(first.events.firstIndex(of:
+            .toolCall(id: "call_1", name: "mcp__agent_s__mac_command", summary: "echo synthetic",
+                      detail: "echo synthetic", description: "Run the synthetic command")))
+        #expect(narration < toolCall)
         #expect(first.events.contains { if case let .toolResult(_, output, false) = $0 { output == "synthetic output" } else { false } })
 
         let clock = ContinuousClock()

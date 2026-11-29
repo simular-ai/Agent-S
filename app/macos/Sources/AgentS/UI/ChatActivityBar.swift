@@ -35,7 +35,7 @@ struct ChatActivityBar: View {
             Button { expanded.toggle() } label: {
                 HStack(spacing: 8) {
                     statusIcon(status).frame(width: 14, height: 16)
-                    Text(status.title).font(.callout.weight(.medium)).lineLimit(1)
+                    Text(status.title).font(.callout.weight(.medium)).lineLimit(1).help(status.title)
                     Spacer(minLength: 0)
                     if let count = status.count {
                         Text(count).font(.caption).foregroundStyle(.secondary).fixedSize()
@@ -135,12 +135,17 @@ struct ChatActivitySteps: View {
             let open = expandedStepSelection == item.id
             let active = !done && isCurrentTurnRunning
             let status = failed ? "Failed" : done ? "Completed" : active ? "Running" : "Unfinished"
+            let label = ToolActivity.toolLabel(name)
+            let toolLabel = !label.isEmpty && title.caseInsensitiveCompare(label) != .orderedSame ? label : nil
             let symbol = failed ? "exclamationmark.circle" : done ? "checkmark" : active ? "circle.dotted" : "clock"
             Button { expandedStepSelection = open ? nil : item.id } label: {
                 HStack(spacing: 8) {
                     Image(systemName: symbol).font(.caption).frame(width: 14)
                         .foregroundStyle(failed ? Color.red : .secondary)
-                    Text(title).font(.callout).lineLimit(1)
+                    Text(title).font(.callout).lineLimit(1).layoutPriority(1).help(title)
+                    if let toolLabel {
+                        Text(toolLabel).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
                     Spacer(minLength: 0)
                     if failed || !done {
                         Text(status).font(.caption).foregroundStyle(failed ? Color.red : .secondary).fixedSize()
@@ -154,7 +159,7 @@ struct ChatActivitySteps: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(title)
-            .accessibilityValue(status)
+            .accessibilityValue(toolLabel.map { "\($0), \(status)" } ?? status)
             .accessibilityHint(open ? "Hide step details" : "Show step details")
 
             if open {
@@ -192,6 +197,6 @@ struct ChatActivitySteps: View {
 extension ChatItem {
     var activityStepTitle: String? {
         guard case let .step(name, _, _, _) = kind else { return nil }
-        return ToolActivity.activityTitle(tool: name, summary: text, detail: toolInput)
+        return ToolActivity.activityTitle(tool: name, summary: text, detail: toolInput, description: toolDescription)
     }
 }
