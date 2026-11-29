@@ -27,7 +27,7 @@ Use **WinUI 3 with the Windows App SDK**, Microsoft's recommended native Windows
 - [WinUI documentation](https://learn.microsoft.com/en-us/windows/apps/winui)
 - [Windows App SDK releases](https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/downloads)
 
-WPF is a reasonable mature alternative, but there is no existing .NET UI to preserve here. Avalonia is useful when sharing the UI across platforms; Agent S already has a native SwiftUI app and this request is for native Windows. This PR uses the current stable Windows App SDK 2.7.0 and .NET 10, pinned in the project and SDK selection respectively.
+WPF is a reasonable mature alternative, but there is no existing .NET UI to preserve here. Avalonia is useful when sharing the UI across platforms; Agent S already has a native SwiftUI app and this request is for native Windows. The app uses Windows App SDK 2.7.0 and bundles .NET 8. Builds use the .NET 10 SDK for C# 14.
 
 ## Set up the Private computer
 
@@ -124,7 +124,7 @@ The computer panel shows screenshots and offers **Open computer**, **Wake box**,
 
 ## Build
 
-Use Windows 11 x64, Visual Studio with the **WinUI application development** workload and the **.NET 10 SDK**. Windows App SDK/WebView/native build tooling must be available on the machine. From the repository root:
+Use Windows 11 x64, Visual Studio with the **WinUI application development** workload and the **.NET 10 SDK**. Install the **.NET 8 runtime** to run the core contract checks. Windows App SDK/WebView/native build tooling must be available on the machine. From the repository root:
 
 ```powershell
 dotnet run --project app/windows/AgentS.Core.Tests -c Release
@@ -143,7 +143,7 @@ To use Sai, add a key from [Sai API keys](https://platform.simular.ai/api-keys) 
 
 Publishing must preserve `resources.pri`. The project invokes the SDK’s `GenerateProjectPriFile` target before resolving publish output and names the application index `resources.pri`; without it, compilation can pass while startup fails to locate `MainWindow.xaml`. CI checks the published index and launches the actual executable to catch this regression. Startup diagnostics are opt-in via `AGENT_S_STARTUP_DIAGNOSTICS` for the credential-free smoke run; they do not handle or hide the failure.
 
-The dependency-free core contract checks also run on Linux/macOS with .NET 10. They use a fake HTTP transport, not a production account, and do not establish live API or UI correctness.
+The core contract checks also run on Linux/macOS with the .NET 10 SDK and .NET 8 runtime. They use a fake HTTP transport, not a production account, and do not establish live API or UI correctness.
 
 ## Route to feature parity
 
