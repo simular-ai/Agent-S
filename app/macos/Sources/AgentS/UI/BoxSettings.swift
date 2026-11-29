@@ -8,7 +8,11 @@ struct BoxSettings: View {
 
     var body: some View {
         Section("Simular Box") {
-            if showKey || !model.hasBoxKey { KeySetup.box(model) }
+            if let endpoint = model.agent.config.endpoint {
+                EndpointKeySettings(endpoint: endpoint, hasKey: model.hasSelectedBoxKey).id(endpoint)
+            } else if showKey || !model.hasBoxKey {
+                KeySetup.box(model)
+            }
             TextField("Box", text: $model.boxName, prompt: Text("Default Simular Box"))
             Text("The harness uses only your Box’s browser, shell, and files.")
                 .font(.caption).foregroundStyle(.secondary)

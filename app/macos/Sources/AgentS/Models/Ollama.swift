@@ -105,6 +105,15 @@ struct Ollama {
 
     /// Installed variants can have different capabilities from the public model with the same name.
     static func inputCapability(for name: String) async -> ModelInputCapability? {
+        guard let capabilities = await completionCapabilities(for: name) else { return nil }
+        return capabilities.contains("vision") || capabilities.contains("audio") ? .multimodal : .textOnly
+    }
+
+    static func acceptsImages(for name: String) async -> Bool {
+        await completionCapabilities(for: name)?.contains("vision") == true
+    }
+
+    private static func completionCapabilities(for name: String) async -> [String]? {
         var request = URLRequest(url: base.appendingPathComponent("api/show"))
         request.httpMethod = "POST"
         request.timeoutInterval = 5
@@ -115,7 +124,7 @@ struct Ollama {
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let capabilities = json["capabilities"] as? [String],
               capabilities.contains("completion") else { return nil }
-        return capabilities.contains("vision") || capabilities.contains("audio") ? .multimodal : .textOnly
+        return capabilities
     }
 
     /// Pulls a model, reporting Ollama's status and the fraction of reported bytes downloaded.

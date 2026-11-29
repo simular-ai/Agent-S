@@ -10,7 +10,8 @@ final class AppUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
     private var isInstallingUpdate = false
 
     // Developer builds can run from source without a release key or feed.
-    let isConfigured = Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") is String
+    let isConfigured = !AppIdentity.isDevelopment
+        && Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") is String
         && Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") is String
 
     func start() {

@@ -3,6 +3,7 @@ import Foundation
 /// Executes only commands already approved by Agent S. One instance belongs to one turn.
 @MainActor
 final class HarnessMacCommand {
+    private let screenOwner = UUID().uuidString
     private var process: Process?
     private var stopped = false
 
@@ -16,7 +17,8 @@ final class HarnessMacCommand {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/bash")
         process.arguments = ["-c", command]
-        process.environment = ["HOME": home.path, "PATH": MacAccess.path, "TMPDIR": temporary.path]
+        process.environment = ["HOME": home.path, "PATH": MacAccess.path, "TMPDIR": temporary.path,
+                               "AGENT_S_TURN": screenOwner]
         process.currentDirectoryURL = home
         process.standardInput = FileHandle.nullDevice
         let pipe = Pipe()

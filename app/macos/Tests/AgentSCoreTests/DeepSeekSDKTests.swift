@@ -10,6 +10,12 @@ private func event(_ session: String, _ type: String, _ data: [String: Any] = [:
 
 @Suite("DeepSeek SDK events")
 struct DeepSeekSDKProjectionTests {
+    @Test func onlyExplicitImageModalitiesEnableVision() {
+        #expect(ModelInputCapability.imageInput(in: ["text", "image"]) == true)
+        #expect(ModelInputCapability.imageInput(in: ["text", "audio", "file"]) == false)
+        #expect(ModelInputCapability.imageInput(in: nil) == nil)
+    }
+
     @Test func projectsToolActivityTextAndUsageForItsSessionOnly() {
         var projection = DeepSeekSDKProjection(sessionId: "session-a")
         #expect(projection.consume(method: "session.event", params: event("session-a", "tool/call",
@@ -80,6 +86,14 @@ struct DeepSeekSDKTurnTrackerTests {
         #expect(tracker.isFinished)
         #expect(tracker.failure == "The model is unavailable.")
     }
+
+    @Test func reportsTheModelOutputLimitInSDKAndGuestTurns() {
+        var tracker = DeepSeekSDKTurnTracker(sessionId: "s")
+        tracker.observe(method: "session.event", params: event("s", "turn/end", ["reason": ["kind": "max-tokens"]]))
+        #expect(tracker.failure == DeepSeekStream.outputLimitMessage)
+        #expect(DeepSeekStream.parse(line: #"{"type":"final","reason":{"kind":"max-tokens"}}"#)
+                 == [.finished(result: DeepSeekStream.outputLimitMessage, isError: true, costUSD: nil)])
+    }
 }
 
 /// Drives the vendored runtime end to end with synthetic model and MCP servers. Runs when
@@ -98,17 +112,19 @@ struct DeepSeekSDKRuntimeTests {
         var notifications: AsyncStream<(String, DeepSeekJSON)>.Iterator
 
         /// Sends prompts on `session` (later ones while the first runs) and collects its events.
-        mutating func turn(_ session: String, _ prompts: [String]) async throws -> (events: [ClaudeEvent], failure: String?) {
+        mutating func turn(_ session: String, _ prompts: [String], images: [DeepSeekPromptImage] = []) async throws
+            -> (events: [ClaudeEvent], failure: String?) {
             var tracker = DeepSeekSDKTurnTracker(sessionId: session)
             var projection = DeepSeekSDKProjection(sessionId: session)
             var events: [ClaudeEvent] = []
             var queued = prompts
-            func send(_ text: String) async throws {
+            func send(_ text: String, images: [DeepSeekPromptImage] = []) async throws {
+                let content = [["type": "text", "text": text]] + images.map(\.contentBlock)
                 let result = try await connection.request("session/prompt", params: [
-                    "sessionId": session, "contentBlocks": [["type": "text", "text": text]]])
+                    "sessionId": session, "contentBlocks": content])
                 tracker.expect(messageId: try #require(result.object["messageId"] as? String))
             }
-            try await send(queued.removeFirst())
+            try await send(queued.removeFirst(), images: images)
             while !tracker.isFinished, let (method, params) = await notifications.next() {
                 if method == "agent_s/exit" { throw DeepSeekRPCConnection.Exited(status: connection.status!) }
                 if tracker.observe(method: method, params: params.object), !queued.isEmpty {
@@ -126,16 +142,25 @@ struct DeepSeekSDKRuntimeTests {
         let installation = URL(fileURLWithPath: ProcessInfo.processInfo.environment["AGENT_S_DSH_RUNTIME"]!)
         let home = root.appendingPathComponent(UUID().uuidString)
         let work = root.appendingPathComponent("work"), sessions = root.appendingPathComponent("sessions")
-        for folder in [home, work, sessions] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let attachmentsHome = root.appendingPathComponent("attachments")
+        for folder in [home, work, sessions, attachmentsHome] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
         let patch = home.appendingPathComponent("tools.patch.yml")
-        try DeepSeekMacProfile.patch.write(to: patch, atomically: true, encoding: .utf8)
+        try DeepSeekMacProfile.patch(acceptsImages: true).write(to: patch, atomically: true, encoding: .utf8)
         try DeepSeekStreamingPlugin.source.write(to: home.appendingPathComponent(DeepSeekStreamingPlugin.filename),
                                                  atomically: true, encoding: .utf8)
+        let limits = ModelTokenLimits.resolve(ModelTokenLimits(contextTokens: 32_768, outputTokens: 16_384),
+                                              for: .openAICompatible)
+        let headroom = DeepSeekSDKProfile.compactionHeadroom(contextTokens: limits.contextTokens,
+                                                           outputTokens: limits.outputTokens)
         let environment = [
             "HOME": home.path, "DSH_HOME": home.path, "DSH_AGENTS_HOME": home.path, "PATH": "/usr/bin:/bin",
+            "AGENT_S_DSH_ATTACHMENT_HOME": attachmentsHome.path,
             "DSH_TELEMETRY_MODE": "DISABLED", "AGENT_S_SDK": "1",
             "AGENT_S_MODEL": "synthetic/model", "AGENT_S_MODEL_URL": "http://127.0.0.1:\(services["model"]!)/v1",
-            "AGENT_S_MODEL_TOKEN": "synthetic-key", "AGENT_S_MODEL_CONTEXT": "100000", "AGENT_S_MODEL_OUTPUT": "4096",
+            "AGENT_S_MODEL_TOKEN": "synthetic-key", "AGENT_S_MODEL_CONTEXT": String(limits.contextTokens),
+            "AGENT_S_MODEL_OUTPUT": String(limits.outputTokens), "AGENT_S_DSH_HEADROOM": String(headroom),
             "AGENT_S_MAC_URL": "http://127.0.0.1:\(services["mcp"]!)/mcp", "AGENT_S_MAC_AUTHORIZATION": "Bearer synthetic",
             "AGENT_S_DSH_SESSIONS": sessions.path, "DSH_SYSTEM_PROMPT": "You are a synthetic test agent.",
         ].merging(extra) { _, value in value }
@@ -149,7 +174,8 @@ struct DeepSeekSDKRuntimeTests {
         ) { method, params in inbox.continuation.yield((method, params)) }
         try connection.start()
         _ = try await connection.request("initialize", params: [
-            "cwd": work.path, "provider": DeepSeekSDKProfile.provider, "model": "synthetic/model", "maxTokens": 4096])
+            "cwd": work.path, "provider": DeepSeekSDKProfile.provider, "model": "synthetic/model",
+            "maxTokens": limits.outputTokens])
         return Runtime(connection: connection, notifications: inbox.stream.makeAsyncIterator())
     }
 
@@ -186,6 +212,12 @@ struct DeepSeekSDKRuntimeTests {
         let steered = try await runtime.turn(session, ["Please go slow", "Add detail"])
         #expect(steered.events.contains { if case let .textSnapshot(_, text) = $0 { text.contains("Add detail") } else { false } })
 
+        let png = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFElEQVR4nGP4z8DAAMIM////ZwAAHu8E/KPItPcAAAAASUVORK5CYII="))
+        let picture = DeepSeekPromptImage(mimeType: "image/png", data: png, name: "test.png")
+        let vision = try await runtime.turn(session, ["Please verify image input."], images: [picture])
+        #expect(vision.failure == nil)
+        #expect(vision.events.contains { if case let .textSnapshot(_, text) = $0 { text.contains("Image data received.") } else { false } })
+
         // Stop has no protocol method: the runtime exits on SIGTERM and a new one resumes.
         runtime.connection.terminate()
         let stopped = await runtime.connection.waitForExit()
@@ -195,6 +227,11 @@ struct DeepSeekSDKRuntimeTests {
         _ = try await resumed.connection.request("session/resume", params: ["sessionId": session])
         let after = try await resumed.turn(session, ["After resume"])
         #expect(after.failure == nil)
+        let imageAfterResume = try await resumed.turn(session, ["Please verify image input from earlier."])
+        #expect(imageAfterResume.failure == nil)
+        #expect(imageAfterResume.events.contains {
+            if case let .textSnapshot(_, text) = $0 { text.contains("Image data received.") } else { false }
+        })
         await #expect(throws: DeepSeekRPCConnection.RPCError.self) {
             _ = try await resumed.connection.request("session/resume", params: ["sessionId": DeepSeekSDKProfile.newSessionID()])
         }

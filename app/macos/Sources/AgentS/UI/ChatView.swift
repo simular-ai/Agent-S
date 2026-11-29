@@ -11,7 +11,7 @@ struct ChatView: View {
     @Binding var showComputer: Bool
     @State private var drafts: [UUID: String] = [:]
     @State private var draftMentions: [UUID: DraftMention] = [:]
-    @State private var attachmentDrafts: [UUID: AttachmentDraft] = [:]
+    @State private var attachmentDrafts: [UUID: ComposerAttachmentDraft] = [:]
     @State private var attachmentPickerConversation: UUID?
     @State private var showsAttachmentPicker = false
     @State private var isFileDropTargeted = false
@@ -23,6 +23,7 @@ struct ChatView: View {
     @State private var transcriptViewport: CGSize?
     @State private var showsOpenRouterCatalog = false
     @State private var showsOpenRouterSettings = false
+    @State private var showsCustomModelSettings = false
     @State private var showsOllamaCatalog = false
 
     private enum TranscriptAnchor: Hashable {
@@ -47,22 +48,11 @@ struct ChatView: View {
         }
     }
 
-    private struct AttachmentDraft {
-        var files: [ComposerFile] = []
-        var pendingDrops = 0
-        var error: String?
-
-        mutating func append(_ file: ComposerFile) {
-            guard !files.contains(where: { $0.url.standardizedFileURL == file.url.standardizedFileURL }) else { return }
-            files.append(file)
-        }
-    }
-
     private static let nearBottom: CGFloat = 40
 
     var body: some View {
         chat
-            .task(id: "\(agent.id)-\(model.harness.rawValue)-\(model.hasSaiKey)") {
+            .task(id: "\(agent.id)-\(model.harness.rawValue)-\(model.saiKeyRevision)") {
                 if model.harness == .sai { await model.refreshSai() }
             }
             .task(id: model.shouldCheckOllamaForChat ? agent.id : nil) {
@@ -100,6 +90,18 @@ struct ChatView: View {
                     .padding(12)
                 }
                 .frame(width: 520, height: 420)
+            }
+            .sheet(isPresented: $showsCustomModelSettings) {
+                VStack(spacing: 0) {
+                    Form { OpenAICompatibleSettings() }.formStyle(.grouped)
+                    Divider()
+                    HStack {
+                        Spacer()
+                        Button("Done") { showsCustomModelSettings = false }.keyboardShortcut(.defaultAction)
+                    }
+                    .padding(12)
+                }
+                .frame(width: 520, height: 400)
             }
             .fileImporter(isPresented: $showsAttachmentPicker, allowedContentTypes: [.data],
                           allowsMultipleSelection: true, onCompletion: attachPickedFiles)
@@ -293,7 +295,7 @@ struct ChatView: View {
 
     private var headerModelName: String {
         let identifier = model.activeModel
-        if model.harness == .sai, let name = model.saiModels.first(where: { $0.id == identifier })?.name {
+        if model.harness == .sai, let name = model.selectedSaiModels.first(where: { $0.id == identifier })?.name {
             return name
         }
         if model.provider == .openRouter, let name = model.openRouterModels.first(where: { $0.id == identifier })?.name,
@@ -313,10 +315,8 @@ struct ChatView: View {
     }
 
     private func approvalMenu(compact: Bool) -> some View {
-        let enabled = agent.autoApproveActions
         let asksBeforeTasks = model.computer == .box
         let askTitle = asksBeforeTasks ? "Ask before each task" : "Ask for approval"
-        let mode = enabled ? "Auto-approve" : askTitle
         let scope = if model.harness == .sai {
             "Applies when a new Sai task starts."
         } else if asksBeforeTasks {
@@ -324,44 +324,11 @@ struct ChatView: View {
         } else {
             "Controls whether to ask before Mac actions."
         }
-        return Menu {
-            Picker("Approvals", selection: Binding(
-                get: { agent.autoApproveActions },
-                set: { agent.setAutoApproveActions($0) }
-            )) {
-                Text(askTitle).tag(false)
-                Text("Auto-approve").tag(true)
-            }
-            .pickerStyle(.inline)
-        } label: {
-            headerMenuLabel(compact ? nil : (enabled ? "Auto-approve" : "Ask first"),
-                            icon: enabled ? "checkmark.shield" : "shield", active: enabled, compact: compact)
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .modifier(ChatButtonHover())
+        return ChatApprovalMenu(enabled: Binding(
+            get: { agent.autoApproveActions },
+            set: { agent.setAutoApproveActions($0) }
+        ), askTitle: askTitle, scope: scope, compact: compact)
         .disabled(agent.isStopping)
-        .accessibilityLabel("Approvals")
-        .accessibilityValue(mode)
-        .help("\(mode)\n\(scope)")
-    }
-
-    private func headerMenuLabel(_ title: String?, icon: String, active: Bool = false, compact: Bool) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: icon).font(.caption.weight(.semibold))
-            if let title {
-                Text(title).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.tail)
-            }
-            Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
-        }
-        .foregroundStyle(Color.primary)
-        .frame(height: 16)
-        .padding(.horizontal, compact ? 8 : 12)
-        .padding(.vertical, 8)
-        .background(active ? Theme.bubble : Theme.card, in: Capsule())
-        .overlay { Capsule().strokeBorder(Theme.hairline).allowsHitTesting(false) }
-        .contentShape(Capsule())
     }
 
     /// Picks the harness, provider and model for the next message.
@@ -376,16 +343,16 @@ struct ChatView: View {
             }
             if model.harness == .sai {
                 Section("Sai computer") {
-                    ForEach(model.saiMachines) { machine in
+                    ForEach(model.selectedSaiMachines) { machine in
                         Button { model.saiMachine = machine.id } label: {
                             let name = machine.name + (machine.online ? "" : " (offline)")
                             if machine.id == model.saiMachine { Label(name, systemImage: "checkmark") } else { Text(name) }
                         }
                     }
-                    if model.saiMachines.isEmpty { Text(model.hasSaiKey ? "No Sai computers" : "Add your Sai key in Settings") }
+                    if model.selectedSaiMachines.isEmpty { Text(model.hasSelectedSaiKey ? "No Sai computers" : "Add your Sai key in Settings") }
                 }
                 Section("Sai model · relative credit cost") {
-                    ForEach(model.saiModels.filter(\.allowed)) { choice in
+                    ForEach(model.selectedSaiModels.filter(\.allowed)) { choice in
                         Button { model.saiModel = choice.id } label: {
                             let title = choice.optionTitle()
                             if choice.id == model.saiModel { Label(title, systemImage: "checkmark") } else { Text(title) }
@@ -399,7 +366,12 @@ struct ChatView: View {
                         Text(model.provider.displayName)
                     } else {
                         ForEach(model.availableProviders) { choice in
-                            Button { model.provider = choice } label: {
+                            Button {
+                                model.provider = choice
+                                if model.provider == .openAICompatible, !model.hasCustomModelKey {
+                                    showsCustomModelSettings = true
+                                }
+                            } label: {
                                 if choice == model.provider { Label(choice.displayName, systemImage: "checkmark") } else { Text(choice.displayName) }
                             }
                         }
@@ -425,6 +397,9 @@ struct ChatView: View {
                         }
                         Button("OpenRouter settings…") { showsOpenRouterSettings = true }
                         Toggle("Request Zero Data Retention (ZDR)", isOn: $model.openRouterRequiresZDR)
+                    } else if model.provider == .openAICompatible {
+                        if let custom = model.customModel { Text(custom.model) }
+                        Button("Configure connection…") { showsCustomModelSettings = true }
                     } else if let notice = model.provider.accountDataNotice {
                         Text("Automatic")
                         if let billing = model.provider.accountBillingLabel { Text(billing) }
@@ -433,7 +408,7 @@ struct ChatView: View {
                 }
             }
         } label: {
-            headerMenuLabel(title, icon: model.privacy.location.symbol, compact: compact)
+            ChatHeaderMenuLabel(title: title, icon: model.privacy.location.symbol, compact: compact)
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
@@ -539,7 +514,7 @@ struct ChatView: View {
         !draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private var attachmentDraft: AttachmentDraft { attachmentDrafts[agent.handoffConversationID] ?? AttachmentDraft() }
+    private var attachmentDraft: ComposerAttachmentDraft { attachmentDrafts[agent.handoffConversationID] ?? ComposerAttachmentDraft() }
 
     private var supportsAttachments: Bool { model.canAttachFiles(to: agent) }
 
@@ -557,7 +532,7 @@ struct ChatView: View {
         guard let conversation = attachmentPickerConversation else { return }
         attachmentPickerConversation = nil
         guard model.agents.contains(where: { $0.handoffConversationID == conversation }) else { return }
-        var draft = attachmentDrafts[conversation] ?? AttachmentDraft()
+        var draft = attachmentDrafts[conversation] ?? ComposerAttachmentDraft()
         switch result {
         case .success(let urls):
             draft.error = nil
@@ -573,21 +548,7 @@ struct ChatView: View {
         guard supportsAttachments else { return false }
         let conversation = agent.handoffConversationID
         var draft = attachmentDraft
-        var handled = false
-        var errorMessage: String?
-        for item in NSPasteboard.general.pasteboardItems ?? [] {
-            do {
-                guard let file = try ComposerFile.clipboardImage(from: item) else { continue }
-                draft.append(file)
-                handled = true
-            } catch CocoaError.fileReadTooLarge {
-                errorMessage = "A clipboard image exceeds the 25 MB attachment limit."
-            } catch {
-                errorMessage = "Couldn’t attach an image from the clipboard."
-            }
-        }
-        guard handled || errorMessage != nil else { return false }
-        draft.error = errorMessage
+        guard draft.appendClipboardImages() else { return false }
         attachmentDrafts[conversation] = draft
         return true
     }
@@ -597,7 +558,7 @@ struct ChatView: View {
         let files = providers.filter(ComposerFile.accepts)
         guard !files.isEmpty else { return false }
         let conversation = agent.handoffConversationID
-        attachmentDrafts[conversation, default: AttachmentDraft()].pendingDrops = files.count
+        attachmentDrafts[conversation, default: ComposerAttachmentDraft()].pendingDrops = files.count
         attachmentDrafts[conversation]?.error = nil
         for item in files {
             ComposerFile.load(from: item) { file in
@@ -915,10 +876,14 @@ struct ChatView: View {
                 Text("Sai works on your Sai computer").font(.title3.weight(.medium))
                 Text("All in one: Sai's agent, model and cloud computer. Nothing runs on this Mac.")
                     .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 420)
-                if !model.hasSaiKey {
-                    Form { KeySetup.sai(model) }.formStyle(.grouped).frame(maxWidth: 480, maxHeight: 200)
-                } else if model.saiMachines.isEmpty {
-                    if let status = model.saiStatus {
+                if !model.hasSelectedSaiKey {
+                    if agent.config.endpoint == nil {
+                        Form { KeySetup.sai(model) }.formStyle(.grouped).frame(maxWidth: 480, maxHeight: 200)
+                    } else {
+                        Text("Add the endpoint key in this agent’s settings.").foregroundStyle(.secondary)
+                    }
+                } else if model.selectedSaiMachines.isEmpty {
+                    if let status = model.selectedSaiStatus {
                         Text(status).font(.callout).foregroundStyle(.red)
                     } else {
                         ProgressView("Finding your Sai computers…").controlSize(.small)
@@ -926,7 +891,7 @@ struct ChatView: View {
                     Button("Try again") { Task { await model.refreshSai() } }
                 } else {
                     Picker("Computer", selection: $model.saiMachine) {
-                        ForEach(model.saiMachines) { Text($0.name + ($0.online ? "" : " (offline)")).tag($0.id) }
+                        ForEach(model.selectedSaiMachines) { Text($0.name + ($0.online ? "" : " (offline)")).tag($0.id) }
                         if model.saiMachine.isEmpty { Text("Choose…").tag("") }
                     }
                     .frame(maxWidth: 320)
@@ -943,9 +908,12 @@ struct ChatView: View {
                 Text("Working on your Simular Box").font(.title3.weight(.medium))
                 Text("The agent runs in this app and uses only your box’s tools.")
                     .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 420)
-                if !model.hasBoxKey || (model.provider == .openRouter && !model.hasOpenRouterKey) {
+                if !model.hasSelectedBoxKey, agent.config.endpoint != nil {
+                    Text("Add the endpoint key in this agent’s settings.").foregroundStyle(.secondary)
+                }
+                if (!model.hasSelectedBoxKey && agent.config.endpoint == nil) || (model.provider == .openRouter && !model.hasOpenRouterKey) {
                     Form {
-                        if !model.hasBoxKey { KeySetup.box(model) }
+                        if !model.hasSelectedBoxKey, agent.config.endpoint == nil { KeySetup.box(model) }
                         if model.provider == .openRouter, !model.hasOpenRouterKey { KeySetup.openRouter(model) }
                     }
                     .formStyle(.grouped).frame(maxWidth: 480, maxHeight: 260)
@@ -953,9 +921,7 @@ struct ChatView: View {
             } else {
                 let usesOpenRouter = model.provider == .openRouter
                 Text(model.privacy.location.displayName).font(.title3.weight(.medium))
-                Text(usesOpenRouter
-                     ? "The sandbox runs on this Mac. OpenRouter processes model requests."
-                     : "The agent works in a Linux VM on this Mac. Open the computer to watch or take over.")
+                Text(sandboxDescription)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 420)
@@ -964,9 +930,20 @@ struct ChatView: View {
                     Form { KeySetup.openRouter(model) }.formStyle(.grouped).frame(maxWidth: 480, maxHeight: 200)
                 }
             }
+            if model.provider == .openAICompatible, !model.hasCustomModelKey {
+                Button("Configure model connection…") { showsCustomModelSettings = true }
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, agent.config.usesLocalComputer ? 24 : 80)
+    }
+
+    private var sandboxDescription: String {
+        switch model.provider {
+        case .openRouter: "The sandbox runs on this Mac. OpenRouter processes model requests."
+        case .openAICompatible: "The sandbox runs on this Mac. Model requests go to your configured endpoint."
+        default: "The agent works in a Linux VM on this Mac. Open the computer to watch or take over."
+        }
     }
 
     private var sandboxStarterPrompts: some View {
@@ -1029,7 +1006,59 @@ struct ChatView: View {
     }
 }
 
-private struct ChatButtonHover: ViewModifier {
+struct ChatApprovalMenu: View {
+    @Binding var enabled: Bool
+    let askTitle: String
+    let scope: String
+    let compact: Bool
+
+    var body: some View {
+        let mode = enabled ? "Auto-approve" : askTitle
+        Menu {
+            Picker("Approvals", selection: $enabled) {
+                Text(askTitle).tag(false)
+                Text("Auto-approve").tag(true)
+            }
+            .pickerStyle(.inline)
+        } label: {
+            ChatHeaderMenuLabel(title: compact ? nil : (enabled ? "Auto-approve" : "Ask first"),
+                                icon: enabled ? "checkmark.shield" : "shield", active: enabled, compact: compact)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .modifier(ChatButtonHover())
+        .accessibilityLabel("Approvals")
+        .accessibilityValue(mode)
+        .help("\(mode)\n\(scope)")
+    }
+}
+
+private struct ChatHeaderMenuLabel: View {
+    let title: String?
+    let icon: String
+    var active = false
+    let compact: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon).font(.caption.weight(.semibold))
+            if let title {
+                Text(title).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.tail)
+            }
+            Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+        }
+        .foregroundStyle(Color.primary)
+        .frame(height: 16)
+        .padding(.horizontal, compact ? 8 : 12)
+        .padding(.vertical, 8)
+        .background(active ? Theme.bubble : Theme.card, in: Capsule())
+        .overlay { Capsule().strokeBorder(Theme.hairline).allowsHitTesting(false) }
+        .contentShape(Capsule())
+    }
+}
+
+struct ChatButtonHover: ViewModifier {
     var tint = Color.primary.opacity(0.09)
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1044,10 +1073,59 @@ private struct ChatButtonHover: ViewModifier {
     }
 }
 
-private struct ComposerFile: Identifiable, Sendable {
+struct ComposerAttachmentDraft {
+    var files: [ComposerFile] = []
+    var pendingDrops = 0
+    var error: String?
+
+    mutating func append(_ file: ComposerFile) {
+        guard !files.contains(where: { $0.url.standardizedFileURL == file.url.standardizedFileURL }) else { return }
+        files.append(file)
+    }
+
+    @MainActor
+    mutating func appendClipboardImages() -> Bool {
+        var handled = false
+        var errorMessage: String?
+        for item in NSPasteboard.general.pasteboardItems ?? [] {
+            do {
+                guard let file = try ComposerFile.clipboardImage(from: item) else { continue }
+                append(file)
+                handled = true
+            } catch CocoaError.fileReadTooLarge {
+                errorMessage = "A clipboard image exceeds the 25 MB attachment limit."
+            } catch {
+                errorMessage = "Couldn’t attach an image from the clipboard."
+            }
+        }
+        guard handled || errorMessage != nil else { return false }
+        error = errorMessage
+        return true
+    }
+}
+
+struct ComposerFile: Identifiable, Sendable {
     let id = UUID()
     let url: URL
-    var temporaryImage: TemporaryComposerImage? = nil
+    private let temporaryImage: TemporaryComposerImage?
+
+    init(url: URL) {
+        self.url = url
+        temporaryImage = nil
+    }
+
+    private init(image: TemporaryComposerImage) {
+        url = image.url
+        temporaryImage = image
+    }
+
+    var isImage: Bool {
+        if temporaryImage != nil { return true }
+        if UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true { return true }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        return (try? url.resourceValues(forKeys: [.contentTypeKey]).contentType)?.conforms(to: .image) == true
+    }
 
     private static let standardImages: [UTType] = [.png, .jpeg, .gif, .tiff, .heic, .heif, .bmp, .ico, .svg, .webP, .image]
 
@@ -1075,7 +1153,7 @@ private struct ComposerFile: Identifiable, Sendable {
             throw CocoaError(.fileReadCorruptFile)
         }
         let image = try TemporaryComposerImage(data: data, type: type)
-        return ComposerFile(url: image.url, temporaryImage: image)
+        return ComposerFile(image: image)
     }
 
     static func load(from item: NSItemProvider, completion: @escaping @Sendable (ComposerFile?) -> Void) {
@@ -1096,12 +1174,12 @@ private struct ComposerFile: Identifiable, Sendable {
         item.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
             if let url {
                 let image = try? TemporaryComposerImage(copying: url, type: type)
-                completion(image.map { ComposerFile(url: $0.url, temporaryImage: $0) })
+                completion(image.map { ComposerFile(image: $0) })
                 return
             }
             item.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in
                 let image = data.flatMap { try? TemporaryComposerImage(data: $0, type: type) }
-                completion(image.map { ComposerFile(url: $0.url, temporaryImage: $0) })
+                completion(image.map { ComposerFile(image: $0) })
             }
         }
     }
@@ -1145,7 +1223,7 @@ private final class TemporaryComposerImage: Sendable {
     deinit { try? FileManager.default.removeItem(at: directory) }
 }
 
-private struct ChatAttachmentChip: View {
+struct ChatAttachmentChip: View {
     let name: String
     var remove: (() -> Void)? = nil
 

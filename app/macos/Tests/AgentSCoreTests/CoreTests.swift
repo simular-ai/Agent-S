@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import AgentSCore
 
@@ -329,10 +330,10 @@ struct PrivacyModeTests {
 
     @Test func hostedAccountsAreLimitedToCompatibleHarnesses() {
         #expect(ModelProvider.allowed(in: .thisMac, harness: .claudeCode, computer: nil) == [.ollama, .openRouter, .claudeAccount])
-        #expect(ModelProvider.allowed(in: .thisMac, harness: .codex, computer: nil) == [.codexAccount])
+        #expect(ModelProvider.allowed(in: .thisMac, harness: .codex, computer: nil) == [.codexAccount, .openAICompatible])
         #expect(ModelProvider.allowed(in: .remote, harness: .claudeCode, computer: .box).contains(.claudeAccount))
-        #expect(ModelProvider.allowed(in: .remote, harness: .codex, computer: .box) == [.ollama, .openRouter, .codexAccount])
-        #expect(ModelProvider.allowed(in: .remote, harness: .deepSeek, computer: .box) == [.ollama, .openRouter])
+        #expect(ModelProvider.allowed(in: .remote, harness: .codex, computer: .box) == [.ollama, .openRouter, .openAICompatible, .codexAccount])
+        #expect(ModelProvider.allowed(in: .remote, harness: .deepSeek, computer: .box) == [.ollama, .openRouter, .openAICompatible])
         #expect(ModelProvider.fitting(.claudeAccount, in: .remote, harness: .codex, computer: .box) == .codexAccount)
         #expect(ModelProvider.fitting(.openRouter, in: .remote, harness: .codex, computer: .box) == .openRouter)
         #expect(ModelProvider.allowed(in: .remote, harness: .sai, computer: .sai).isEmpty)
@@ -341,11 +342,11 @@ struct PrivacyModeTests {
         }
     }
 
-    @Test func thisMacSupportsDeepSeekWithOllamaAndOpenRouter() {
+    @Test func thisMacSupportsDeepSeekWithCompatibleProviders() {
         #expect(Harness.allowed(in: .thisMac) == [.claudeCode, .codex, .deepSeek])
         #expect(Harness.allowed(in: .thisMac, computer: nil) == [.claudeCode, .codex, .deepSeek])
-        #expect(ModelProvider.allowed(at: .thisMac, harness: .deepSeek, computer: nil) == [.ollama, .openRouter])
-        #expect(ModelProvider.allowed(in: .thisMac, harness: .deepSeek, computer: nil) == [.ollama, .openRouter])
+        #expect(ModelProvider.allowed(at: .thisMac, harness: .deepSeek, computer: nil) == [.ollama, .openRouter, .openAICompatible])
+        #expect(ModelProvider.allowed(in: .thisMac, harness: .deepSeek, computer: nil) == [.ollama, .openRouter, .openAICompatible])
         #expect(ModelProvider.fitting(.claudeAccount, in: .thisMac, harness: .deepSeek, computer: nil) == .ollama)
         #expect(ModelProvider.fitting(.codexAccount, in: .thisMac, harness: .deepSeek, computer: nil) == .ollama)
     }
@@ -418,6 +419,23 @@ struct DeepSeekTests {
 
 @Suite("Box agents")
 struct BoxTests {
+    @Test func claudeConnectsToTheSelectedBoxEndpoint() throws {
+        let endpoint = try #require(URL(string: "https://staging.example.com:8443/box/mcp"))
+        let command = BoxClaudeCommand(prompt: "hi", resume: nil, model: "claude", provider: .openRouter,
+                                       apiKey: "model-token", boxName: "staging", baseURL: "http://127.0.0.1:11435",
+                                       boxEndpoint: endpoint)
+        func server(in config: String) throws -> [String: Any] {
+            let json = try JSONSerialization.jsonObject(with: Data(config.utf8))
+            let root = try #require(json as? [String: [String: [String: Any]]])
+            return try #require(root["mcpServers"]?["box"])
+        }
+        let custom = try server(in: Box.mcpConfig(endpoint: command.boxEndpoint))
+        #expect(custom["url"] as? String == endpoint.absoluteString)
+        #expect(custom["headers"] as? [String: String] == ["Authorization": "Bearer ${BOX_TOKEN}"])
+        let production = try server(in: Box.mcpConfig)
+        #expect(production["url"] as? String == Box.mcpURL)
+    }
+
     @Test func claudeCodeInTheAppHasOnlyBoxTools() {
         let command = BoxClaudeCommand(prompt: "hi", resume: nil, model: "anthropic/claude-sonnet-5.5", provider: .openRouter,
                                        apiKey: "agent-s-token", boxName: nil, baseURL: "http://127.0.0.1:11435")

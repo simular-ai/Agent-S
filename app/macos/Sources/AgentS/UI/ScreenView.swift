@@ -20,6 +20,7 @@ struct ComputerPanel: View {
             header
             if model.computer == .box {
                 BoxLiveView()
+                    .id("\(model.selectedAgentID):\(model.boxKeyRevision)")
                     .frame(maxWidth: .infinity, maxHeight: maximized ? .infinity : 420)
                 if !maximized {
                     Divider()
@@ -40,7 +41,7 @@ struct ComputerPanel: View {
                 }
             } else if model.harness == .sai {
                 SaiLiveView()
-                    .id("\(model.saiKeyRevision):\(model.saiMachine)")
+                    .id("\(model.selectedAgentID):\(model.saiKeyRevision):\(model.saiMachine)")
                     .frame(maxWidth: .infinity, maxHeight: maximized ? .infinity : 420)
                 if !maximized {
                     Divider()

@@ -35,20 +35,23 @@ public enum Harness: String, CaseIterable, Identifiable, Codable, Sendable {
 
     /// The remote shell line for one turn.
     public func remoteShell(prompt: String, resume: String?, model: String, ollamaURL: String,
-                            provider: ModelProvider = .ollama, apiKey: String? = nil, allowsSteering: Bool = false) -> String {
+                            provider: ModelProvider = .ollama, apiKey: String? = nil, allowsSteering: Bool = false,
+                            modelLimits: ModelTokenLimits? = nil, acceptsImages: Bool = false,
+                            guestImages: [DeepSeekGuestImage] = []) -> String {
         let mode = AgentLocation.linuxVM.mode(for: provider)
         guard ModelProvider.allowed(in: mode, harness: self, computer: nil).contains(provider) else { return "" }
         let guestPort = URLComponents(string: ollamaURL)?.port.flatMap { UInt16(exactly: $0) } ?? 11434
         return switch self {
         case .claudeCode:
             ClaudeCommand(prompt: prompt, resume: resume, model: model, ollamaURL: ollamaURL, provider: provider,
-                          apiKey: apiKey).remoteShell
+                          apiKey: apiKey, modelLimits: modelLimits).remoteShell
         case .codex:
             CodexCommand(prompt: prompt, resume: resume, model: model, provider: provider,
-                         apiKey: apiKey, guestPort: guestPort).remoteShell
+                         apiKey: apiKey, guestPort: guestPort, modelLimits: modelLimits).remoteShell
         case .deepSeek:
             DeepSeekCommand(prompt: prompt, resume: resume, model: model, provider: provider,
-                            apiKey: apiKey, guestPort: guestPort, allowsSteering: allowsSteering).remoteShell
+                            apiKey: apiKey, guestPort: guestPort, allowsSteering: allowsSteering,
+                            modelLimits: modelLimits, acceptsImages: acceptsImages, guestImages: guestImages).remoteShell
         case .sai:
             "" // not a shell: AgentSession calls the Sai API instead
         }
@@ -150,29 +153,32 @@ public struct CodexCommand: Equatable, Sendable {
     public var resume: String?
     public var model: String
     public var provider: ModelProvider
-    /// For OpenRouter, the Mac proxy's per-launch token (not the real key).
+    /// For hosted models, the Mac proxy's token.
     public var apiKey: String
     public var guestPort: UInt16
+    private let modelLimits: ModelTokenLimits?
 
     public init(prompt: String, resume: String?, model: String, provider: ModelProvider = .ollama,
-                apiKey: String? = nil, guestPort: UInt16 = 11434) {
+                apiKey: String? = nil, guestPort: UInt16 = 11434, modelLimits: ModelTokenLimits? = nil) {
         self.prompt = prompt
         self.resume = resume
         self.model = model
         self.provider = provider
         self.apiKey = apiKey ?? provider.placeholderKey
         self.guestPort = guestPort
+        self.modelLimits = modelLimits
     }
 
-    /// Ollama through Codex's built-in --oss provider; OpenRouter as a custom Responses-API
-    /// provider pointed at the tunnel (the Mac's proxy adds the key, so the guest holds none).
+    /// Ollama uses Codex's built-in --oss provider. Hosted models use a Responses-API provider at
+    /// the tunnel, where the Mac's proxy applies the upstream key.
     var providerOptions: [String] {
-        switch provider {
+        let name = provider == .openRouter ? "OpenRouter" : provider.displayName
+        return switch provider {
         case .ollama:
             ["--oss", "--local-provider", "ollama"]
-        case .openRouter:
+        case .openRouter, .openAICompatible:
             ["-c", quote("model_provider=\"saige\""),
-             "-c", quote(#"model_providers.saige={name="OpenRouter via Agent S",base_url="http://127.0.0.1:\#(guestPort)/v1",env_key="AGENT_S_PROXY_KEY",wire_api="responses"}"#)]
+             "-c", quote(#"model_providers.saige={name="\#(name) via Agent S",base_url="http://127.0.0.1:\#(guestPort)/v1",env_key="AGENT_S_PROXY_KEY",wire_api="responses"}"#)]
         case .codexAccount:
             ["-c", quote("model_provider=\"openai\""), "-c", quote("forced_login_method=\"chatgpt\""),
              "-c", quote("cli_auth_credentials_store=\"file\"")]
@@ -185,7 +191,12 @@ public struct CodexCommand: Equatable, Sendable {
         guard provider != .claudeAccount else { return "" }
         let usesAccount = provider == .codexAccount
         var options = ["--json"] + providerOptions
-        if !usesAccount { options += ["-m", quote(model)] }
+        if !usesAccount {
+            options += ["-m", quote(model)]
+            if let context = modelLimits?.knownContextTokens {
+                options += ["-c", quote("model_context_window=\(context)")]
+            }
+        }
         options += [
             // Codex's web search goes to Ollama's cloud in --oss mode (needs an Ollama account) and
             // tempts the model to answer from search instead of the screen.

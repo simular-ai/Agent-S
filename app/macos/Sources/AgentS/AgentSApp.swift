@@ -10,7 +10,7 @@ struct AgentSApp: App {
     private static let mainWindowID = "main"
 
     var body: some Scene {
-        WindowGroup("Agent S", id: Self.mainWindowID) {
+        WindowGroup(AppIdentity.displayName, id: Self.mainWindowID) {
             ContentView()
                 .environmentObject(model)
                 .frame(minHeight: 560)
@@ -41,9 +41,16 @@ struct AgentSApp: App {
 }
 
 /// Lets Agent S finish saving the sandbox before macOS terminates the app.
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    weak var model: AppModel?
+    weak var model: AppModel? {
+        didSet {
+            guard model !== oldValue else { return }
+            dockApprovalBadge = model.map(DockApprovalBadge.init)
+        }
+    }
     weak var updater: AppUpdater?
+    private var dockApprovalBadge: DockApprovalBadge?
     private var terminationPending = false
 
     /// Two copies of the app must not share one computer: if the earlier "Saige" build is

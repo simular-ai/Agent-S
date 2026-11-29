@@ -31,6 +31,8 @@ final class AppModel: ObservableObject {
             if case .connected = self { return true }
             return false
         }
+
+        var needsVerification: Bool { self == .unchecked || self == .checking }
     }
 
     enum OllamaDownload: Equatable {
@@ -81,6 +83,10 @@ final class AppModel: ObservableObject {
     }
     @Published private(set) var guestIP: String?
     @Published private var sandboxTurnLease: SandboxTurnLease?
+    @Published private var groupComputerControl: GroupComputerControl?
+    @Published private var groupControlFailure: (roomID: UUID, message: String)?
+    private var groupMacControlRequest: Task<Void, Never>?
+    private var groupBoxInputInFlight: UUID?
     @Published private(set) var isSavingSandbox = false {
         didSet { if !isSavingSandbox { scheduleHandoffs() } }
     }
@@ -110,6 +116,8 @@ final class AppModel: ObservableObject {
     private var appliedOllamaRefreshGeneration = 0
     @Published private(set) var openRouterModels: [OpenRouter.Model] = []
     @Published private(set) var isRefreshingOpenRouterModels = false
+    private var openRouterCatalogRequest: Task<Void, Never>?
+    private var openRouterModelsLoadedAt: Date?
     @Published private var openRouterZDRCheck: OpenRouterZDRCheck?
     @Published private(set) var hasOpenRouterKey = OpenRouter.hasKey
     @Published private(set) var openRouterKeyUsage: OpenRouterKeyUsage.State = .idle
@@ -119,12 +127,42 @@ final class AppModel: ObservableObject {
     }
     // Sai harness (cloud agents): the user's Sai key, computers and models.
     @Published private(set) var hasSaiKey = SaiAPI.hasKey
-    @Published private(set) var saiKeyRevision = 0
-    @Published private(set) var saiMachines: [SaiAPI.Machine] = []
-    @Published private(set) var saiModels: [SaiAPI.Model] = []
-    @Published private(set) var saiStatus: String?
-    @Published private var saiScreenStates: [String: SaiAPI.ScreenState] = [:]
+    private struct SaiInventory {
+        var machines: [SaiAPI.Machine] = []
+        var models: [SaiAPI.Model] = []
+        var status: String?
+        var screens: [String: SaiAPI.ScreenState] = [:]
+    }
+    @Published private var saiKeyRevisions: [URL: Int] = [:]
+    @Published private var saiInventory: [URL: SaiInventory] = [:]
+    var saiMachines: [SaiAPI.Machine] { saiInventory[SaiAPI.base]?.machines ?? [] }
+    var saiModels: [SaiAPI.Model] { saiInventory[SaiAPI.base]?.models ?? [] }
+    var saiStatus: String? { saiInventory[SaiAPI.base]?.status }
+    var selectedSaiMachines: [SaiAPI.Machine] { saiInventory[agent.config.saiEndpoint]?.machines ?? [] }
+    var selectedSaiModels: [SaiAPI.Model] { saiInventory[agent.config.saiEndpoint]?.models ?? [] }
+    var selectedSaiStatus: String? { saiInventory[agent.config.saiEndpoint]?.status }
+    var saiKeyRevision: Int { saiKeyRevision(for: agent.config.saiEndpoint) }
     private let openRouterProxy = OpenRouterProxy(requiresZDR: { AppModel.storedOpenRouterRequiresZDR })
+    private let customModelProxy = OpenAICompatibleProxy()
+    private struct ModelLimitRoute: Hashable {
+        let agentID: UUID
+        let baseURL: URL
+        let model: String
+
+        @MainActor init?(session: AgentSession) {
+            guard let model = session.config.customModel else { return nil }
+            self.agentID = session.modelCredentialID
+            self.baseURL = model.baseURL
+            self.model = model.model
+        }
+    }
+
+    private enum ModelLimitLookup {
+        case loading(id: UUID, request: Task<OpenAICompatibleModelCatalog.Metadata, Never>)
+        case loaded(OpenAICompatibleModelCatalog.Metadata, expiresAt: Date)
+    }
+
+    @Published private var modelLimitLookups: [ModelLimitRoute: ModelLimitLookup] = [:]
     @Published private var accountStatuses: [AccountRoute: AccountStatus] = [:]
     @Published private(set) var sandboxSignInRequest = UUID()
     private var accountChecks: [AccountRoute: UUID] = [:]
@@ -206,19 +244,108 @@ final class AppModel: ObservableObject {
         set { update { $0.boxName = newValue.trimmingCharacters(in: .whitespaces).isEmpty ? nil : newValue } }
     }
     @Published private(set) var hasBoxKey = BoxAccount.hasKey
+    @Published private var boxKeyRevisions: [URL: Int] = [:]
+    var boxKeyRevision: Int { boxKeyRevision(for: agent.config.boxEndpoint) }
+    var hasSelectedBoxKey: Bool { hasBoxKey(for: agent.config) }
+    var hasSelectedSaiKey: Bool { hasSaiKey(for: agent.config.saiEndpoint) }
+
+    func boxKeyRevision(for endpoint: URL?) -> Int {
+        boxKeyRevisions[endpoint ?? AgentEndpoint.boxDefault, default: 0]
+    }
+
+    func hasBoxKey(for config: AgentConfig) -> Bool {
+        config.boxEndpoint.map { BoxAccount.hasKey(for: $0) } ?? hasBoxKey
+    }
+
+    func hasSaiKey(for endpoint: URL) -> Bool {
+        endpoint == SaiAPI.base ? hasSaiKey : SaiAPI.hasKey(endpoint: endpoint)
+    }
+
+    private enum EndpointKeyError: LocalizedError {
+        case missing, saveFailed
+
+        var errorDescription: String? {
+            switch self {
+            case .missing: "Enter the API key for this endpoint."
+            case .saveFailed: "Couldn’t save the endpoint key in Keychain."
+            }
+        }
+    }
 
     func saveBoxKey(_ key: String) -> Bool {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, BoxAccount.save(key: trimmed) else { return false }
         hasBoxKey = true
-        for session in agents where session.config.computer == .box { session.setAutoApproveActions(false) }
+        boxKeyRevisions[AgentEndpoint.boxDefault, default: 0] += 1
+        resetCloudApprovals(for: .box, endpoint: nil)
         return true
     }
 
     func removeBoxKey() {
         BoxAccount.delete()
         hasBoxKey = false
-        for session in agents where session.config.computer == .box { session.setAutoApproveActions(false) }
+        boxKeyRevisions[AgentEndpoint.boxDefault, default: 0] += 1
+        resetCloudApprovals(for: .box, endpoint: nil)
+    }
+
+    /// Manage credentials for a custom endpoint from the selected agent's settings.
+    func saveSelectedEndpointKey(_ key: String) -> Bool {
+        do {
+            try saveEndpointKey(key, for: agent.config)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    func removeSelectedEndpointKey() {
+        let config = agent.config
+        guard let endpoint = config.endpoint else { return }
+        switch config.computer {
+        case .sai:
+            SaiAPI.delete(endpoint: config.saiEndpoint)
+            resetSaiInventory(endpoint: config.saiEndpoint)
+        case .box:
+            BoxAccount.delete(for: config.boxEndpoint)
+            boxKeyRevisions[config.boxEndpoint ?? AgentEndpoint.boxDefault, default: 0] += 1
+        case nil: return
+        }
+        objectWillChange.send()
+        resetCloudApprovals(for: config.computer, endpoint: endpoint)
+    }
+
+    private func saveEndpointKey(_ key: String, for config: AgentConfig) throws {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let endpoint = config.endpoint, !trimmed.isEmpty else { throw EndpointKeyError.missing }
+        let saved: Bool
+        switch config.computer {
+        case .sai:
+            saved = SaiAPI.save(key: trimmed, endpoint: config.saiEndpoint)
+            if saved { resetSaiInventory(endpoint: config.saiEndpoint) }
+        case .box:
+            saved = BoxAccount.save(key: trimmed, for: config.boxEndpoint)
+            if saved { boxKeyRevisions[config.boxEndpoint ?? AgentEndpoint.boxDefault, default: 0] += 1 }
+        case nil: throw EndpointKeyError.missing
+        }
+        guard saved else { throw EndpointKeyError.saveFailed }
+        objectWillChange.send()
+        resetCloudApprovals(for: config.computer, endpoint: endpoint)
+    }
+
+    private func resetCloudApprovals(for computer: CloudComputer?, endpoint: String?) {
+        for session in agents where session.config.computer == computer && session.config.endpoint == endpoint {
+            session.setAutoApproveActions(false)
+        }
+        guard let computer else { return }
+        taskChats.resetCloudApprovals(for: computer, endpoint: endpoint)
+        let url = endpoint.flatMap(URL.init(string:))
+        switch groupComputerControl?.computer {
+        case let .sai(held, _) where computer == .sai && held == (url ?? AgentEndpoint.saiDefault):
+            releaseGroupComputerControl()
+        case let .box(held, _) where computer == .box && held == (url ?? AgentEndpoint.boxDefault):
+            releaseGroupComputerControl()
+        default: break
+        }
     }
     var provider: ModelProvider {
         get { agent.config.provider }
@@ -241,6 +368,175 @@ final class AppModel: ObservableObject {
         get { agent.config.openRouterModel }
         set { update { $0.openRouterModel = newValue } }
     }
+    var customModel: OpenAICompatibleModel? { agent.config.customModel }
+    var hasCustomModelKey: Bool { customModelCredential(for: agent)?.exists == true }
+    var customModelLimits: ModelTokenLimits? {
+        guard let route = ModelLimitRoute(session: agent), case let .loaded(metadata, _) = modelLimitLookups[route] else { return nil }
+        return metadata.limits
+    }
+
+    var isRefreshingCustomModelLimits: Bool {
+        guard let route = ModelLimitRoute(session: agent), case .loading = modelLimitLookups[route] else { return false }
+        return true
+    }
+
+    var customModelLimitStatus: String? {
+        guard let limits = customModelLimits, limits.contextTokens == nil, limits.outputTokens == nil else { return nil }
+        return "Token limits are unavailable from this endpoint."
+    }
+
+    func refreshCustomModelLimits(force: Bool = true) async {
+        _ = await discoverCustomModelMetadata(for: agent, force: force)
+    }
+
+    func saveCustomModel(baseURL: String, model: String, apiKey: String, limits: ModelTokenLimits? = nil) throws {
+        guard !agent.isRunning, !GuestFiles.legacyAppRunning,
+              availableProviders.contains(.openAICompatible) else { throw FirstAgentSetupError.unavailable }
+        var config = agent.config
+        let previous = config.customModel
+        config.customModel = try OpenAICompatibleModel(baseURL: baseURL, model: model, limits: limits)
+        let snapshot = agents.map { session -> SavedAgent in
+            var saved = session.saved
+            if session.id == config.id { saved.config = config }
+            return saved
+        }
+        try files.ensureFolders()
+        try writeWithCustomModelKey(apiKey, for: config) {
+            try writeAgents(snapshot, to: agentsFile)
+        }
+        if previous?.baseURL != config.customModel?.baseURL || previous?.model != config.customModel?.model
+            || !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            invalidateModelLimits(for: agent.id)
+        }
+        agent.config = config
+        customModelProxy.revokeToken(for: agent.id)
+        if let previous, previous.baseURL != config.customModel?.baseURL {
+            customModelKey(agentID: agent.id, baseURL: previous.baseURL).delete()
+        }
+    }
+
+    func removeCustomModelKey() {
+        guard !agent.isRunning, !GuestFiles.legacyAppRunning else { return }
+        customModelCredential(for: agent)?.delete()
+        invalidateModelLimits(for: agent.id)
+        customModelProxy.revokeToken(for: agent.id)
+        objectWillChange.send()
+    }
+
+    private func customModelKey(agentID: UUID, baseURL: URL) -> KeychainKey {
+        KeychainKey(name: "Agent S · OpenAI-compatible API key · \(agentID.uuidString) · \(baseURL.absoluteString)")
+    }
+
+    private func customModelCredential(for session: AgentSession) -> KeychainKey? {
+        session.config.customModel.map { customModelKey(agentID: session.modelCredentialID, baseURL: $0.baseURL) }
+    }
+
+    private func invalidateModelLimits(for agentID: UUID) {
+        for route in modelLimitLookups.keys.filter({ $0.agentID == agentID }) {
+            if case let .loading(_, request) = modelLimitLookups.removeValue(forKey: route) { request.cancel() }
+        }
+    }
+
+    private func discoverCustomModelMetadata(for session: AgentSession, force: Bool = false) async
+        -> OpenAICompatibleModelCatalog.Metadata {
+        guard let config = session.config.customModel, let route = ModelLimitRoute(session: session) else { return .init() }
+        switch modelLimitLookups[route] {
+        case let .loading(_, request): return await request.value
+        case let .loaded(metadata, expiresAt) where !force && expiresAt > Date(): return metadata
+        default: break
+        }
+        guard let key = customModelCredential(for: session)?.read() else { return .init() }
+        let id = UUID()
+        let request = Task { await OpenAICompatibleModelCatalog.metadata(for: config, apiKey: key) }
+        modelLimitLookups[route] = .loading(id: id, request: request)
+        let metadata = await request.value
+        guard case let .loading(activeID, _) = modelLimitLookups[route], id == activeID else { return .init() }
+        let hasMetadata = !metadata.limits.isEmpty || metadata.acceptsImages != nil
+        modelLimitLookups[route] = .loaded(metadata, expiresAt: Date().addingTimeInterval(hasMetadata ? 900 : 60))
+        return metadata
+    }
+
+    private func modelLimitResolver(for session: AgentSession, proxyToken: String) -> (() async -> ModelTokenLimits?)? {
+        let config = session.config
+        guard config.provider == .openAICompatible || config.provider == .openRouter else { return nil }
+        return { [weak self, weak session] in
+            guard let self, let session, !Task.isCancelled else { return nil }
+            switch config.provider {
+            case .openAICompatible:
+                let discovered = await self.discoverCustomModelMetadata(for: session).limits
+                guard !Task.isCancelled else { return nil }
+                let manual = config.customModel?.limits
+                let limits = ModelTokenLimits(contextTokens: manual?.contextTokens ?? discovered.contextTokens,
+                                              outputTokens: manual?.outputTokens ?? discovered.outputTokens)
+                if config.harness == .codex {
+                    self.customModelProxy.setResponsesOutputLimit(limits.outputTokens, for: session.id, token: proxyToken)
+                }
+                return limits
+            case .openRouter:
+                if self.openRouterModelsLoadedAt.map({ Date().timeIntervalSince($0) < 900 }) != true {
+                    await self.refreshOpenRouterModels(force: true)
+                }
+                guard !Task.isCancelled else { return nil }
+                let model = self.openRouterModels.first { $0.id == config.openRouterModel }
+                if config.harness == .codex {
+                    self.openRouterProxy.setResponsesOutputLimit(model?.maxCompletionTokens, model: config.openRouterModel,
+                                                                for: session.id, token: proxyToken)
+                }
+                return ModelTokenLimits(contextTokens: model?.contextLength, outputTokens: model?.maxCompletionTokens)
+            default: return nil
+            }
+        }
+    }
+
+    private func deepSeekImageResolver(for session: AgentSession) -> (() async -> Bool)? {
+        let config = session.config
+        guard config.harness == .deepSeek else { return nil }
+        let model = activeModel(for: config)
+        return { [weak self, weak session] in
+            guard let self, let session, !Task.isCancelled else { return false }
+            let current = session.config
+            guard current.provider == config.provider, self.activeModel(for: current) == model,
+                  current.customModel?.baseURL == config.customModel?.baseURL else { return false }
+            switch config.provider {
+            case .openRouter:
+                let published = self.openRouterModels.first { $0.id == config.openRouterModel }?.acceptsImages
+                // These model IDs are vision-capable even if the public catalog is temporarily unavailable.
+                let knownFlash = ["deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash-1017"]
+                return published ?? knownFlash.contains(config.openRouterModel)
+            case .openAICompatible:
+                let metadata = await self.discoverCustomModelMetadata(for: session)
+                return metadata.acceptsImages == true
+            case .ollama:
+                return await Ollama.acceptsImages(for: model)
+            case .claudeAccount, .codexAccount:
+                return false
+            }
+        }
+    }
+
+    /// Store a secret separately from the configuration and restore it if the agent fails to save.
+    private func writeWithCustomModelKey(_ apiKey: String, for config: AgentConfig, write: () throws -> Void) throws {
+        guard config.provider == .openAICompatible || config.customModel != nil else { try write(); return }
+        guard let connection = config.customModel else { throw EndpointKeyError.missing }
+        let credential = customModelKey(agentID: config.id, baseURL: connection.baseURL)
+        let entered = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !entered.isEmpty else {
+            guard credential.exists else { throw EndpointKeyError.missing }
+            try write()
+            return
+        }
+        let hadKey = credential.exists
+        let previous = hadKey ? credential.read() : nil
+        guard !hadKey || previous != nil else { throw EndpointKeyError.saveFailed }
+        guard credential.save(entered) else { throw EndpointKeyError.saveFailed }
+        do {
+            try write()
+        } catch {
+            if let previous { credential.save(previous) }
+            else { credential.delete() }
+            throw error
+        }
+    }
     var saiMachine: String {
         get { agent.config.saiMachine }
         set { update { $0.saiMachine = newValue } }
@@ -251,20 +547,30 @@ final class AppModel: ObservableObject {
     }
 
     /// Saves a new agent with a fresh context and the next headshot color.
-    func createAgent(_ config: AgentConfig, selectAfterCreation: Bool = true) throws {
+    func createAgent(_ config: AgentConfig, endpointKey: String = "", customModelKey: String = "",
+                     selectAfterCreation: Bool = true) throws {
         guard !needsFirstAgentSetup, !GuestFiles.legacyAppRunning else {
             throw FirstAgentSetupError.unavailable
         }
         var config = config.enforcingPrivacy
+        if let computer = config.computer, let endpoint = config.endpoint {
+            config.endpoint = try AgentEndpoint.parse(endpoint, for: computer)
+        }
+        try files.ensureFolders()
+        if let computer = config.computer, config.endpoint != nil {
+            let hasKey = computer == .sai ? hasSaiKey(for: config.saiEndpoint) : hasBoxKey(for: config)
+            if !hasKey { try saveEndpointKey(endpointKey, for: config) }
+        }
         if config.avatarColor == nil { config.avatarColor = agents.count % AgentAvatar.palette.count }
         let session = AgentSession(config: config)
-        try files.ensureFolders()
-        try writeAgents(agents.map(\.saved) + [session.saved], to: agentsFile)
+        try writeWithCustomModelKey(customModelKey, for: config) {
+            try writeAgents(agents.map(\.saved) + [session.saved], to: agentsFile)
+        }
         adopt(session)
         if selectAfterCreation { select(session) }
     }
 
-    func completeFirstAgentSetup(_ config: AgentConfig) throws {
+    func completeFirstAgentSetup(_ config: AgentConfig, customModelKey: String = "") throws {
         guard needsFirstAgentSetup, agents.count == 1, let starter = agents.first,
               starter.id == selectedAgentID, !GuestFiles.legacyAppRunning,
               !FileManager.default.fileExists(atPath: files.root.path) else {
@@ -279,7 +585,9 @@ final class AppModel: ObservableObject {
         if config.avatarColor == nil { config.avatarColor = 0 }
         var snapshot = starter.saved
         snapshot.config = config
-        try writeFirstAgent(snapshot)
+        try writeWithCustomModelKey(customModelKey, for: config) {
+            try writeFirstAgent(snapshot)
+        }
         starter.config = config
         needsFirstAgentPreparation = true
         needsFirstAgentSetup = false
@@ -321,6 +629,9 @@ final class AppModel: ObservableObject {
         session.stop()
         removeChatAttachments(for: session)
         openRouterProxy.revokeToken(for: session.id)
+        customModelProxy.revokeToken(for: session.id)
+        invalidateModelLimits(for: session.id)
+        customModelCredential(for: session)?.delete()
         macTurnPanel.remove(session)
         agents.removeAll { $0.id == session.id }
         taskChats.agentWasDeleted(session.id)
@@ -335,8 +646,149 @@ final class AppModel: ObservableObject {
     }
 
     private func runtimeSession(id: UUID) -> AgentSession? {
-        let taskSession = taskChats.active?.session
-        return taskSession?.id == id ? taskSession : agents.first { $0.id == id }
+        taskChats.activeSession(id: id) ?? agents.first { $0.id == id }
+    }
+
+    // MARK: Group computer control
+
+    private struct GroupComputerControl {
+        enum Phase { case waiting, active, releasing }
+
+        let id = UUID()
+        let computer: TaskComputerID
+        let roomID: UUID
+        var phase: Phase
+        var macLock: FileHandle?
+    }
+
+    func hasActiveComputerTurn(_ computer: TaskComputerID) -> Bool {
+        (computer == .sandbox && sandboxHasActiveTurn) || !taskChats.activeSessions(using: computer).isEmpty
+            || agents.contains { $0.isRunning && $0.config.taskComputerID.sharesDesktop(with: computer) }
+    }
+
+    func groupComputerControlID(_ computer: TaskComputerID, in roomID: UUID) -> UUID? {
+        guard taskChats.selectedID == roomID, let control = groupComputerControl,
+              control.computer == computer, control.roomID == roomID,
+              control.phase == .active else { return nil }
+        return control.id
+    }
+
+    func hasGroupComputerControl(_ computer: TaskComputerID, in roomID: UUID) -> Bool {
+        groupComputerControlID(computer, in: roomID) != nil
+    }
+
+    func isWaitingForGroupComputerControl(_ computer: TaskComputerID, in roomID: UUID) -> Bool {
+        guard let control = groupComputerControl else { return false }
+        return control.computer == computer && control.roomID == roomID && control.phase == .waiting
+    }
+
+    func groupComputerControlError(in roomID: UUID) -> String? {
+        groupControlFailure?.roomID == roomID ? groupControlFailure?.message : nil
+    }
+
+    func canTakeOverGroupComputer(_ computer: TaskComputer, in roomID: UUID) -> Bool {
+        guard groupComputerControl == nil, taskChats.selectedID == roomID,
+              taskChats.rooms.first(where: { $0.id == roomID })?.computers.contains(where: { $0.id == computer.id }) == true
+        else { return false }
+        if computer.id != .thisMac, hasActiveComputerTurn(computer.id) { return false }
+        switch computer.id {
+        case .thisMac: return true
+        case .sandbox: return phase == .ready && vm.machine != nil && !isSavingSandbox
+        case let .sai(endpoint, machine):
+            return hasSaiKey(for: endpoint) && !machine.isEmpty && machine != SaiAPI.localMachine
+        case .box: return hasBoxKey(for: computer.config)
+        }
+    }
+
+    func setGroupComputerControl(_ computer: TaskComputer, in roomID: UUID, enabled: Bool) {
+        guard enabled else {
+            if groupComputerControl?.computer == computer.id { releaseGroupComputerControl(in: roomID) }
+            return
+        }
+        guard canTakeOverGroupComputer(computer, in: roomID) else { return }
+        groupControlFailure = nil
+        let mac = computer.id == .thisMac
+        let control = GroupComputerControl(computer: computer.id, roomID: roomID, phase: mac ? .waiting : .active)
+        groupComputerControl = control
+        if mac {
+            for session in macSessions { session.setGroupMacTakeover(true) }
+            groupMacControlRequest = Task { @MainActor [weak self] in await self?.takeMacScreen(control.id) }
+        }
+        taskChats.advance()
+    }
+
+    func releaseGroupComputerControl(in roomID: UUID? = nil, resumeWork: Bool = true) {
+        guard let control = groupComputerControl, roomID == nil || roomID == control.roomID else { return }
+        if groupBoxInputInFlight == control.id {
+            // Reject any queued key or pointer events, then let the dispatched input settle.
+            groupComputerControl?.phase = .releasing
+            return
+        }
+        groupMacControlRequest?.cancel()
+        groupMacControlRequest = nil
+        try? control.macLock?.close()
+        groupComputerControl = nil
+        if control.computer == .thisMac {
+            for session in macSessions { session.setGroupMacTakeover(false) }
+        }
+        if resumeWork {
+            scheduleTaskChatAdvance()
+            if let first = agents.first { sendReadyQueuedFollowUps(preferring: first) }
+        }
+    }
+
+    func reconcileGroupComputerControl(_ computers: [TaskComputerID]) {
+        guard let control = groupComputerControl, !computers.contains(control.computer) else { return }
+        releaseGroupComputerControl(in: control.roomID)
+    }
+
+    func sendGroupBoxInput(_ action: [String: Any], to computer: TaskComputerID, in roomID: UUID,
+                           controlID: UUID) async throws -> Data? {
+        guard groupComputerControlID(computer, in: roomID) == controlID, groupBoxInputInFlight == nil,
+              case let .box(_, name) = computer,
+              let config = taskChats.rooms.first(where: { $0.id == roomID })?.computers.first(where: { $0.id == computer })?.config
+        else { return nil }
+        groupBoxInputInFlight = controlID
+        defer {
+            groupBoxInputInFlight = nil
+            if groupComputerControl?.id == controlID, groupComputerControl?.phase == .releasing {
+                releaseGroupComputerControl(in: roomID)
+            }
+        }
+        return try await BoxAccount.act(action, box: name, endpoint: config.boxEndpoint)
+    }
+
+    private var macSessions: [AgentSession] {
+        agents.filter { $0.config.privacy == .thisMac } + taskChats.activeSessions(using: .thisMac)
+    }
+
+    private func takeMacScreen(_ controlID: UUID) async {
+        guard let control = groupComputerControl, control.id == controlID else { return }
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(30)
+        do {
+            while groupComputerControl?.id == controlID, clock.now < deadline {
+                try Task.checkCancellation()
+                if let lock = try MacAccess.takeScreenLock() {
+                    groupComputerControl?.macLock = lock
+                    groupComputerControl?.phase = .active
+                    groupMacControlRequest = nil
+                    return
+                }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            guard groupComputerControl?.id == controlID else { return }
+            groupControlFailure = (control.roomID, "The Mac screen is still busy. Try taking over again.")
+        } catch is CancellationError {
+            return
+        } catch {
+            groupControlFailure = (control.roomID, "Couldn’t take over the Mac screen.")
+        }
+        releaseGroupComputerControl()
+    }
+
+    private func groupControlsComputer(_ computer: TaskComputerID) -> Bool {
+        groupComputerControl?.computer.sharesDesktop(with: computer) == true
     }
 
     /// Reorder within the agent's computer group and save the new sidebar order.
@@ -410,16 +862,17 @@ final class AppModel: ObservableObject {
             self?.objectWillChange.send()
             self?.saveAgents()
         }
-        session.onMacUIActivity = { [weak self] session, needsApproval in
-            self?.showMacTurnPanel(for: session, presentation: .macUI(needsApproval: needsApproval))
-        }
+        observeMacUIActivity(for: session)
         session.onTurnEnded = { [weak self] session, _ in
             guard let self else { return }
+            self.customModelProxy.revokeToken(for: session.id)
             self.sendReadyQueuedFollowUps(preferring: session)
             self.scheduleTaskChatAdvance()
         }
         session.onForcedFollowUpReady = { [weak self] session, id in
-            self?.sendQueuedFollowUp(for: session, forcedID: id)
+            guard let self else { return }
+            self.customModelProxy.revokeToken(for: session.id)
+            self.sendQueuedFollowUp(for: session, forcedID: id)
         }
         session.onHandoffConversationReset = { [weak self] session in
             self?.invalidateHandoffs(involving: session)
@@ -523,9 +976,9 @@ final class AppModel: ObservableObject {
         selectedAgentID = UUID()
         needsFirstAgentSetup = isFreshInstallation
         loadAgents()
-        let saved = (UserDefaults.standard.string(forKey: "selectedAgent")
-            ?? UserDefaults(suiteName: GuestFiles.legacy[0].0)?.string(forKey: "selectedAgent"))
-            .flatMap(UUID.init(uuidString:))
+        let saved = (UserDefaults.standard.string(forKey: "selectedAgent") ?? GuestFiles.legacy.first.flatMap { identity in
+            UserDefaults(suiteName: identity.0)?.string(forKey: "selectedAgent")
+        }).flatMap(UUID.init(uuidString:))
         if let pending = try? String(contentsOf: firstAgentPreparationFile, encoding: .utf8),
            let id = UUID(uuidString: pending),
            agents.contains(where: { $0.id == id && $0.config.usesLocalComputer }) {
@@ -581,10 +1034,10 @@ final class AppModel: ObservableObject {
     func memoryRoute(for session: AgentSession) -> AgentMemoryRoute {
         let config = session.config.enforcingPrivacy
         let inference = ollamaInference(for: config.ollamaModel)
-        let model = config.harness == .sai ? config.saiModel : (config.provider == .ollama ? config.ollamaModel : config.openRouterModel)
         return AgentMemoryRoute(privacy: config.privacy, harness: config.harness, provider: config.provider,
                                 computer: config.computer, boxName: config.boxName, saiMachine: config.saiMachine,
-                                ollamaInference: inference, model: model)
+                                ollamaInference: inference, model: activeModel(for: config), endpoint: config.endpoint,
+                                modelEndpoint: config.customModel?.baseURL.absoluteString)
     }
 
     func openWork(for session: AgentSession) -> [AgentMemoryNote] {
@@ -612,7 +1065,8 @@ final class AppModel: ObservableObject {
             inference = matches.isEmpty ? .unconfirmed : .local
         }
         return AgentMemoryRoute(privacy: route.privacy, harness: route.harness, provider: route.provider,
-                                computer: route.computer, boxName: route.target, ollamaInference: inference, model: model)
+                                computer: route.computer, boxName: route.target, ollamaInference: inference,
+                                model: model, endpoint: route.endpoint)
     }
 
     /// Use the selected model's metadata so Ollama cloud models are identified as hosted.
@@ -621,6 +1075,9 @@ final class AppModel: ObservableObject {
 
         switch config.provider {
         case .openRouter: return ("Hosted inference", "cloud", "OpenRouter · \(config.openRouterModel)")
+        case .openAICompatible:
+            let title = config.customModel.map { "OpenAI-compatible · \($0.model) · \($0.baseURL.absoluteString)" }
+            return ("Custom inference", "server.rack", title ?? "OpenAI-compatible")
         case .claudeAccount, .codexAccount:
             let confirmed = accountStatuses[AccountRoute(config)] == .connected(.subscription)
             let provider = config.provider == .claudeAccount ? "Claude Code account" : "Codex account"
@@ -873,7 +1330,7 @@ final class AppModel: ObservableObject {
     var hasWorkToFinishBeforeUpdate: Bool {
         if case .preparing = phase { return true }
         return isSavingSandbox || sandboxIsBusyForSave || agents.contains(where: \.isRunning)
-            || taskChats.active?.session.isRunning == true
+            || taskChats.hasActiveRuns || groupComputerControl != nil
     }
 
     private var sandboxIsBusyForSave: Bool {
@@ -897,6 +1354,7 @@ final class AppModel: ObservableObject {
         handoffs.removeAll()
         taskChats.stopAll()
         agents.forEach { $0.stop() }
+        releaseGroupComputerControl(resumeWork: false)
         DeepSeekRuntime.stopAll()
     }
 
@@ -992,8 +1450,12 @@ final class AppModel: ObservableObject {
 
     private func activeModel(for config: AgentConfig) -> String {
         if config.harness == .sai { return config.saiModel }
-        if config.provider.usesAccount { return "Automatic" }
-        return config.provider == .ollama ? config.ollamaModel : config.openRouterModel
+        switch config.provider {
+        case .ollama: return config.ollamaModel
+        case .openRouter: return config.openRouterModel
+        case .openAICompatible: return config.customModel?.model ?? ""
+        case .claudeAccount, .codexAccount: return "Automatic"
+        }
     }
 
     /// Whether the selected computer, harness, and model are ready for a message.
@@ -1003,13 +1465,23 @@ final class AppModel: ObservableObject {
 
     var shouldCheckOllamaForChat: Bool { usesOllama && computerChatBlocker(for: agent) == nil }
 
-    private func modelBlocker(for config: AgentConfig) -> String? {
+    private func modelBlocker(for session: AgentSession) -> String? {
+        let config = session.config
         let provider = config.provider
         if provider.usesAccount {
             let status = accountStatus(for: config)
             if !status.isConnected {
                 let name = provider == .codexAccount ? "Codex" : "Claude Code"
-                return status == .checking ? "Checking sign-in…" : "Connect your \(name) account to chat"
+                switch status {
+                case .checking, .unchecked:
+                    return "Checking \(name) sign-in…"
+                case .failed:
+                    return "Couldn’t verify \(name) sign-in. Check the account in Agent Settings."
+                case .connecting, .awaitingBrowserApproval, .awaitingDeviceCode, .awaitingSignIn:
+                    return "Finish signing in to \(name) in Agent Settings."
+                case .signedOut, .connected:
+                    return "Connect your \(name) account to chat"
+                }
             }
         }
         if provider == .ollama {
@@ -1023,6 +1495,9 @@ final class AppModel: ObservableObject {
             if !hasOpenRouterKey { return "Add your OpenRouter key in Settings first" }
             if config.openRouterModel.isEmpty { return "Choose an OpenRouter model in Settings first" }
         }
+        if provider == .openAICompatible, customModelCredential(for: session)?.exists != true {
+            return "Set up the OpenAI-compatible model in Agent Settings"
+        }
         return nil
     }
 
@@ -1030,11 +1505,18 @@ final class AppModel: ObservableObject {
     var chatBlocker: String? { chatBlocker(for: agent) }
 
     private func chatBlocker(for session: AgentSession) -> String? {
-        computerChatBlocker(for: session) ?? (session.config.harness == .sai ? nil : modelBlocker(for: session.config))
+        computerChatBlocker(for: session) ?? (session.config.harness == .sai ? nil : modelBlocker(for: session))
     }
 
     private func computerChatBlocker(for session: AgentSession) -> String? {
         let config = session.config
+        if groupControlsComputer(config.taskComputerID) {
+            return "You have control of \(config.taskComputerName)"
+        }
+        if let blocker = taskChats.blockingRun(for: session) {
+            return blocker.member.id == session.modelCredentialID
+                ? "\(config.name) is working in a group chat" : "A group chat is using \(config.taskComputerName)"
+        }
         if config.privacy == .thisMac {
             switch config.harness {
             case .codex where CodexAccount.executable == nil:
@@ -1050,7 +1532,7 @@ final class AppModel: ObservableObject {
             return nil
         }
         if config.computer == .box {
-            if !hasBoxKey { return "Connect Simular Box in Settings" }
+            if !hasBoxKey(for: config) { return "Connect Simular Box in Settings" }
             switch config.harness {
             case .claudeCode where BoxAccount.claude == nil: return "Install Claude Code on this Mac"
             case .codex where CodexAccount.executable == nil: return "Install Codex on this Mac"
@@ -1061,12 +1543,11 @@ final class AppModel: ObservableObject {
             return nil
         }
         if config.harness == .sai {
-            if !hasSaiKey { return "Add your Sai API key in Settings" }
+            if !hasSaiKey(for: config.saiEndpoint) { return "Add your Sai API key in Settings" }
             if config.saiMachine == SaiAPI.localMachine { return "This Mac's computer isn't available to Sai yet: pick a Sai computer" }
-            if config.saiMachine.isEmpty { return saiMachines.isEmpty ? "Finding your Sai computers…" : "Choose a Sai computer above" }
-            if let task = taskChats.active?.session, task !== session, task.isRunning,
-               task.config.harness == .sai, task.config.saiMachine == config.saiMachine {
-                return "A shared task is using this Sai computer"
+            if config.saiMachine.isEmpty {
+                return saiInventory[config.saiEndpoint]?.machines.isEmpty ?? true
+                    ? "Finding your Sai computers…" : "Choose a Sai computer above"
             }
             return nil
         }
@@ -1088,7 +1569,11 @@ final class AppModel: ObservableObject {
     }
 
     var selectedSaiComputer: SaiAPI.Machine? {
-        saiMachines.first { $0.id == saiMachine }
+        saiComputer(for: saiMachine, endpoint: agent.config.saiEndpoint)
+    }
+
+    func saiComputer(for machine: String, endpoint: URL) -> SaiAPI.Machine? {
+        saiInventory[endpoint]?.machines.first { $0.id == machine }
     }
 
     var saiMachineName: String {
@@ -1096,21 +1581,29 @@ final class AppModel: ObservableObject {
     }
 
     var saiScreenState: SaiAPI.ScreenState {
-        saiScreenStates[saiMachine] ?? selectedSaiComputer?.screenState ?? .unknown
+        saiScreenState(for: saiMachine, endpoint: agent.config.saiEndpoint)
+    }
+
+    func saiScreenState(for machine: String, endpoint: URL) -> SaiAPI.ScreenState {
+        saiInventory[endpoint]?.screens[machine] ?? saiComputer(for: machine, endpoint: endpoint)?.screenState ?? .unknown
     }
 
     func noteSaiScreenState(_ state: SaiAPI.ScreenState, for machine: String) {
-        guard hasSaiKey, !machine.isEmpty, machine != SaiAPI.localMachine else { return }
+        noteSaiScreenState(state, for: machine, endpoint: agent.config.saiEndpoint)
+    }
+
+    func noteSaiScreenState(_ state: SaiAPI.ScreenState, for machine: String, endpoint: URL) {
+        guard hasSaiKey(for: endpoint), !machine.isEmpty, machine != SaiAPI.localMachine else { return }
         let observation: SaiAPI.ScreenState? = state == .unknown ? nil : state
-        guard saiScreenStates[machine] != observation else { return }
-        saiScreenStates[machine] = observation
+        guard saiInventory[endpoint]?.screens[machine] != observation else { return }
+        saiInventory[endpoint, default: SaiInventory()].screens[machine] = observation
     }
 
     func saveSaiKey(_ key: String) async -> Bool {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, SaiAPI.save(key: trimmed) else { return false }
         resetSaiKeyState(hasKey: true)
-        await refreshSai()
+        await refreshSai(production: true)
         return true
     }
 
@@ -1121,46 +1614,58 @@ final class AppModel: ObservableObject {
 
     private func resetSaiKeyState(hasKey: Bool) {
         hasSaiKey = hasKey
-        saiKeyRevision += 1
-        for session in agents where session.config.computer == .sai { session.setAutoApproveActions(false) }
-        saiMachines = []
-        saiModels = []
-        saiStatus = nil
-        saiScreenStates = [:]
+        resetSaiInventory(endpoint: SaiAPI.base)
+        resetCloudApprovals(for: .sai, endpoint: nil)
+    }
+
+    func saiKeyRevision(for endpoint: URL) -> Int {
+        saiKeyRevisions[endpoint, default: 0]
+    }
+
+    private func resetSaiInventory(endpoint: URL) {
+        saiKeyRevisions[endpoint, default: 0] += 1
+        saiInventory[endpoint] = nil
     }
 
     /// Loads the Sai computers and models; picks the first online computer if none is chosen.
-    func refreshSai() async {
-        let revision = saiKeyRevision
+    func refreshSai(production: Bool = false) async {
         let session = agent
-        guard await loadSaiComputers() else { return }
-        let models = (try? await SaiAPI.models()) ?? []
-        guard !Task.isCancelled, revision == saiKeyRevision else { return }
-        saiModels = models
-        guard session.config.harness == .sai, !session.isRunning, agents.contains(where: { $0 === session }) else { return }
+        let endpoint = production ? SaiAPI.base : session.config.saiEndpoint
+        let revision = saiKeyRevision(for: endpoint)
+        guard await loadSaiComputers(endpoint: endpoint) else { return }
+        let models = (try? await SaiAPI.models(endpoint: endpoint)) ?? []
+        guard !Task.isCancelled, revision == saiKeyRevision(for: endpoint) else { return }
+        saiInventory[endpoint, default: SaiInventory()].models = models
+        guard session.config.harness == .sai, session.config.saiEndpoint == endpoint, !session.isRunning,
+              agents.contains(where: { $0 === session }) else { return }
         let machine = session.config.saiMachine
-        if machine.isEmpty || (machine != SaiAPI.localMachine && !saiMachines.contains { $0.id == machine }) {
-            session.config.saiMachine = (saiMachines.first { $0.online } ?? saiMachines.first)?.id ?? ""
+        let machines = saiInventory[endpoint]?.machines ?? []
+        if machine.isEmpty || (machine != SaiAPI.localMachine && !machines.contains { $0.id == machine }) {
+            session.config.saiMachine = (machines.first { $0.online } ?? machines.first)?.id ?? ""
         }
     }
 
     /// Refreshes status for the live screen without changing any agent's computer.
     func refreshSaiComputers() async {
-        _ = await loadSaiComputers()
+        await refreshSaiComputers(endpoint: agent.config.saiEndpoint)
     }
 
-    private func loadSaiComputers() async -> Bool {
-        guard hasSaiKey, !Task.isCancelled else { return false }
-        let revision = saiKeyRevision
+    func refreshSaiComputers(endpoint: URL) async {
+        _ = await loadSaiComputers(endpoint: endpoint)
+    }
+
+    private func loadSaiComputers(endpoint: URL) async -> Bool {
+        guard hasSaiKey(for: endpoint), !Task.isCancelled else { return false }
+        let revision = saiKeyRevision(for: endpoint)
         do {
-            let machines = try await SaiAPI.machines()
-            guard !Task.isCancelled, revision == saiKeyRevision else { return false }
-            saiMachines = machines
-            saiStatus = nil
+            let machines = try await SaiAPI.machines(endpoint: endpoint)
+            guard !Task.isCancelled, revision == saiKeyRevision(for: endpoint) else { return false }
+            saiInventory[endpoint, default: SaiInventory()].machines = machines
+            saiInventory[endpoint, default: SaiInventory()].status = nil
             return true
         } catch {
-            guard !Task.isCancelled, revision == saiKeyRevision else { return false }
-            saiStatus = error.localizedDescription
+            guard !Task.isCancelled, revision == saiKeyRevision(for: endpoint) else { return false }
+            saiInventory[endpoint, default: SaiInventory()].status = error.localizedDescription
             return false
         }
     }
@@ -1222,19 +1727,29 @@ final class AppModel: ObservableObject {
     }
 
     func refreshOpenRouterModels(force: Bool = false) async {
-        guard !isRefreshingOpenRouterModels, force || openRouterModels.isEmpty || openRouterZDRNeedsRefresh else { return }
-        isRefreshingOpenRouterModels = true
-        defer { isRefreshingOpenRouterModels = false }
-
-        async let models = OpenRouter.models()
-        async let zdrCatalog = OpenRouter.zdrCatalog()
-        let (loadedModels, loadedZDRCatalog) = await (models, zdrCatalog)
-        guard !Task.isCancelled else { return }
-
-        if let loadedModels { openRouterModels = loadedModels }
-        openRouterZDRCheck = loadedZDRCatalog.map { catalog in
-            OpenRouterZDRCheck(catalog: catalog, publicModelIDs: loadedModels.map { Set($0.map(\.id)) })
+        if let request = openRouterCatalogRequest {
+            await request.value
+            return
         }
+        guard force || openRouterModels.isEmpty || openRouterZDRNeedsRefresh else { return }
+        isRefreshingOpenRouterModels = true
+        let request = Task { @MainActor [weak self] in
+            async let models = OpenRouter.models()
+            async let zdrCatalog = OpenRouter.zdrCatalog()
+            let (loadedModels, loadedZDRCatalog) = await (models, zdrCatalog)
+            guard let self else { return }
+            if let loadedModels {
+                self.openRouterModels = loadedModels
+                self.openRouterModelsLoadedAt = Date()
+            }
+            self.openRouterZDRCheck = loadedZDRCatalog.map { catalog in
+                OpenRouterZDRCheck(catalog: catalog, publicModelIDs: loadedModels.map { Set($0.map(\.id)) })
+            }
+            self.openRouterCatalogRequest = nil
+            self.isRefreshingOpenRouterModels = false
+        }
+        openRouterCatalogRequest = request
+        await request.value
     }
 
     // MARK: Harness accounts
@@ -1246,7 +1761,11 @@ final class AppModel: ObservableObject {
     }
 
     var accountComputerReady: Bool {
-        !privacy.usesLocalComputer || (phase == .ready && guestIP != nil && !isSavingSandbox)
+        accountComputerReady(for: AccountRoute(agent.config))
+    }
+
+    private func accountComputerReady(for route: AccountRoute) -> Bool {
+        !route.inSandbox || (phase == .ready && guestIP != nil && !isSavingSandbox)
     }
 
     var sandboxHasActiveTurn: Bool {
@@ -1263,7 +1782,7 @@ final class AppModel: ObservableObject {
             guard let ip = guestIP, phase == .ready else {
                 throw AccountFailure(errorDescription: "Turn on the sandbox to check sign-in.")
             }
-            let output = try await shell.run(SandboxAccount.statusCommand(for: provider), on: ip)
+            let output = try await shell.run(SandboxAccount.statusCommand(for: provider), on: ip, timeout: 15)
             return SandboxAccount.plan(for: provider, output: output)
         }
         if provider == .codexAccount { return try await CodexAccount.accountPlan(dataFolder: files.root) }
@@ -1274,8 +1793,16 @@ final class AppModel: ObservableObject {
     }
 
     func refreshAccountStatus() async {
-        let route = AccountRoute(agent.config)
-        guard availableProviders.contains(route.provider), route.provider.usesAccount, accountComputerReady else { return }
+        await refreshAccountStatus(for: agent.config)
+    }
+
+    private func refreshAccountStatus(for config: AgentConfig) async {
+        let route = AccountRoute(config)
+        guard accountChecks[route] == nil else { return }
+        defer { scheduleTaskChatAdvance() }
+        guard !Task.isCancelled, route.provider.usesAccount, accountComputerReady(for: route),
+              ModelProvider.allowed(in: config.privacy, harness: config.harness, computer: config.computer)
+                  .contains(route.provider) else { return }
         if let pending = accountSignIns[route] {
             await confirmClaudeBrowserSignIn(route, pending: pending)
             return
@@ -1449,11 +1976,12 @@ final class AppModel: ObservableObject {
         Task { @MainActor [weak self] in self?.taskChats.advance() }
     }
 
-    private func shouldWaitForSandbox(_ followUp: AgentSession.QueuedFollowUp, for session: AgentSession,
-                                      automatic: Bool) -> Bool {
-        automatic && session.config.usesLocalComputer && phase == .ready && !isSavingSandbox
-            && session.config == session.config.enforcingPrivacy && followUp.route == memoryRoute(for: session)
-            && sandboxHasOtherTurn(than: session)
+    private func shouldWaitForComputer(_ followUp: AgentSession.QueuedFollowUp, for session: AgentSession,
+                                       automatic: Bool) -> Bool {
+        let config = session.config
+        guard automatic, config == config.enforcingPrivacy, followUp.route == memoryRoute(for: session) else { return false }
+        return groupControlsComputer(config.taskComputerID)
+            || (config.usesLocalComputer && phase == .ready && !isSavingSandbox && sandboxHasOtherTurn(than: session))
     }
 
     func sendQueuedFollowUp(for session: AgentSession, forcedID: UUID? = nil, automatic: Bool = false) {
@@ -1465,7 +1993,7 @@ final class AppModel: ObservableObject {
         }
         guard let followUp = next, !checkingFollowUpRoutes.contains(followUp.id) else { return }
         guard canDispatchFollowUp(followUp, to: session) else {
-            if !shouldWaitForSandbox(followUp, for: session, automatic: automatic) { session.pauseQueuedFollowUps() }
+            if !shouldWaitForComputer(followUp, for: session, automatic: automatic) { session.pauseQueuedFollowUps() }
             return
         }
         if forcedID == nil { session.resumeQueuedFollowUps() }
@@ -1494,7 +2022,7 @@ final class AppModel: ObservableObject {
                 return
             }
             guard self.canDispatchFollowUp(followUp, to: session) else {
-                if !self.shouldWaitForSandbox(followUp, for: session, automatic: automatic) {
+                if !self.shouldWaitForComputer(followUp, for: session, automatic: automatic) {
                     session.pauseQueuedFollowUps()
                 }
                 return
@@ -1569,8 +2097,9 @@ final class AppModel: ObservableObject {
             return false
         }
         let draftOnDevice = HandoffDraftService.onDeviceAvailable
-        guard draftOnDevice || sourceRoute.provider == .ollama || sourceRoute.provider == .openRouter && hasOpenRouterKey else {
-            source.noticeFromApp("Handoff drafting needs Apple Intelligence, or an Ollama or OpenRouter model for this agent.")
+        guard draftOnDevice || sourceRoute.provider == .ollama || sourceRoute.provider == .openRouter && hasOpenRouterKey
+                || sourceRoute.provider == .openAICompatible && customModelCredential(for: source)?.exists == true else {
+            source.noticeFromApp("Connect a model for handoff drafting in Agent Settings.")
             return false
         }
         if !handoffIsWaiting(for: recipient), let blocker = chatBlocker(for: recipient) {
@@ -1705,6 +2234,9 @@ final class AppModel: ObservableObject {
                 return
             }
             backend = .openRouter(model: model, token: openRouterProxy.token(for: source.id))
+        } else if route.provider == .openAICompatible, let model = route.model,
+                  let token = customModelToken(for: source, clientID: id) {
+            backend = .openAICompatible(model: model, token: token, usesResponses: route.harness == .codex)
         } else {
             finishHandoff(id, message: "The source model is unavailable for drafting.")
             return
@@ -1714,7 +2246,10 @@ final class AppModel: ObservableObject {
                                               context: context, intent: intent)
         handoffDraftTasks[id] = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.handoffDraftTasks[id] = nil }
+            defer {
+                self.handoffDraftTasks[id] = nil
+                self.customModelProxy.revokeToken(for: id)
+            }
             do {
                 var draft: String?
                 for isRetry in [false, true] {
@@ -1905,7 +2440,11 @@ final class AppModel: ObservableObject {
     }
 
     func canAttachFiles(to session: AgentSession) -> Bool {
-        session.config.usesLocalComputer || session.config.privacy == .thisMac || session.config.harness == .sai
+        Self.canAttachFiles(to: session.config)
+    }
+
+    static func canAttachFiles(to config: AgentConfig) -> Bool {
+        config.usesLocalComputer || config.privacy == .thisMac || config.harness == .sai
     }
 
     private func removeChatAttachments(for session: AgentSession) {
@@ -1944,42 +2483,72 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func launchTaskRun(_ prompt: String, session: AgentSession) -> TaskChatLaunchResult {
-        guard taskChats.active?.session === session, !session.isRunning, !session.isSendingSteering else {
-            return .unavailable("This task is no longer ready to start.")
+    func launchTaskRun(_ prompt: String, session: AgentSession, imageURLs: [URL] = []) -> TaskChatLaunchResult {
+        guard taskChats.activeSession(id: session.id) === session, !session.isRunning, !session.isSendingSteering else {
+            return .unavailable("This group chat reply is no longer ready to start.")
         }
         guard !needsFirstAgentSetup, !needsFirstAgentPreparation, !GuestFiles.legacyAppRunning else {
-            return .unavailable("Finish setting up Agent S before running this task.")
+            return .unavailable("Finish setting up Agent S before replying in this group chat.")
         }
         let config = session.config
         guard config == config.enforcingPrivacy else {
-            return .unavailable("The task’s model or computer is no longer supported.")
+            return .unavailable("That model or computer is no longer supported.")
         }
-        if config.harness == .sai, agents.contains(where: {
-            $0.isRunning && $0.config.harness == .sai && $0.config.saiMachine == config.saiMachine
-        }) {
-            return .wait
+        if groupControlsComputer(config.taskComputerID) {
+            return .wait("Waiting for you to release control of \(config.taskComputerName).")
+        }
+        if let blocker = taskChats.blockingRun(for: session) {
+            return .wait(blocker.member.id == session.modelCredentialID
+                ? "\(config.name) is working in another group chat." : "Another group chat is using \(config.taskComputerName).")
+        }
+        if let blocker = agents.first(where: { $0.isRunning && session.conflictsWithGroupRun($0) }) {
+            return .wait(blocker.id == session.modelCredentialID
+                ? "\(config.name) is working in its own chat." : "Another agent is using \(config.taskComputerName).")
         }
         if config.usesLocalComputer, phase == .ready, !isSavingSandbox, sandboxHasOtherTurn(than: session) {
             if sandboxTurnLease?.cleanupUnconfirmed != true || sandboxTurnLease?.verifyingCleanup == true {
-                return .wait
+                return .wait("Waiting for the previous sandbox turn to finish.")
             }
         }
-        if let blocker = chatBlocker(for: session) { return .unavailable(blocker) }
+        if let blocker = computerChatBlocker(for: session) { return .unavailable(blocker) }
+        if config.harness == .codex, config.provider == .codexAccount, accountStatus(for: config).needsVerification {
+            let account = AccountRoute(config)
+            guard accountComputerReady(for: account) else { return .unavailable("Waiting for the sandbox…") }
+            if accountChecks[account] == nil {
+                Task { @MainActor [weak self] in await self?.refreshAccountStatus(for: config) }
+            }
+            // The queued request is revalidated once the account check finishes.
+            return .wait("Checking the Codex account.")
+        }
+        if config.harness != .sai, let blocker = modelBlocker(for: session) { return .unavailable(blocker) }
 
         let route = memoryRoute(for: session)
         let verifyRoute = memoryRouteVerifier(for: config.provider)
-        if dispatchChatTurn(prompt, to: session, route: route, verifyRoute: verifyRoute, includesScreenContext: false) {
-            return .started
+        let dispatch = {
+            self.dispatchChatTurn(prompt, to: session, route: route, verifyRoute: verifyRoute,
+                                  includesScreenContext: false)
+        }
+        if imageURLs.isEmpty {
+            if dispatch() { return .started }
+        } else {
+            guard Self.canAttachFiles(to: config) else { return .unavailable("This agent can’t receive images.") }
+            do {
+                let attachments = try ChatAttachments.stage(imageURLs, in: files.root, agentID: session.id)
+                if session.withChatAttachments(attachments, send: dispatch) { return .started }
+                attachments.discard()
+            } catch {
+                return .unavailable("Couldn’t prepare the images. \(error.localizedDescription)")
+            }
         }
         if let notice = session.items.last, case .notice(isError: true) = notice.kind {
             return .unavailable(notice.text)
         }
-        return .unavailable("Couldn’t start the task on this computer.")
+        return .unavailable("Couldn’t start the reply on this computer.")
     }
 
     func releaseTaskRunResources(_ session: AgentSession) {
         openRouterProxy.revokeToken(for: session.id)
+        customModelProxy.revokeToken(for: session.id)
     }
 
     private func dispatchChatTurn(_ prompt: String, to session: AgentSession, route: AgentMemoryRoute,
@@ -1988,8 +2557,9 @@ final class AppModel: ObservableObject {
         let config = session.config
         let harness = config.harness
         if harness == .sai {
-            let keyRevision = saiKeyRevision
-            let isTask = taskChats.active?.session === session
+            let endpoint = config.saiEndpoint
+            let keyRevision = saiKeyRevision(for: endpoint)
+            let isTask = taskChats.activeSession(id: session.id) === session
             let prepareSession: ((String) async throws -> String)? = isTask ? { [weak self, weak session] key in
                 guard let self, let session else { throw CancellationError() }
                 return try await self.taskChats.saiSession(for: session, apiKey: key)
@@ -2000,7 +2570,7 @@ final class AppModel: ObservableObject {
             } : nil
             session.sendToSai(prompt, machine: config.saiMachine, model: config.saiModel, memoryRoute: route,
                               prepareSession: prepareSession, invalidateSession: invalidateSession) { [weak self, weak session] in
-                guard let self, let session, self.saiKeyRevision == keyRevision,
+                guard let self, let session, self.saiKeyRevision(for: endpoint) == keyRevision,
                       self.memoryRoute(for: session) == route else { return false }
                 return isTask ? self.taskChats.isCurrentSaiRun(session) : self.agents.contains(where: { $0 === session })
             }
@@ -2016,12 +2586,19 @@ final class AppModel: ObservableObject {
               let ip = guestIP, let endpoint = localModelEndpoint(for: session) else { return false }
         let shell = shell
         let provider = config.provider
-        let port: UInt16? = provider.usesAccount ? nil : (provider == .openRouter ? OpenRouter.proxyPort : Ollama.port)
+        let port: UInt16? = switch provider {
+        case .ollama: Ollama.port
+        case .openRouter: OpenRouter.proxyPort
+        case .openAICompatible: OpenAICompatibleProxy.port
+        case .claudeAccount, .codexAccount: nil
+        }
         let lease = SandboxTurnLease(agentID: session.id)
         sandboxTurnLease = lease
         session.send(prompt, harness: harness, shell: shell, ip: ip, model: activeModel(for: config),
-                     ollamaURL: endpoint.url, provider: provider, apiKey: provider == .openRouter ? endpoint.key : nil,
+                     ollamaURL: endpoint.url, provider: provider, apiKey: endpoint.key,
                      tunnelTo: port, memoryRoute: route, verifyRoute: verifyRoute,
+                     resolveModelLimits: modelLimitResolver(for: session, proxyToken: endpoint.key),
+                     resolveImageInput: deepSeekImageResolver(for: session),
                      sandboxTurnEnded: { [weak self, weak session] result in
             self?.sandboxTurnEnded(result, leaseID: lease.id, session: session)
         }) {
@@ -2069,19 +2646,21 @@ final class AppModel: ObservableObject {
         guard let (baseURL, apiKey) = localModelEndpoint(for: session) else { return false }
         let config = session.config
         let model = activeModel(for: config)
+        let resolveLimits = modelLimitResolver(for: session, proxyToken: apiKey)
         switch config.harness {
         case .claudeCode:
-            guard let claude = BoxAccount.claude, let boxToken = BoxAccount.key() else { return false }
+            guard let claude = BoxAccount.claude, let boxToken = BoxAccount.key(for: config.boxEndpoint) else { return false }
             let command = BoxClaudeCommand(prompt: prompt, resume: nil, model: model, provider: config.provider, apiKey: apiKey,
-                                           boxName: config.boxName, baseURL: baseURL)
+                                           boxName: config.boxName, baseURL: baseURL, boxEndpoint: config.boxEndpoint)
             session.sendOnBox(prompt, command: command, claude: claude, boxToken: boxToken, dataFolder: files.root,
-                              memoryRoute: memoryRoute, verifyRoute: verifyRoute)
+                              memoryRoute: memoryRoute, verifyRoute: verifyRoute, resolveModelLimits: resolveLimits)
         case .codex:
             session.sendWithCodex(prompt, dataFolder: files.root, model: model, baseURL: baseURL, apiKey: apiKey,
-                                  memoryRoute: memoryRoute, verifyRoute: verifyRoute)
+                                  memoryRoute: memoryRoute, verifyRoute: verifyRoute, resolveModelLimits: resolveLimits)
         case .deepSeek:
             session.sendWithDeepSeekOnBox(prompt, dataFolder: files.root, model: model, baseURL: baseURL, apiKey: apiKey,
-                                         memoryRoute: memoryRoute, verifyRoute: verifyRoute)
+                                         memoryRoute: memoryRoute, verifyRoute: verifyRoute, resolveModelLimits: resolveLimits,
+                                         resolveImageInput: deepSeekImageResolver(for: session))
         case .sai: return false // Sai runs through its own API on a Sai computer.
         }
         return true
@@ -2089,19 +2668,31 @@ final class AppModel: ObservableObject {
 
     // MARK: This Mac agents
 
-    private lazy var macTurnPanel = MacTurnPanelController { [weak self] session, text in
-        let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let self, session.config.privacy == .thisMac, !prompt.isEmpty else { return false }
-        return session.isRunning ? self.queueFollowUp(prompt, for: session) : self.send(prompt, to: session)
-    }
+    private lazy var macTurnPanel = MacTurnPanelController()
     var openMainWindow: (() -> Void)?
+
+    func observeMacUIActivity(for session: AgentSession) {
+        session.onMacUIActivity = { [weak self] session, needsApproval in
+            self?.showMacTurnPanel(for: session, presentation: .macUI(needsApproval: needsApproval))
+        }
+    }
 
     func showMacTurnPanel(for session: AgentSession, presentation: MacTurnPanelController.Presentation = .manual) {
         guard session.config.privacy == .thisMac else { return }
+        let group = taskChats.activeRun(for: session).flatMap { run in
+            taskChats.rooms.first { $0.id == run.taskID }.map { (id: $0.id, title: $0.title) }
+        }
+        guard group != nil || agents.contains(where: { $0 === session }) else { return }
         let mainWindow = NSApp.mainWindow
-        macTurnPanel.show(session, presentation: presentation) { [weak self, weak mainWindow] session in
-            guard let self, self.agents.contains(where: { $0.id == session.id }) else { return }
-            self.select(session)
+        let entry = MacTurnPanelController.Entry(session: session, groupName: group?.title, open: { [weak self, weak session, weak mainWindow] in
+            guard let self, let session else { return }
+            if let group {
+                self.taskChats.select(group.id)
+                guard self.taskChats.selectedID == group.id else { return }
+            } else {
+                guard self.agents.contains(where: { $0 === session }) else { return }
+                self.select(session)
+            }
             NSApp.unhide(nil)
             NSApp.activate()
             let windows = [mainWindow].compactMap { $0 } + NSApp.windows
@@ -2111,10 +2702,23 @@ final class AppModel: ObservableObject {
             }
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
-        }
+        }, send: { [weak self, weak session] prompt in
+            guard let self, let session, session.config.privacy == .thisMac else { return false }
+            if let group { return self.taskChats.send(prompt, to: group.id) }
+            return session.isRunning ? self.queueFollowUp(prompt, for: session) : self.send(prompt, to: session)
+        }, stop: { [weak self, weak session] in
+            guard let session else { return }
+            if let group {
+                guard let self, self.taskChats.active(for: group.id)?.session === session else { return }
+                self.taskChats.stop(group.id)
+            } else {
+                session.stop()
+            }
+        })
+        macTurnPanel.show(entry, presentation: presentation)
     }
 
-    /// Listens for the approval hook; started with the first This Mac turn.
+    /// Exposes the app-owned Mac command tool for Claude turns.
     let approvals = ApprovalServer()
     /// macOS grants these permissions to Agent S. Every This Mac agent shares the result.
     @Published private(set) var macAccessibility = MacAccess.hasAccessibility
@@ -2139,14 +2743,17 @@ final class AppModel: ObservableObject {
             session.noticeFromApp("Couldn't get ready to work on this Mac: \(error.localizedDescription)")
             return false
         }
-        if config.provider == .codexAccount {
-            session.sendWithCodex(prompt, dataFolder: files.root, model: model, memoryRoute: memoryRoute)
+        guard let (baseURL, apiKey) = localModelEndpoint(for: session) else { return false }
+        let resolveLimits = modelLimitResolver(for: session, proxyToken: apiKey)
+        if config.harness == .codex {
+            session.sendWithCodex(prompt, dataFolder: files.root, model: model, baseURL: baseURL, apiKey: apiKey,
+                                  memoryRoute: memoryRoute, resolveModelLimits: resolveLimits)
             return true
         }
-        guard let (baseURL, apiKey) = localModelEndpoint(for: session) else { return false }
         if config.harness == .deepSeek {
             session.sendWithDeepSeekOnMac(prompt, dataFolder: files.root, model: model, baseURL: baseURL, apiKey: apiKey,
-                                         memoryRoute: memoryRoute, verifyRoute: verifyRoute)
+                                         memoryRoute: memoryRoute, verifyRoute: verifyRoute, resolveModelLimits: resolveLimits,
+                                         resolveImageInput: deepSeekImageResolver(for: session))
             return true
         }
         guard let claude = BoxAccount.claude else { return false }
@@ -2161,7 +2768,7 @@ final class AppModel: ObservableObject {
                                        baseURL: baseURL, macToolPath: MacAccess.macTool)
         session.sendOnMac(prompt, command: command, claude: claude, dataFolder: files.root,
                           path: MacAccess.path, approvalPort: approvals.port, approvalToken: approvals.token,
-                          memoryRoute: memoryRoute, verifyRoute: verifyRoute)
+                          memoryRoute: memoryRoute, verifyRoute: verifyRoute, resolveModelLimits: resolveLimits)
         return true
     }
 
@@ -2175,9 +2782,22 @@ final class AppModel: ObservableObject {
                 return nil
             }
             return ("http://127.0.0.1:\(OpenRouter.proxyPort)", openRouterProxy.token(for: session.id))
+        case .openAICompatible:
+            guard let token = customModelToken(for: session, clientID: session.id) else {
+                session.noticeFromApp("Couldn’t connect to the OpenAI-compatible model. Check the endpoint and API key in Agent Settings.")
+                return nil
+            }
+            return ("http://127.0.0.1:\(OpenAICompatibleProxy.port)", token)
         case .claudeAccount, .codexAccount:
             return ("", "")
         }
+    }
+
+    private func customModelToken(for session: AgentSession, clientID: UUID) -> String? {
+        guard let config = session.config.customModel, let key = customModelCredential(for: session)?.read() else { return nil }
+        do { try customModelProxy.start() }
+        catch { return nil }
+        return customModelProxy.token(for: clientID, baseURL: config.baseURL, model: config.model, apiKey: key)
     }
 
     /// The focused desktop window and any existing browser tab, from one guest query.

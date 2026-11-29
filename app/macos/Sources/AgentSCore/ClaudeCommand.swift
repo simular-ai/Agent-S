@@ -14,20 +14,22 @@ public struct ClaudeCommand: Equatable, Sendable {
     /// Ollama as the guest reaches it: `http://127.0.0.1:11435`, tunnelled back over the turn's SSH.
     public var ollamaURL: String
     public var provider: ModelProvider
-    public var contextTokens: Int { provider.contextTokens }
-    public var maxOutputTokens: Int { provider.maxOutputTokens }
+    private let modelLimits: ModelTokenLimits?
+    public var contextTokens: Int { ModelTokenLimits.resolve(modelLimits, for: provider).contextTokens }
+    public var maxOutputTokens: Int { ModelTokenLimits.resolve(modelLimits, for: provider).outputTokens }
 
     /// Sent as the API key; for OpenRouter, the Mac proxy's per-launch token (not the real key).
     public var apiKey: String
 
     public init(prompt: String, resume: String?, model: String, ollamaURL: String, provider: ModelProvider = .ollama,
-                apiKey: String? = nil) {
+                apiKey: String? = nil, modelLimits: ModelTokenLimits? = nil) {
         self.prompt = prompt
         self.resume = resume
         self.model = model
         self.ollamaURL = ollamaURL
         self.provider = provider
         self.apiKey = apiKey ?? provider.placeholderKey
+        self.modelLimits = modelLimits
     }
 
     /// What the agent is told about where it is: the screen it drives and how to drive it.
@@ -41,7 +43,7 @@ public struct ClaudeCommand: Equatable, Sendable {
 
     /// The remote shell line, every value single-quoted for the guest's shell.
     public var remoteShell: String {
-        guard provider != .codexAccount else { return "" }
+        guard provider != .codexAccount, provider != .openAICompatible else { return "" }
         let usesAccount = provider == .claudeAccount
         var env = ["DISPLAY=:0"]
         if usesAccount {

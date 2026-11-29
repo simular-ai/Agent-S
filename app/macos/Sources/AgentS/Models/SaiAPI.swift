@@ -1,3 +1,4 @@
+import AgentSCore
 import CryptoKit
 import Foundation
 
@@ -6,7 +7,7 @@ import Foundation
 /// runtime). Agent S calls it from the Mac; the key lives in the Keychain and never enters the
 /// local computer.
 enum SaiAPI {
-    static let base = URL(string: "https://api.simular.ai")!
+    static let base = AgentEndpoint.saiDefault
     static let maxAttachmentBytes = 25_000_000
     /// The picker's entry for Agent S’s own computer, until the API can drive it.
     static let localMachine = "saige-local"
@@ -72,27 +73,39 @@ enum SaiAPI {
 
     // MARK: Keychain
 
-    private static let keychain = KeychainKey(name: "Agent S · Sai API key", legacyService: "ai.simular.saige.sai")
+    private static func keychain(endpoint: URL) -> KeychainKey {
+        if endpoint == base {
+            return KeychainKey(name: "Agent S · Sai API key", legacyService: "ai.simular.saige.sai")
+        }
+        let name = "Agent S · Sai API key · \(endpoint.absoluteString)"
+        return KeychainKey(name: name)
+    }
 
-    static var hasKey: Bool { keychain.exists }
+    static var hasKey: Bool { hasKey(endpoint: base) }
 
-    static func key() -> String? { keychain.read() }
+    static func hasKey(endpoint: URL) -> Bool { keychain(endpoint: endpoint).exists }
+
+    static func key(endpoint: URL = base) -> String? { keychain(endpoint: endpoint).read() }
 
     static func keyFingerprint(_ key: String) -> String {
         SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    static func save(key: String) -> Bool { keychain.save(key) }
+    static func save(key: String, endpoint: URL = base) -> Bool { keychain(endpoint: endpoint).save(key) }
 
     @discardableResult
-    static func delete() -> Bool { keychain.delete() }
+    static func delete(endpoint: URL = base) -> Bool { keychain(endpoint: endpoint).delete() }
 
     // MARK: Calls
 
     private static func request(_ path: String, method: String = "GET", body: [String: Any]? = nil,
-                                accept: String = "application/json", apiKey: String? = nil) throws -> URLRequest {
-        guard let key = apiKey ?? key(), !key.isEmpty else { throw Failure(message: "Add your Sai API key in Settings.") }
-        var request = URLRequest(url: URL(string: base.absoluteString + path)!)
+                                accept: String = "application/json", apiKey: String?, endpoint: URL) throws -> URLRequest {
+        let prefix = endpoint.absoluteString.hasSuffix("/") ? String(endpoint.absoluteString.dropLast()) : endpoint.absoluteString
+        guard let url = URL(string: prefix + path) else { throw Failure(message: "Sai’s API endpoint is invalid.") }
+        guard let key = apiKey ?? key(endpoint: endpoint), !key.isEmpty else {
+            throw Failure(message: "Add the API key for this Sai endpoint.")
+        }
+        var request = URLRequest(url: url)
         request.httpMethod = method
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         request.setValue(accept, forHTTPHeaderField: "Accept")
@@ -106,12 +119,13 @@ enum SaiAPI {
     }
 
     private static func json(_ path: String, method: String = "GET", body: [String: Any]? = nil,
-                             timeout: TimeInterval = 30, apiKey: String? = nil) async throws -> [String: Any] {
-        var request = try request(path, method: method, body: body, apiKey: apiKey)
+                             timeout: TimeInterval = 30, apiKey: String?, endpoint: URL) async throws -> [String: Any] {
+        var request = try request(path, method: method, body: body, apiKey: apiKey, endpoint: endpoint)
         request.timeoutInterval = timeout
-        let transport = apiKey == nil ? URLSession.shared : directSession
+        let direct = apiKey != nil || endpoint != base
+        let transport = direct ? directSession : URLSession.shared
         let (data, response) = try await transport.data(for: request)
-        if apiKey != nil, response.url != request.url {
+        if direct, response.url != request.url {
             throw Failure(message: "Sai didn’t confirm the request.")
         }
         let object = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
@@ -131,10 +145,10 @@ enum SaiAPI {
                        isMachineNotRunning: isMachineNotRunning, isSessionUnavailable: isSessionUnavailable)
     }
 
-    static func startSession(machine: String, apiKey: String) async throws -> String {
+    static func startSession(machine: String, apiKey: String, endpoint: URL = base) async throws -> String {
         try Task.checkCancellation()
         let response = try await json("/v1/agents/new-session", method: "POST",
-                                      body: ["machineId": machine, "channel": "api"], apiKey: apiKey)
+                                      body: ["machineId": machine, "channel": "api"], apiKey: apiKey, endpoint: endpoint)
         guard let session = response["sessionId"] as? String,
               !session.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw Failure(message: "Sai didn’t return a session ID.")
@@ -142,8 +156,8 @@ enum SaiAPI {
         return session
     }
 
-    static func machines() async throws -> [Machine] {
-        let list = try await json("/v1/agents/machines")["machines"] as? [[String: Any]] ?? []
+    static func machines(apiKey: String? = nil, endpoint: URL = base) async throws -> [Machine] {
+        let list = try await json("/v1/agents/machines", apiKey: apiKey, endpoint: endpoint)["machines"] as? [[String: Any]] ?? []
         return list.compactMap { row in
             guard let id = row["machineId"] as? String else { return nil }
             return Machine(id: id, name: row["name"] as? String ?? id, kind: row["kind"] as? String ?? "cloud",
@@ -152,8 +166,8 @@ enum SaiAPI {
         }
     }
 
-    static func models() async throws -> [Model] {
-        let list = try await json("/v1/agents/models")["models"] as? [[String: Any]] ?? []
+    static func models(apiKey: String? = nil, endpoint: URL = base) async throws -> [Model] {
+        let list = try await json("/v1/agents/models", apiKey: apiKey, endpoint: endpoint)["models"] as? [[String: Any]] ?? []
         return list.compactMap { row in
             guard let id = row["id"] as? String else { return nil }
             let costTier = (row["costTier"] as? String).flatMap(Model.CostTier.init(rawValue:))
@@ -163,8 +177,9 @@ enum SaiAPI {
     }
 
     /// Starts a wakeable cloud computer. A successful request can still leave it starting up.
-    static func wake(machine: String) async throws {
-        let response = try await json("/v1/agents/wake", method: "POST", body: ["machineId": machine])
+    static func wake(machine: String, apiKey: String? = nil, endpoint: URL = base) async throws {
+        let response = try await json("/v1/agents/wake", method: "POST", body: ["machineId": machine],
+                                      apiKey: apiKey, endpoint: endpoint)
         let status = (response["status"] as? String)?.lowercased()
         // The reported status is from before the request. An active computer is already awake.
         if response["startingUp"] as? Bool == true || response["waking"] as? Bool == true ||
@@ -178,24 +193,34 @@ enum SaiAPI {
     /// A page showing the machine's screen, for a person. It carries a session token: it goes to
     /// the web view only, never to a log or the model. A link stays good for about 30 minutes and
     /// can open many screen sessions, while Sai limits how many links an hour a user may make, so
-    /// one is kept per machine and reused until it is about to expire.
-    static func liveURL(machine: String, fresh: Bool = false, keyRevision: Int) async throws -> URL? {
-        let cacheKey = "\(keyRevision):\(machine)"
+    /// one is kept per connection and machine and reused until it is about to expire.
+    static func liveURL(machine: String, fresh: Bool = false, keyRevision: Int, apiKey: String? = nil,
+                        endpoint: URL = base) async throws -> URL? {
+        guard let apiKey = apiKey ?? key(endpoint: endpoint), !apiKey.isEmpty else {
+            throw Failure(message: "Add the API key for this Sai endpoint.")
+        }
+        let cacheKey = LiveLinks.Key(endpoint: endpoint, keyFingerprint: keyFingerprint(apiKey),
+                                     keyRevision: keyRevision, machine: machine)
         if !fresh, let link = await LiveLinks.shared.link(for: cacheKey) { return link }
-        let object = try await json("/v1/agents/machines/\(machine.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? machine)/live", method: "POST")
-        guard let url = (object["liveUrl"] as? String).flatMap(URL.init(string:)), url.scheme == "https" else { return nil }
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_~")
+        guard let segment = machine.addingPercentEncoding(withAllowedCharacters: allowed), !segment.isEmpty else {
+            throw Failure(message: "Sai didn’t provide a valid computer ID.")
+        }
+        let object = try await json("/v1/agents/machines/\(segment)/live", method: "POST", apiKey: apiKey, endpoint: endpoint)
+        guard let url = (object["liveUrl"] as? String).flatMap(URL.init(string:)),
+              url.scheme?.lowercased() == "https", url.host != nil, url.user == nil, url.password == nil else { return nil }
         let expires = (object["expiresAt"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) }
             ?? Date().addingTimeInterval(25 * 60)
         await LiveLinks.shared.keep(url, until: expires, for: cacheKey)
         return url
     }
 
-    static func approve(_ approvalId: String, response: String, apiKey: String? = nil) async throws {
+    static func approve(_ approvalId: String, response: String, apiKey: String? = nil, endpoint: URL = base) async throws {
         guard let wireResponse = approvalWireResponse(response) else {
             throw Failure(message: "Sai couldn’t use that approval answer.")
         }
         _ = try await json("/v1/agents/approve", method: "POST",
-                           body: ["approvalId": approvalId, "response": wireResponse], apiKey: apiKey)
+                           body: ["approvalId": approvalId, "response": wireResponse], apiKey: apiKey, endpoint: endpoint)
     }
 
     static func approvalWireResponse(_ response: String) -> String? {
@@ -207,14 +232,14 @@ enum SaiAPI {
         }
     }
 
-    static func abort(session: String, apiKey: String? = nil) async {
-        _ = try? await requestAbort(session: session, apiKey: apiKey)
+    static func abort(session: String, apiKey: String? = nil, endpoint: URL = base) async {
+        _ = try? await requestAbort(session: session, apiKey: apiKey, endpoint: endpoint)
     }
 
     /// Wait until Sai reports that this session has no running task.
-    static func abortConfirmed(session: String, apiKey: String? = nil) async throws {
+    static func abortConfirmed(session: String, apiKey: String? = nil, endpoint: URL = base) async throws {
         guard !session.isEmpty else { throw Failure(message: "Sai hasn’t reported a session to stop yet.") }
-        let reply = try await requestAbort(session: session, timeout: 5, apiKey: apiKey)
+        let reply = try await requestAbort(session: session, timeout: 5, apiKey: apiKey, endpoint: endpoint)
         let alreadyStopping = ["no active session", "session already idle or aborting"]
         guard reply["ok"] as? Bool == true, let aborted = reply["aborted"] as? Bool,
               aborted || alreadyStopping.contains(reply["reason"] as? String ?? "") else {
@@ -233,7 +258,7 @@ enum SaiAPI {
             var components = URLComponents()
             components.queryItems = query
             guard let encoded = components.percentEncodedQuery else { throw unconfirmed }
-            let events = try await json("/v1/agents/events?\(encoded)", timeout: 3, apiKey: apiKey)
+            let events = try await json("/v1/agents/events?\(encoded)", timeout: 3, apiKey: apiKey, endpoint: endpoint)
             guard events["sessionId"] as? String == session else { throw unconfirmed }
             switch events["status"] as? String {
             case "idle", "error": return
@@ -246,20 +271,22 @@ enum SaiAPI {
     }
 
     private static func requestAbort(session: String, timeout: TimeInterval = 30,
-                                     apiKey: String? = nil) async throws -> [String: Any] {
-        try await json("/v1/agents/abort", method: "POST", body: ["sessionId": session], timeout: timeout, apiKey: apiKey)
+                                     apiKey: String?, endpoint: URL) async throws -> [String: Any] {
+        try await json("/v1/agents/abort", method: "POST", body: ["sessionId": session], timeout: timeout,
+                       apiKey: apiKey, endpoint: endpoint)
     }
 
     struct ChatUpload {
         fileprivate let files: [[String: Any]]
         fileprivate let authorization: String
+        fileprivate let endpoint: URL
     }
 
     /// Uploads staged files for one turn. Sai's message endpoint takes the returned objects unchanged.
-    static func uploadChatAttachments(_ files: [URL], apiKey: String? = nil) async throws -> ChatUpload? {
+    static func uploadChatAttachments(_ files: [URL], apiKey: String? = nil, endpoint: URL = base) async throws -> ChatUpload? {
         guard !files.isEmpty else { return nil }
         let inputs = try files.map(attachmentInput)
-        var upload = try request("/v1/agents/upload", method: "POST", apiKey: apiKey)
+        var upload = try request("/v1/agents/upload", method: "POST", apiKey: apiKey, endpoint: endpoint)
         upload.timeoutInterval = 120
         guard let authorization = upload.value(forHTTPHeaderField: "Authorization") else {
             throw Failure(message: "Add your Sai API key in Settings.")
@@ -267,7 +294,7 @@ enum SaiAPI {
         var attachments: [[String: Any]] = []
         for (file, input) in zip(files, inputs) {
             try Task.checkCancellation()
-            guard apiKey != nil || key().map({ "Bearer \($0)" }) == authorization else {
+            guard apiKey != nil || key(endpoint: endpoint).map({ "Bearer \($0)" }) == authorization else {
                 throw Failure(message: "The Sai API key changed during attachment upload.")
             }
             upload.setValue(input.name, forHTTPHeaderField: "x-filename")
@@ -288,10 +315,10 @@ enum SaiAPI {
             }
             attachments.append(try uploadedAttachment(data, expectedSize: input.size))
         }
-        guard apiKey != nil || key().map({ "Bearer \($0)" }) == authorization else {
+        guard apiKey != nil || key(endpoint: endpoint).map({ "Bearer \($0)" }) == authorization else {
             throw Failure(message: "The Sai API key changed during attachment upload.")
         }
-        return ChatUpload(files: attachments, authorization: authorization)
+        return ChatUpload(files: attachments, authorization: authorization, endpoint: endpoint)
     }
 
     static func attachmentInput(_ file: URL) throws -> (name: String, size: Int) {
@@ -331,7 +358,13 @@ enum SaiAPI {
         }
     }
 
-    private static let directSession = URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
+    private static let directSession: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        return URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
+    }()
 
     private final class NoRedirects: NSObject, URLSessionTaskDelegate {
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
@@ -353,6 +386,7 @@ enum SaiAPI {
     /// Runs one message as a task and hands each stream event (a JSON object) to `event`.
     static func run(message: String, machine: String, session: String, model: String?, apiKey: String,
                     autonomous: Bool = false, approvalKey: String? = nil, attachments: ChatUpload? = nil,
+                    endpoint: URL = base,
                     event: @escaping @MainActor ([String: Any]) -> Void) async throws {
         guard !session.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw Failure(message: "Sai needs a session before sending a message.")
@@ -360,15 +394,15 @@ enum SaiAPI {
         let body = messageBody(message: message, machine: machine, session: session, model: model,
                                autonomous: autonomous, attachments: attachments?.files ?? [])
         var request = try request("/v1/agents/message", method: "POST", body: body,
-                                  accept: "text/event-stream", apiKey: apiKey)
+                                  accept: "text/event-stream", apiKey: apiKey, endpoint: endpoint)
         let authorization = request.value(forHTTPHeaderField: "Authorization")
         if autonomous {
             guard let approvalKey, authorization == "Bearer \(approvalKey)" else {
                 throw Failure(message: "The Sai API key changed. Choose the approval mode for the new connection and send the task again.")
             }
         }
-        if let attachments, authorization != attachments.authorization {
-            throw Failure(message: "The Sai API key changed after attachment upload.")
+        if let attachments, authorization != attachments.authorization || endpoint != attachments.endpoint {
+            throw Failure(message: "The Sai connection changed after attachment upload.")
         }
         try Task.checkCancellation()
         request.timeoutInterval = 60 * 60
@@ -404,18 +438,25 @@ enum SaiAPI {
     }
 }
 
-/// The live links made this launch, by key revision and machine.
+/// The live links made this launch, by endpoint, credential and machine.
 actor LiveLinks {
+    struct Key: Hashable {
+        let endpoint: URL
+        let keyFingerprint: String
+        let keyRevision: Int
+        let machine: String
+    }
+
     static let shared = LiveLinks()
-    private var links: [String: (url: URL, expires: Date)] = [:]
+    private var links: [Key: (url: URL, expires: Date)] = [:]
 
     /// A kept link with at least two minutes left.
-    func link(for key: String) -> URL? {
+    func link(for key: Key) -> URL? {
         guard let kept = links[key], kept.expires.timeIntervalSinceNow > 120 else { return nil }
         return kept.url
     }
 
-    func keep(_ url: URL, until expires: Date, for key: String) {
+    func keep(_ url: URL, until expires: Date, for key: Key) {
         links[key] = (url, expires)
     }
 }

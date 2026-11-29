@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import Network
 import os
 import AgentSCore
@@ -58,7 +59,7 @@ struct DeepSeekInstallation: Equatable {
 @MainActor
 final class DeepSeekTurn {
     enum Target {
-        case box(String?)
+        case box(String?, endpoint: URL? = nil)
         case mac(approve: (String) async -> Bool)
     }
 
@@ -74,7 +75,9 @@ final class DeepSeekTurn {
     private var stopped = false
 
     func run(prompt: String, resume: String?, model: String, baseURL: String, apiKey: String,
+             provider: ModelProvider? = nil, modelLimits: ModelTokenLimits? = nil,
              dataFolder: URL, agentID: UUID, target: Target,
+             images: [DeepSeekPromptImage] = [], acceptsImages: Bool = false,
              onEvent: @escaping (ClaudeEvent) -> Void) async throws {
         guard let installation = DeepSeekInstallation.current else {
             throw DeepSeekFailure("DeepSeek Harness isn't included in this build of Agent S.")
@@ -86,20 +89,31 @@ final class DeepSeekTurn {
         }
         endpoint.path = "/v1"
         guard let modelURL = endpoint.url else { throw DeepSeekFailure("The model endpoint is invalid.") }
-        let provider: ModelProvider = endpoint.port == Int(Ollama.port) ? .ollama : .openRouter
+        let provider = provider ?? (endpoint.port == Int(Ollama.port) ? .ollama : .openRouter)
+        let limits = ModelTokenLimits.resolve(modelLimits, for: provider)
 
         let configuration: DeepSeekRuntime.Configuration
         switch target {
-        case let .box(boxName):
-            configuration = .init(target: .box(boxName), installation: installation, model: model,
+        case let .box(boxName, endpoint):
+            guard let key = BoxAccount.key(for: endpoint) else {
+                throw BoxAccount.Failure(message: "Add your Simular Box key first.")
+            }
+            let credential = SHA256.hash(data: Data(key.utf8))
+            configuration = .init(target: .box(boxName, endpoint: endpoint, credential: credential),
+                                  installation: installation, model: model,
                                   modelURL: modelURL.absoluteString, apiKey: apiKey,
-                                  contextTokens: provider.contextTokens, outputTokens: provider.maxOutputTokens,
+                                  contextTokens: limits.contextTokens, outputTokens: limits.outputTokens,
+                                  acceptsImages: acceptsImages,
                                   instructions: Self.instructions(boxName: boxName))
         case .mac:
             configuration = .init(target: .mac, installation: installation, model: model,
                                   modelURL: modelURL.absoluteString, apiKey: apiKey,
-                                  contextTokens: provider.contextTokens, outputTokens: provider.maxOutputTokens,
+                                  contextTokens: limits.contextTokens, outputTokens: limits.outputTokens,
+                                  acceptsImages: acceptsImages,
                                   instructions: Self.macInstructions)
+        }
+        guard configuration.acceptsImages || images.isEmpty else {
+            throw DeepSeekFailure("This DeepSeek model can't receive image attachments.")
         }
         try checkRunning()
         let runtime = try await DeepSeekRuntime.acquire(agentID: agentID, configuration: configuration, dataFolder: dataFolder)
@@ -107,7 +121,7 @@ final class DeepSeekTurn {
         try checkRunning()
         let approve: ((String) async -> Bool)? = if case let .mac(approve) = target { approve } else { nil }
         try await withTaskCancellationHandler {
-            try await runtime.run(prompt: prompt, resume: resume, approveMac: approve, onEvent: onEvent)
+            try await runtime.run(prompt: prompt, images: images, resume: resume, approveMac: approve, onEvent: onEvent)
         } onCancel: {
             Task { @MainActor in runtime.stop() }
         }
@@ -146,7 +160,7 @@ struct DeepSeekFailure: LocalizedError {
 final class DeepSeekRuntime {
     enum Computer: Equatable {
         case mac
-        case box(String?)
+        case box(String?, endpoint: URL?, credential: SHA256.Digest)
     }
 
     struct Configuration: Equatable {
@@ -157,6 +171,7 @@ final class DeepSeekRuntime {
         var apiKey: String
         var contextTokens: Int
         var outputTokens: Int
+        var acceptsImages: Bool
         var instructions: String
     }
 
@@ -200,6 +215,7 @@ final class DeepSeekRuntime {
     private let home: URL
     private let work: URL
     private let sessions: URL
+    private let attachmentHome: URL
     private var connection: DeepSeekRPCConnection?
     private var bridge: DeepSeekToolBridge?
     private var loadedSessions: Set<String> = []
@@ -242,15 +258,17 @@ final class DeepSeekRuntime {
     private init(agentID: UUID, configuration: Configuration, dataFolder: URL) throws {
         self.agentID = agentID
         self.configuration = configuration
-        let folder = switch configuration.target {
-        case .mac: "deepseek-mac-agents"
-        case .box: "deepseek-box-agents"
+        let computer = switch configuration.target {
+        case .mac: "mac"
+        case .box: "box"
         }
-        let root = dataFolder.appendingPathComponent("\(folder)/\(agentID.uuidString)", isDirectory: true)
-        // Each runtime gets fresh configuration. Session logs are the only state shared between runs.
+        let root = dataFolder.appendingPathComponent("deepseek-\(computer)-agents/\(agentID.uuidString)", isDirectory: true)
+        // Each runtime gets fresh configuration. Session logs and their image references survive a restart.
         home = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         work = root.appendingPathComponent("work", isDirectory: true)
         sessions = root.appendingPathComponent("sessions", isDirectory: true)
+        attachmentHome = ChatAttachments.folder(in: dataFolder, agentID: agentID)
+            .appendingPathComponent("deepseek-sdk/\(computer)", isDirectory: true)
         for folder in [home, work, sessions] {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
@@ -261,8 +279,8 @@ final class DeepSeekRuntime {
         let installation = configuration.installation
         let patch = home.appendingPathComponent("tools.patch.yml")
         let (profile, toolEnvironment) = switch configuration.target {
-        case .mac: (DeepSeekMacProfile.patch, "AGENT_S_MAC")
-        case .box: (DeepSeekBoxProfile.patch, "AGENT_S_BOX")
+        case .mac: (DeepSeekMacProfile.patch(acceptsImages: configuration.acceptsImages), "AGENT_S_MAC")
+        case .box: (DeepSeekBoxProfile.patch(acceptsImages: configuration.acceptsImages), "AGENT_S_BOX")
         }
         try profile.write(to: patch, atomically: true, encoding: .utf8)
         try DeepSeekStreamingPlugin.source.write(to: home.appendingPathComponent(DeepSeekStreamingPlugin.filename),
@@ -282,9 +300,12 @@ final class DeepSeekRuntime {
             "AGENT_S_MODEL_TOKEN": configuration.apiKey,
             "AGENT_S_MODEL_CONTEXT": String(configuration.contextTokens),
             "AGENT_S_MODEL_OUTPUT": String(configuration.outputTokens),
+            "AGENT_S_DSH_HEADROOM": String(DeepSeekSDKProfile.compactionHeadroom(contextTokens: configuration.contextTokens,
+                                                                                 outputTokens: configuration.outputTokens)),
             "\(toolEnvironment)_URL": "http://127.0.0.1:\(port)/mcp",
             "\(toolEnvironment)_AUTHORIZATION": bridge.authorization,
             "AGENT_S_DSH_SESSIONS": sessions.path,
+            "AGENT_S_DSH_ATTACHMENT_HOME": attachmentHome.path,
             "DSH_SYSTEM_PROMPT": configuration.instructions,
         ]) { _, value in value }
 
@@ -309,7 +330,7 @@ final class DeepSeekRuntime {
         initialized = true
     }
 
-    func run(prompt: String, resume: String?, approveMac: ((String) async -> Bool)?,
+    func run(prompt: String, images: [DeepSeekPromptImage], resume: String?, approveMac: ((String) async -> Bool)?,
              onEvent: @escaping (ClaudeEvent) -> Void) async throws {
         guard turn == nil else { throw DeepSeekFailure("This agent is already working on a message.") }
         idleShutdown?.cancel()
@@ -323,7 +344,7 @@ final class DeepSeekRuntime {
             turn.macCommand.stop()
             if self.turn === turn { self.turn = nil }
         }
-        try await send(prompt, in: turn)
+        try await send(prompt, images: images, in: turn)
         try await withCheckedThrowingContinuation { (finish: CheckedContinuation<Void, Error>) in
             if exited { finish.resume(throwing: exitError()) }
             else if let result = turn.terminalResult { finish.resume(with: result) }
@@ -366,10 +387,11 @@ final class DeepSeekRuntime {
     }
 
     @discardableResult
-    private func send(_ text: String, in turn: ActiveTurn) async throws -> String {
+    private func send(_ text: String, images: [DeepSeekPromptImage] = [], in turn: ActiveTurn) async throws -> String {
         guard let connection else { throw CancellationError() }
+        let content = [["type": "text", "text": text]] + images.map(\.contentBlock)
         let result = try await connection.request("session/prompt", params: [
-            "sessionId": turn.tracker.sessionId, "contentBlocks": [["type": "text", "text": text]],
+            "sessionId": turn.tracker.sessionId, "contentBlocks": content,
         ])
         guard let id = result.object["messageId"] as? String else {
             throw DeepSeekFailure("DeepSeek Harness didn't accept the message.")
@@ -453,11 +475,12 @@ final class DeepSeekRuntime {
 
     private func makeBridge() async throws -> DeepSeekToolBridge {
         switch configuration.target {
-        case let .box(boxName):
-            let tools = try await BoxMCP.shared.agentTools(box: boxName)
+        case let .box(boxName, endpoint, _):
+            let client = BoxMCP(endpoint: endpoint)
+            let tools = try await client.agentTools(box: boxName)
             return try DeepSeekToolBridge(tools: tools, serverName: "Agent S Box") { [weak self] name, arguments in
                 guard self?.turn != nil else { throw DeepSeekFailure("No message is running.") }
-                return try await BoxMCP.shared.callAgentTool(name, arguments: arguments, box: boxName)
+                return try await client.callAgentTool(name, arguments: arguments, box: boxName)
             }
         case .mac:
             return try DeepSeekToolBridge(tools: [Self.macTool], serverName: "Agent S") { [weak self] _, arguments in

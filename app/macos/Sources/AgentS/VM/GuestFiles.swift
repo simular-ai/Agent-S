@@ -1,11 +1,14 @@
 import AppKit
+import AgentSCore
 
 /// Where the guest's files live: `~/Library/Application Support/Agent S`.
 struct GuestFiles {
     let root: URL
 
     /// The app's earlier identities (bundle ID, data folder), newest first.
-    static let legacy = [("ai.simular.saige", "Saige"), ("ai.simular.sai-local", "SaiLocal")]
+    static let legacy: [(String, String)] = AppIdentity.isDevelopment ? [] : [
+        ("ai.simular.saige", "Saige"), ("ai.simular.sai-local", "SaiLocal"),
+    ]
 
     /// An earlier build of the app is still running (and may have the computer's disk open).
     static var legacyAppRunning: Bool {
@@ -14,7 +17,7 @@ struct GuestFiles {
 
     static let standard: GuestFiles = {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let root = base.appendingPathComponent("Agent S", isDirectory: true)
+        let root = base.appendingPathComponent(AppIdentity.displayName, isDirectory: true)
         // Move the computer (disk, key, agents, shared folder) over from an earlier name, once,
         // and never while that app is running: its VM may be writing the disk.
         let fm = FileManager.default
@@ -35,6 +38,7 @@ struct GuestFiles {
     var efiVariables: URL { root.appendingPathComponent("efi-variables") }
     var machineIdentifier: URL { root.appendingPathComponent("machine-id") }
     var macAddress: URL { root.appendingPathComponent("mac-address") }
+    var hostname: String { AppIdentity.isDevelopment ? "\(GuestSetup.hostname)-dev" : GuestSetup.hostname }
     var seed: URL { root.appendingPathComponent("seed.iso") }
     var checkpoint: URL { root.appendingPathComponent("vm-checkpoint", isDirectory: true) }
     var checkpointStaging: URL { root.appendingPathComponent(".vm-checkpoint-staging", isDirectory: true) }

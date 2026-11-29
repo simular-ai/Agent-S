@@ -7,8 +7,10 @@ struct MacTurnPanelView: View {
     @ObservedObject var agent: AgentSession
     @Binding var draft: String
     let isPanelKey: Bool
+    let groupName: String?
     let showConversation: () -> Void
     let onSubmit: (String) -> Bool
+    let onStop: () -> Void
     @State private var sendFailed = false
     @FocusState private var composerFocused: Bool
 
@@ -37,13 +39,14 @@ struct MacTurnPanelView: View {
     }
 
     private var header: some View {
-        let paused = agent.macControlPaused
+        let paused = groupName == nil ? agent.macControlPaused : agent.macTakeover
+        let title = groupName.map { "\(agent.config.name) · \($0)" } ?? agent.config.name
         return HStack(spacing: 8) {
             Button(action: showConversation) {
                 HStack(spacing: 8) {
                     AgentAvatar(config: agent.config, size: 30)
                         .accessibilityHidden(true)
-                    Text(agent.config.name).font(.headline).lineLimit(1)
+                    Text(verbatim: title).font(.headline).lineLimit(1)
                     Image(systemName: "arrow.up.right.square")
                         .font(.caption2).foregroundStyle(.tertiary)
                         .accessibilityHidden(true)
@@ -51,10 +54,10 @@ struct MacTurnPanelView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Open chat with \(agent.config.name)")
+            .accessibilityLabel(groupName.map { "Open group chat \($0)" } ?? "Open chat with \(agent.config.name)")
             .help("Open the full conversation")
             Spacer(minLength: 0)
-            Button(paused ? "Resume" : "Take over") {
+            Button(paused ? "Resume" : (groupName == nil ? "Take over" : "Pause")) {
                 if paused {
                     composerFocused = false
                     agent.setMacComposerEditing(false)
@@ -67,7 +70,7 @@ struct MacTurnPanelView: View {
             .tint(Theme.accent)
             .disabled(!agent.isRunning || agent.isStopping)
             .help(paused ? "Resume this agent’s Mac actions" : "Pause before this agent’s next Mac action")
-            Button("Stop", role: .destructive) { agent.stop() }
+            Button("Stop", role: .destructive, action: onStop)
                 .buttonStyle(.bordered)
                 .tint(.red)
                 .disabled(!agent.isRunning || agent.isStopping)
@@ -78,7 +81,11 @@ struct MacTurnPanelView: View {
 
     private var transcript: some View {
         let transcript = ChatTranscript(agent.items)
-        let rows = transcript.rows
+        // The scheduler builds a user turn from group history and model instructions.
+        let rows = transcript.rows.filter {
+            if groupName != nil, case let .message(item) = $0.content, item.kind == .user { return false }
+            return true
+        }
         let approval = agent.pendingMacApprovals.first
         let activityAtEnd: Bool
         if let last = rows.last, last.isCurrentTurn, case .activity = last.content {
@@ -130,7 +137,8 @@ struct MacTurnPanelView: View {
         let status = composerStatus
         return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .bottom, spacing: 6) {
-                TextField("Message \(agent.config.name)…", text: $draft, axis: .vertical)
+                TextField(groupName == nil ? "Message \(agent.config.name)…" : "Message the group…",
+                          text: $draft, axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(.callout)
                     .lineLimit(1...4)
@@ -179,7 +187,9 @@ struct MacTurnPanelView: View {
     private var composerStatus: String? {
         if sendFailed { return "Couldn’t send the message. Try again." }
         if agent.isStopping { return "Stopping the current turn…" }
-        if isEditingDraft { return "Mac actions pause while you type." }
+        if isEditingDraft {
+            return groupName == nil ? "Mac actions pause while you type." : "This agent’s Mac actions pause while you type."
+        }
         let queued = agent.queuedFollowUps.count
         guard queued > 0 else { return nil }
         return queued == 1 ? "Follow-up queued" : "\(queued) follow-ups queued"

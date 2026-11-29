@@ -5,8 +5,41 @@ import AgentSCore
 /// The chosen Sai computer's screen, from the Sai API's live page. The page's address carries a
 /// session token, so it goes to the web view only.
 struct SaiLiveView: View {
-    @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var agent: AgentSession
+
+    var body: some View {
+        SaiComputerScreen(config: agent.config, isRunning: agent.isRunning, showsControls: true)
+    }
+}
+
+struct TaskSaiScreen: View {
+    @EnvironmentObject private var model: AppModel
+    let config: AgentConfig
+    let isRunning: Bool
+    var takesOver = false
+    var onScreenAvailability: (Bool) -> Void = { _ in }
+
+    var body: some View {
+        SaiComputerScreen(config: config, isRunning: isRunning, showsControls: false, takesOver: takesOver,
+                          onScreenAvailability: onScreenAvailability)
+            .id(SaiScreenID(endpoint: config.saiEndpoint, machine: config.saiMachine,
+                            keyRevision: model.saiKeyRevision(for: config.saiEndpoint)))
+    }
+}
+
+private struct SaiScreenID: Hashable {
+    let endpoint: URL
+    let machine: String
+    let keyRevision: Int
+}
+
+private struct SaiComputerScreen: View {
+    @EnvironmentObject private var model: AppModel
+    let config: AgentConfig
+    let isRunning: Bool
+    let showsControls: Bool
+    var takesOver = false
+    var onScreenAvailability: (Bool) -> Void = { _ in }
 
     private enum Phase {
         case opening, waiting, starting, live(URL), failed(String)
@@ -18,29 +51,45 @@ struct SaiLiveView: View {
     @State private var wakeRequested = false
     @State private var lastNewLink: Date?
 
-    private var isOwnComputer: Bool { model.selectedSaiComputer?.kind == "own" }
+    private var endpoint: URL { config.saiEndpoint }
+    private var machine: String { config.saiMachine }
+    private var hasKey: Bool { model.hasSaiKey(for: endpoint) }
+    private var revision: Int { model.saiKeyRevision(for: endpoint) }
+    private var computer: SaiAPI.Machine? { model.saiComputer(for: machine, endpoint: endpoint) }
+    private var screenState: SaiAPI.ScreenState { model.saiScreenState(for: machine, endpoint: endpoint) }
+    private var machineName: String { computer?.name ?? machine }
+    private var isOwnComputer: Bool { computer?.kind == "own" }
+    private var screenReady: Bool {
+        guard hasKey, !machine.isEmpty, machine != SaiAPI.localMachine, case .live = phase else { return false }
+        return true
+    }
 
     var body: some View {
         Group {
-            if !model.hasSaiKey || model.saiMachine.isEmpty || model.saiMachine == SaiAPI.localMachine {
+            if !hasKey || machine.isEmpty || machine == SaiAPI.localMachine {
+                let description = if showsControls { model.chatBlocker ?? "" }
+                    else if hasKey { "Choose a Sai computer in agent settings." }
+                    else { "Add the Sai API key in agent settings." }
                 ContentUnavailableView("No Sai computer", systemImage: "display",
-                                       description: Text(model.chatBlocker ?? ""))
+                                       description: Text(description))
             } else {
                 switch phase {
                 case .opening:
-                    ProgressView("Opening \(model.saiMachineName)…")
+                    ProgressView("Opening \(machineName)…")
                 case .starting:
-                    ProgressView("Starting \(model.saiMachineName)…")
+                    ProgressView("Starting \(machineName)…")
                 case .waiting:
                     sleepingComputer
                 case .live(let url):
-                    LiveWebView(url: url, key: "\(model.saiKeyRevision):\(model.saiMachine)",
+                    LiveWebView(url: url, key: showsControls ? SaiScreenID(endpoint: endpoint, machine: machine, keyRevision: revision) : nil,
+                                usesTemporaryData: !showsControls || config.endpoint != nil,
+                                allowsInput: showsControls || (takesOver && !isRunning),
                                 onNeedsNewLink: newLink, onComputerStopped: computerStopped)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.hairline))
                 case .failed(let failure):
                     ContentUnavailableView {
-                        Label("Can't show \(model.saiMachineName)", systemImage: "display")
+                        Label("Can't show \(machineName)", systemImage: "display")
                     } description: {
                         Text(failure)
                     } actions: {
@@ -49,26 +98,36 @@ struct SaiLiveView: View {
                 }
             }
         }
-        .padding(16)
+        .padding(showsControls ? 16 : 0)
         .task(id: attempt) { await load() }
-        .onChange(of: agent.isRunning) { _, running in
-            if running, case .waiting = phase { attempt += 1 }
+        .onChange(of: isRunning) { _, running in
+            guard running else { return }
+            switch phase {
+            case .opening, .waiting, .failed: attempt += 1
+            case .starting, .live: break
+            }
+        }
+        .onChange(of: screenReady, initial: true) { _, ready in
+            if !showsControls { onScreenAvailability(ready) }
+        }
+        .onDisappear {
+            if !showsControls { onScreenAvailability(false) }
         }
     }
 
     private var sleepingComputer: some View {
         ContentUnavailableView {
-            if model.saiScreenState == .asleep {
-                Label("\(model.saiMachineName) is asleep", systemImage: "moon.zzz")
+            if screenState == .asleep {
+                Label("\(machineName) is asleep", systemImage: "moon.zzz")
             } else {
-                Label("\(model.saiMachineName) is offline", systemImage: "display")
+                Label("\(machineName) is offline", systemImage: "display")
             }
         } description: {
             Text(isOwnComputer
                  ? "Open Sai on that computer, then try again."
                  : "Send Sai a message to start the computer. Its screen will connect when it’s ready.")
         } actions: {
-            if !isOwnComputer, model.selectedSaiComputer?.canWake == true {
+            if showsControls, !isOwnComputer, computer?.canWake == true {
                 Button("Wake computer") {
                     wakeRequested = true
                     phase = .starting
@@ -94,24 +153,24 @@ struct SaiLiveView: View {
         attempt += 1
     }
 
-    private func showWaiting(for machine: String) {
-        let state = model.selectedSaiComputer?.screenState
-        model.noteSaiScreenState(isOwnComputer || state == .offline ? .offline : .asleep, for: machine)
+    private func showWaiting() {
+        let state = computer?.screenState
+        model.noteSaiScreenState(isOwnComputer || state == .offline ? .offline : .asleep, for: machine, endpoint: endpoint)
         phase = .waiting
     }
 
     private func load() async {
-        let machine = model.saiMachine
-        let revision = model.saiKeyRevision
-        let wake = wakeRequested
+        let revision = self.revision
+        let wake = showsControls && wakeRequested
         wakeRequested = false
 
         func isCurrent() -> Bool {
-            !Task.isCancelled && model.hasSaiKey && model.saiMachine == machine && model.saiKeyRevision == revision
+            !Task.isCancelled && (!showsControls || model.selectedAgentID == config.id)
+                && hasKey && self.revision == revision
         }
         guard isCurrent(), !machine.isEmpty, machine != SaiAPI.localMachine else { return }
 
-        let state = model.saiScreenState
+        let state = screenState
         let forceFresh = fresh || wake || state == .asleep || state == .offline || state == .starting
         let deadline = ContinuousClock.now + .seconds(180)
         var delay = 2
@@ -121,19 +180,20 @@ struct SaiLiveView: View {
 
         do {
             if wake {
-                model.noteSaiScreenState(.starting, for: machine)
-                try await SaiAPI.wake(machine: machine)
+                model.noteSaiScreenState(.starting, for: machine, endpoint: endpoint)
+                try await SaiAPI.wake(machine: machine, endpoint: endpoint)
             }
             while isCurrent() {
                 do {
-                    let next = try await SaiAPI.liveURL(machine: machine, fresh: forceFresh, keyRevision: revision)
+                    let next = try await SaiAPI.liveURL(machine: machine, fresh: forceFresh, keyRevision: revision,
+                                                        endpoint: endpoint)
                     guard isCurrent() else { return }
                     guard let next else {
                         phase = .failed("Sai didn't return a live view for this computer.")
                         return
                     }
                     fresh = false
-                    model.noteSaiScreenState(.running, for: machine)
+                    model.noteSaiScreenState(.running, for: machine, endpoint: endpoint)
                     phase = .live(next)
                     return
                 } catch let failure as SaiAPI.Failure where failure.isMachineNotRunning {
@@ -141,15 +201,15 @@ struct SaiLiveView: View {
                     fresh = true
                     if !checkedInventory {
                         checkedInventory = true
-                        await model.refreshSaiComputers()
+                        await model.refreshSaiComputers(endpoint: endpoint)
                         guard isCurrent() else { return }
                     }
-                    starting = starting || agent.isRunning || model.selectedSaiComputer?.screenState == .starting
+                    starting = starting || isRunning || computer?.screenState == .starting
                     guard !isOwnComputer, starting, ContinuousClock.now < deadline else {
-                        showWaiting(for: machine)
+                        showWaiting()
                         return
                     }
-                    model.noteSaiScreenState(.starting, for: machine)
+                    model.noteSaiScreenState(.starting, for: machine, endpoint: endpoint)
                     phase = .starting
                     try await Task.sleep(for: .seconds(delay))
                     delay = min(delay * 2, 12)
@@ -157,7 +217,7 @@ struct SaiLiveView: View {
             }
         } catch {
             guard isCurrent() else { return }
-            if starting { model.noteSaiScreenState(.unknown, for: machine) }
+            if starting { model.noteSaiScreenState(.unknown, for: machine, endpoint: endpoint) }
             phase = .failed(error.localizedDescription)
         }
     }
@@ -167,14 +227,16 @@ struct SaiLiveView: View {
 /// panel, switching agents or maximizing never reconnects. The page's own reconnects are paced:
 /// a dropped connection retries after 3 s, 10 s, 30 s, then every minute; "too many requests"
 /// waits a minute; a used-up or expired link asks the app for a new one.
-struct LiveWebView: NSViewRepresentable {
+private struct LiveWebView: NSViewRepresentable {
     let url: URL
-    /// Which computer this is; its web view is reused whenever this one is shown again.
-    let key: String
+    /// Direct chat keeps its web view. Task previews each own their own, read-only web view.
+    let key: SaiScreenID?
+    var usesTemporaryData = false
+    var allowsInput = true
     var onNeedsNewLink: () -> Void = {}
     var onComputerStopped: () -> Void = {}
 
-    @MainActor private static var views: [String: (view: WKWebView, coordinator: Coordinator)] = [:]
+    @MainActor private static var views: [SaiScreenID: (view: WKWebView, coordinator: Coordinator)] = [:]
 
     /// Centers the Guacamole display at its existing scale, which the page uses to map input.
     /// Set element styles directly so the hosted page's policy can keep blocking inline stylesheets.
@@ -249,29 +311,46 @@ struct LiveWebView: NSViewRepresentable {
     func makeNSView(context: Context) -> LiveContainer {
         let container = LiveContainer()
         attach(to: container)
+        container.setAllowsInput(allowsInput)
         return container
     }
 
     func updateNSView(_ container: LiveContainer, context: Context) {
         attach(to: container)
+        container.setAllowsInput(allowsInput)
     }
 
-    /// Puts this computer's web view in `container` (taking it from wherever it was shown before)
-    /// and loads `url` if it isn't the page already showing.
+    static func dismantleNSView(_ container: LiveContainer, coordinator: Coordinator) {
+        container.onMount = {}
+        guard let preview = container.preview else { return }
+        container.setAllowsInput(false)
+        preview.view.stopLoading()
+        preview.view.configuration.userContentController.removeScriptMessageHandler(forName: "saiLive")
+        preview.view.removeFromSuperview()
+        container.preview = nil
+    }
+
+    /// Direct chat can move a persistent screen between layouts. A task preview stays with its container.
     private func attach(to container: LiveContainer) {
         let entry: (view: WKWebView, coordinator: Coordinator)
-        if let kept = Self.views[key] {
+        if let key, let kept = Self.views[key] {
             entry = kept
+        } else if let preview = container.preview {
+            entry = preview
         } else {
             let coordinator = Coordinator()
             let configuration = WKWebViewConfiguration()
+            if usesTemporaryData { configuration.websiteDataStore = .nonPersistent() }
             configuration.userContentController.addUserScript(
                 WKUserScript(source: Self.previewLayout, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
             configuration.userContentController.addUserScript(
                 WKUserScript(source: Self.pacer, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
             configuration.userContentController.add(coordinator, name: "saiLive")
-            entry = (WKWebView(frame: .zero, configuration: configuration), coordinator)
-            Self.views[key] = entry
+            let view = key == nil ? PreviewWebView(frame: .zero, configuration: configuration)
+                : WKWebView(frame: .zero, configuration: configuration)
+            entry = (view, coordinator)
+            if let key { Self.views[key] = entry }
+            else { container.preview = entry }
         }
         entry.coordinator.onNeedsNewLink = onNeedsNewLink
         entry.coordinator.onComputerStopped = onComputerStopped
@@ -297,11 +376,30 @@ struct LiveWebView: NSViewRepresentable {
 
     final class LiveContainer: NSView {
         var onMount: () -> Void = {}
+        private var allowsInput = false
+        var preview: (view: WKWebView, coordinator: Coordinator)?
+
+        func setAllowsInput(_ enabled: Bool) {
+            allowsInput = enabled
+            (preview?.view as? PreviewWebView)?.allowsInput = enabled
+            if !enabled, let window, let responder = window.firstResponder as? NSView, responder.isDescendant(of: self) {
+                window.makeFirstResponder(nil)
+            }
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            allowsInput ? super.hitTest(point) : nil
+        }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             if window != nil { onMount() }
         }
+    }
+
+    private final class PreviewWebView: WKWebView {
+        var allowsInput = false
+        override var acceptsFirstResponder: Bool { allowsInput && super.acceptsFirstResponder }
     }
 
     final class Coordinator: NSObject, WKScriptMessageHandler {
@@ -337,6 +435,55 @@ struct LiveWebView: NSViewRepresentable {
 /// box's live page on box.simular.ai, where the person can type (it asks them to sign in).
 struct BoxLiveView: View {
     @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        let config = model.agent.config
+        let route = BoxScreenID(config: config, keyRevision: model.boxKeyRevision(for: config.boxEndpoint))
+        BoxComputerScreen(config: config, route: route, isRunning: model.agent.isRunning, showsControls: true)
+            .id(route)
+    }
+}
+
+struct TaskBoxScreen: View {
+    @EnvironmentObject private var model: AppModel
+    let config: AgentConfig
+    let isRunning: Bool
+    var takesOver = false
+    let roomID: UUID
+    var onScreenAvailability: (Bool) -> Void = { _ in }
+
+    var body: some View {
+        let route = BoxScreenID(config: config, keyRevision: model.boxKeyRevision(for: config.boxEndpoint))
+        BoxComputerScreen(config: config, route: route, isRunning: isRunning, showsControls: false, takesOver: takesOver,
+                          groupRoomID: roomID, onScreenAvailability: onScreenAvailability)
+            .id(route)
+            .id(roomID)
+    }
+}
+
+private struct BoxScreenID: Hashable {
+    let endpoint: URL?
+    let name: String?
+    let keyRevision: Int
+
+    init(config: AgentConfig, keyRevision: Int) {
+        let name = config.boxName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.endpoint = config.boxEndpoint
+        self.name = name?.isEmpty == false ? name : nil
+        self.keyRevision = keyRevision
+    }
+}
+
+private struct BoxComputerScreen: View {
+    @EnvironmentObject private var model: AppModel
+    let config: AgentConfig
+    let route: BoxScreenID
+    let isRunning: Bool
+    let showsControls: Bool
+    var takesOver = false
+    var groupRoomID: UUID? = nil
+    var onScreenAvailability: (Bool) -> Void = { _ in }
+
     @State private var image: NSImage?
     @State private var asleep = false
     @State private var failure: String?
@@ -347,13 +494,48 @@ struct BoxLiveView: View {
     @State private var takeOver = false
     /// Inputs run one at a time, in order.
     @State private var inputs: Task<Void, Never>?
+    @State private var queuedInputs: [QueuedInput] = []
+    @State private var inputGeneration = UUID()
 
-    private var controlling: Bool { takeOver && !model.agent.isRunning && !asleep }
+    private var hasKey: Bool { model.hasBoxKey(for: config) }
+    private var screenReady: Bool { hasKey && image != nil && failure == nil && !asleep }
+    private var box: String? { route.name }
+    private var endpoint: URL? { route.endpoint }
+    private var computerID: TaskComputerID { .box(endpoint: endpoint ?? AgentEndpoint.boxDefault, name: box) }
+    private var groupControlID: UUID? {
+        groupRoomID.flatMap { model.groupComputerControlID(computerID, in: $0) }
+    }
+    private var requestsControl: Bool { showsControls ? takeOver : takesOver && !isRunning }
+    private var controlling: Bool {
+        requestsControl && !isRunning && !asleep && hasKey && (showsControls || (failure == nil && groupControlID != nil))
+    }
+    private var canSendInput: Bool {
+        guard controlling, model.boxKeyRevision(for: endpoint) == route.keyRevision else { return false }
+        guard showsControls else { return true }
+        let agent = model.agent
+        return agent.id == config.id && !agent.isRunning
+            && BoxScreenID(config: agent.config, keyRevision: route.keyRevision) == route
+    }
+
+    private struct QueuedInput {
+        let action: [String: Any]
+        let controlID: UUID?
+    }
+
+    private struct Poll: Hashable {
+        let attempt: Int
+        let isRunning: Bool
+        let hasKey: Bool
+        let takesOver: Bool
+    }
 
     var body: some View {
         Group {
-            if let image {
-                BoxScreen(image: image, control: controlling, send: send)
+            if let image, showsControls || (failure == nil && !asleep) {
+                Group {
+                    if showsControls || controlling { BoxScreen(image: image, control: controlling, send: send) }
+                    else { Image(nsImage: image).resizable().scaledToFit().accessibilityLabel("Box screen") }
+                }
                     .aspectRatio(image.size, contentMode: .fit)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .overlay(RoundedRectangle(cornerRadius: 12)
@@ -362,21 +544,22 @@ struct BoxLiveView: View {
                         HStack(spacing: 8) {
                             if asleep {
                                 Text("Asleep").font(.caption)
-                            } else if model.agent.isRunning {
+                            } else if isRunning && showsControls {
                                 Text("The agent is working").font(.caption)
-                            } else {
+                            } else if showsControls {
                                 Toggle("Take over", isOn: $takeOver).toggleStyle(.switch).controlSize(.mini).font(.caption)
                                     .accessibilityLabel("Take over the Box")
                                     .help(controlling ? "Release control and return to watching" : "Control the Box with your keyboard and mouse")
                             }
-                            if let viewURL {
+                            if showsControls, let viewURL {
                                 Link("Open", destination: viewURL).font(.caption.weight(.medium))
-                                    .help("Open the box on box.simular.ai")
+                                    .help("Open the box in your browser")
                             }
                         }
-                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .padding(.horizontal, showsControls ? 8 : 0)
+                        .padding(.vertical, showsControls ? 4 : 0)
                         .background(.thinMaterial, in: Capsule())
-                        .padding(10)
+                        .padding(showsControls ? 10 : 0)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if asleep {
@@ -385,17 +568,21 @@ struct BoxLiveView: View {
                 } description: {
                     Text("It wakes when the agent starts working, and its screen shows here.")
                 } actions: {
-                    Button(waking ? "Waking…" : "Wake it") { wake() }.disabled(waking)
+                    if showsControls {
+                        Button(waking ? "Waking…" : "Wake it") { wake() }.disabled(waking)
+                    }
                 }
             } else if let failure {
                 ContentUnavailableView {
                     Label("Can't show your Simular Box", systemImage: "cloud")
                 } description: {
-                    Text(failure)
+                    Text(failure).lineLimit(showsControls ? nil : 3)
                 } actions: {
-                    Link("Open box.simular.ai", destination: Box.portal)
+                    if showsControls, config.boxEndpoint == nil {
+                        Link("Open box.simular.ai", destination: Box.portal)
+                    }
                 }
-            } else if model.hasBoxKey {
+            } else if hasKey {
                 ProgressView("Opening your Simular Box…")
             } else {
                 ContentUnavailableView("No Simular Box key", systemImage: "cloud",
@@ -403,33 +590,75 @@ struct BoxLiveView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(16)
-        .task(id: "\(model.boxName)-\(model.hasBoxKey)-\(attempt)") { await watch() }
+        .padding(showsControls ? 16 : 0)
+        .task(id: Poll(attempt: attempt, isRunning: isRunning, hasKey: hasKey, takesOver: takesOver)) { await watch() }
+        .onChange(of: controlling) { _, controlling in
+            if !controlling { resetInputs() }
+        }
+        .onChange(of: screenReady, initial: true) { _, ready in
+            if !showsControls { onScreenAvailability(ready) }
+        }
+        .onDisappear {
+            resetInputs()
+            if !showsControls { onScreenAvailability(false) }
+        }
     }
 
-    /// Sends one input to the box, after the ones before it; shows the screenshot that comes back.
+    private func resetInputs() {
+        inputGeneration = UUID()
+        inputs?.cancel()
+        inputs = nil
+        queuedInputs.removeAll()
+    }
+
+    /// Send inputs in order. Releasing control discards any that have not been sent.
     private func send(_ action: [String: Any]) {
-        guard controlling else { return }
-        let box = model.boxName
-        let previous = inputs
+        guard canSendInput else { return }
+        queuedInputs.append(QueuedInput(action: action, controlID: groupControlID))
+        guard inputs == nil else { return }
+        let generation = inputGeneration
         inputs = Task {
-            await previous?.value
-            do {
-                if let data = try await BoxAccount.act(action, box: box), let next = NSImage(data: data) {
-                    image = next
+            defer {
+                if inputGeneration == generation {
+                    inputs = nil
+                    queuedInputs.removeAll()
                 }
-            } catch {
-                failure = error.localizedDescription
+            }
+            while inputGeneration == generation, !Task.isCancelled, canSendInput, !queuedInputs.isEmpty {
+                let input = queuedInputs.removeFirst()
+                guard input.controlID == groupControlID else { continue }
+                do {
+                    let data: Data?
+                    if let roomID = groupRoomID {
+                        guard let controlID = input.controlID else { continue }
+                        // Keep the RPC alive through local release. The model waits for it before
+                        // returning the desktop to agents.
+                        let operation = Task { @MainActor in
+                            try await model.sendGroupBoxInput(input.action, to: computerID, in: roomID, controlID: controlID)
+                        }
+                        data = try await operation.value
+                    } else {
+                        data = try await BoxAccount.act(input.action, box: box, endpoint: endpoint)
+                    }
+                    guard inputGeneration == generation, !Task.isCancelled, canSendInput,
+                          input.controlID == groupControlID else { return }
+                    if let data, let next = NSImage(data: data) { image = next }
+                } catch {
+                    guard inputGeneration == generation, !Task.isCancelled, canSendInput,
+                          input.controlID == groupControlID else { return }
+                    failure = error.localizedDescription
+                }
             }
         }
     }
 
     private func wake() {
+        guard showsControls else { return }
         waking = true
         Task {
             defer { waking = false }
             do {
-                try await BoxAccount.wake(box: model.boxName)
+                try await BoxAccount.wake(box: box, endpoint: endpoint)
                 attempt += 1
             } catch {
                 failure = error.localizedDescription
@@ -441,37 +670,55 @@ struct BoxLiveView: View {
     /// While the agent works, refreshes the screen every second. Otherwise shows the last frame
     /// and checks only every 30 s, so watching never keeps an idle box awake or wakes a sleeping one.
     private func watch() async {
-        image = nil
+        guard hasKey else {
+            image = nil
+            viewURL = nil
+            asleep = false
+            failure = nil
+            return
+        }
         failure = nil
-        asleep = false
-        guard model.hasBoxKey else { return }
-        let box = model.boxName
-        viewURL = try? await BoxAccount.viewURL(box: box)
+        if showsControls, viewURL == nil {
+            let url = try? await BoxAccount.viewURL(box: box, endpoint: endpoint)
+            guard !Task.isCancelled else { return }
+            viewURL = url
+        }
         while !Task.isCancelled {
             do {
-                if model.agent.isRunning || image == nil || takeOver {
-                    if try await BoxAccount.isRunning(box: box) {
+                if isRunning || image == nil || requestsControl || (!showsControls && (asleep || failure != nil)) {
+                    let awake = try await BoxAccount.isRunning(box: box, endpoint: endpoint)
+                    try Task.checkCancellation()
+                    if awake {
                         asleep = false
                         repeat {
-                            if let data = try await BoxAccount.screenshot(box: box), let next = NSImage(data: data) {
+                            let data = try await BoxAccount.screenshot(box: box, endpoint: endpoint)
+                            try Task.checkCancellation()
+                            if let data, let next = NSImage(data: data) {
                                 image = next
                                 failure = nil
+                            } else if !showsControls {
+                                failure = "Box didn’t return its screen."
                             }
                             try await Task.sleep(for: .seconds(1))
-                        } while (model.agent.isRunning || takeOver) && !Task.isCancelled
+                        } while (isRunning || requestsControl) && !Task.isCancelled
                     } else {
                         asleep = true
                     }
                 }
                 // Idle: wake up often enough to notice the agent starting.
-                for _ in 0..<(image == nil ? 10 : 30) where !model.agent.isRunning && !takeOver { try await Task.sleep(for: .seconds(1)) }
-                if !model.agent.isRunning, image != nil {
-                    asleep = !(try await BoxAccount.isRunning(box: box))
+                for _ in 0..<(image == nil ? 10 : 30) where !isRunning && !requestsControl {
+                    try await Task.sleep(for: .seconds(1))
+                }
+                if !isRunning, image != nil {
+                    let awake = try await BoxAccount.isRunning(box: box, endpoint: endpoint)
+                    try Task.checkCancellation()
+                    asleep = !awake
                 }
             } catch is CancellationError {
                 return
             } catch {
-                if image == nil { failure = error.localizedDescription }
+                guard !Task.isCancelled else { return }
+                if image == nil || !showsControls { failure = error.localizedDescription }
                 try? await Task.sleep(for: .seconds(5))
             }
         }
@@ -489,15 +736,19 @@ private struct BoxScreen: NSViewRepresentable {
 
     func updateNSView(_ view: ScreenView, context: Context) {
         view.image = image
-        view.control = control
         view.send = send
+        view.setControl(control)
         view.needsDisplay = true
         if control, view.window?.firstResponder !== view { view.window?.makeFirstResponder(view) }
     }
 
+    static func dismantleNSView(_ view: ScreenView, coordinator: ()) {
+        view.setControl(false)
+    }
+
     final class ScreenView: NSView {
         var image: NSImage?
-        var control = false
+        private var control = false
         var send: ([String: Any]) -> Void = { _ in }
         /// Characters typed in a row, sent together.
         private var typed = ""
@@ -505,6 +756,17 @@ private struct BoxScreen: NSViewRepresentable {
 
         override var acceptsFirstResponder: Bool { control }
         override var isFlipped: Bool { true }
+
+        func setControl(_ enabled: Bool) {
+            guard control != enabled else { return }
+            control = enabled
+            guard !enabled else { return }
+            flush?.cancel()
+            flush = nil
+            typed = ""
+            scrollSum = 0
+            if let window, window.firstResponder === self { window.makeFirstResponder(nil) }
+        }
 
         override func draw(_ dirtyRect: NSRect) {
             // The view is flipped (clicks map from the top left); draw the image upright anyway.
@@ -571,7 +833,7 @@ private struct BoxScreen: NSViewRepresentable {
 
         private func sendTyped() {
             flush?.cancel()
-            guard !typed.isEmpty else { return }
+            guard control, !typed.isEmpty else { return }
             send(["action": "type", "text": typed])
             typed = ""
         }

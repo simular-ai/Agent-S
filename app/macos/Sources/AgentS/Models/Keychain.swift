@@ -7,7 +7,19 @@ import Security
 /// at most once per launch rather than on every request.
 struct KeychainKey {
     let name: String
-    let legacyService: String
+    let legacyService: String?
+
+    init(name: String, legacyService: String? = nil) {
+        if AppIdentity.isDevelopment {
+            let prefix = "Agent S · "
+            let label = name.hasPrefix(prefix) ? String(name.dropFirst(prefix.count)) : name
+            self.name = "\(AppIdentity.displayName) · \(label)"
+            self.legacyService = nil
+        } else {
+            self.name = name
+            self.legacyService = legacyService
+        }
+    }
 
     /// What this launch already read: a key, or nil for "there is none".
     private static var cache: [String: String?] = [:]
@@ -18,7 +30,7 @@ struct KeychainKey {
         defer { Self.lock.unlock() }
         if let cached = Self.cache[name] { return cached }
         var value = Self.read(service: name)
-        if value == nil, let old = Self.read(service: legacyService) {
+        if value == nil, let legacyService, let old = Self.read(service: legacyService) {
             if Self.store(name, old) { Self.delete(service: legacyService) }
             value = old
         }
@@ -32,7 +44,7 @@ struct KeychainKey {
         Self.lock.lock()
         defer { Self.lock.unlock() }
         if let cached = Self.cache[name] { return cached != nil }
-        return Self.exists(service: name) || Self.exists(service: legacyService)
+        return Self.exists(service: name) || legacyService.map { Self.exists(service: $0) } == true
     }
 
     private static func exists(service: String) -> Bool {
@@ -50,20 +62,23 @@ struct KeychainKey {
         Self.lock.lock()
         defer { Self.lock.unlock() }
         let saved = Self.store(name, key)
-        Self.cache[name] = .some(saved ? key : nil)
+        if saved { Self.cache[name] = .some(key) }
         return saved
     }
 
     private static func store(_ name: String, _ key: String) -> Bool {
-        delete(service: name)
-        let item: [String: Any] = [
+        let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: name,
-            kSecAttrLabel as String: name,
             kSecAttrAccount as String: "api-key",
-            kSecValueData as String: Data(key.utf8),
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
         ]
+        let value = Data(key.utf8)
+        let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: value] as CFDictionary)
+        guard status == errSecItemNotFound else { return status == errSecSuccess }
+        var item = query
+        item[kSecAttrLabel as String] = name
+        item[kSecValueData as String] = value
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
     }
 
@@ -73,7 +88,7 @@ struct KeychainKey {
         defer { Self.lock.unlock() }
         Self.cache[name] = .some(nil)
         let removed = Self.delete(service: name)
-        return Self.delete(service: legacyService) || removed
+        return legacyService.map { Self.delete(service: $0) } == true || removed
     }
 
     private static func read(service: String) -> String? {

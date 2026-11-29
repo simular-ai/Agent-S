@@ -12,6 +12,26 @@ struct TaskChatTests {
         TaskChatRouting.members(for: [(lead, "Lead"), (analyst, "Data Analyst"), (reviewer, "Reviewer")])
     }
 
+    @Test func waitsForSharedComputersAndAmbiguousDefaultBoxes() {
+        let production = URL(string: "https://example.test")!
+        let staging = URL(string: "https://staging.example.test")!
+        let defaultBox = TaskComputerID.box(endpoint: production, name: nil)
+        let firstBox = TaskComputerID.box(endpoint: production, name: "first")
+        #expect(!TaskComputerID.thisMac.conflicts(with: .thisMac))
+        #expect(TaskComputerID.thisMac.sharesDesktop(with: .thisMac))
+        #expect(!TaskComputerID.thisMac.sharesDesktop(with: .sandbox))
+        #expect(TaskComputerID.sandbox.conflicts(with: .sandbox))
+        #expect(!TaskComputerID.thisMac.conflicts(with: .sandbox))
+        #expect(defaultBox.conflicts(with: firstBox))
+        #expect(firstBox.conflicts(with: defaultBox))
+        #expect(!firstBox.conflicts(with: .box(endpoint: production, name: "second")))
+        #expect(!defaultBox.conflicts(with: .box(endpoint: staging, name: nil)))
+        let sai = TaskComputerID.sai(endpoint: production, machine: "first")
+        #expect(sai.conflicts(with: .sai(endpoint: production, machine: "first")))
+        #expect(!sai.conflicts(with: .sai(endpoint: production, machine: "second")))
+        #expect(!sai.conflicts(with: .sai(endpoint: staging, machine: "first")))
+    }
+
     @Test func givesMembersUniqueHandlesAndIgnoresDuplicateIDs() {
         let members = TaskChatRouting.members(for: [
             (lead, "Réview Team"), (analyst, "REVIEW TEAM"), (reviewer, "🔍"), (lead, "Second Name"),
@@ -90,18 +110,80 @@ struct TaskChatTests {
         #expect(TaskChatRouting.botRecipients(in: reply, members: roster) == [reviewer, analyst])
     }
 
-    @Test func limitsEachUserMessageToOneDeliveryPerMember() {
-        let outsider = UUID()
-        let initial = TaskChatRouting.nextRecipients([lead, outsider, lead], members: roster, excluding: [])
-        let firstReply = TaskChatRouting.nextRecipients([analyst, lead, analyst], members: roster, excluding: Set(initial))
-        let secondReply = TaskChatRouting.nextRecipients([lead, analyst, reviewer], members: roster, excluding: Set(initial + firstReply))
-        let thirdReply = TaskChatRouting.nextRecipients([analyst, reviewer, lead], members: roster,
-                                                        excluding: Set(initial + firstReply + secondReply))
-        #expect(initial == [lead])
-        #expect(firstReply == [analyst])
-        #expect(secondReply == [reviewer])
-        #expect(thirdReply.isEmpty)
-        #expect(TaskChatRouting.nextRecipients([lead], members: roster, excluding: []) == [lead])
+    @Test(arguments: ["continue", "Continue.", "  Keep going! ", "Go on…", "Please continue.",
+                      "Continue, please.", "Please, go on.", "keep   going"])
+    func recognizesBareContinuationRequests(_ text: String) {
+        #expect(TaskChatRouting.isContinuationRequest(text))
+    }
+
+    @Test(arguments: ["", "continue reviewing the PR", "@lead continue", "continue if approved",
+                      "Can you continue the review?", "continue\nnext task", "`continue`", "> continue"])
+    func keepsSpecificPromptsAndLiteralsOutOfContinuationRouting(_ text: String) {
+        #expect(!TaskChatRouting.isContinuationRequest(text))
+    }
+
+    @Test func extractsOnlyTheMatchingBotsStandaloneRequests() throws {
+        let target = try #require(roster.first(where: { $0.id == lead }))
+        let reply = """
+        Check the examples before working with @lead.
+        `@lead: Inline code.`
+        > @lead: A quoted example.
+        ~~~
+        @lead: Fenced code.
+        ~~~
+            @lead: Indented code.
+        @leader: A different handle.
+        @lead-2: A similar handle.
+        @data-analyst: Ask a different agent.
+        @LEAD:   Review the figures: include the exceptions.
+        @lead:
+        @lead: Verify `report.csv`.
+        """
+        #expect(TaskChatRouting.botRequest(in: reply, to: target) == "Review the figures: include the exceptions.\nVerify `report.csv`.")
+        #expect(TaskChatRouting.botRequest(in: "@leader: Follow up.\n> @lead: Example.", to: target) == nil)
+        #expect(TaskChatRouting.botRecipients(in: reply, members: roster) == [analyst, lead])
+    }
+
+    @Test func directBotMentionCanBringBackAMemberWhoAlreadyReplied() {
+        let initial = [lead: 1, analyst: 1]
+        let leadReply = TaskChatRouting.followUps(in: "@data-analyst: Propose a problem.", from: lead, members: roster,
+                                                  queuedUserReplies: [analyst], scheduledReplies: initial)
+        #expect(leadReply.redirect == [analyst])
+        #expect(leadReply.enqueue.isEmpty)
+
+        let analystReply = TaskChatRouting.followUps(in: "@lead: Solve this independently.\n@lead: Verify it.",
+                                                     from: analyst, members: roster, queuedUserReplies: [],
+                                                     scheduledReplies: initial)
+        #expect(analystReply.redirect.isEmpty)
+        #expect(analystReply.enqueue == [lead])
+        #expect(analystReply.limited.isEmpty)
+    }
+
+    @Test func followsDistinctRequestsAndLimitsBotExchanges() {
+        let reply = "@lead: Check the result.\n@reviewer: Please verify."
+        let plan = TaskChatRouting.followUps(in: reply, from: reviewer, members: roster, queuedUserReplies: [],
+                                             scheduledReplies: [lead: 1])
+        #expect(plan.redirect.isEmpty)
+        #expect(plan.enqueue == [lead])
+
+        let repeated = TaskChatRouting.followUps(in: reply, from: reviewer, members: roster, queuedUserReplies: [],
+                                                 scheduledReplies: [lead: 2])
+        #expect(repeated.enqueue.isEmpty)
+        #expect(repeated.limited == [lead])
+    }
+
+    @Test func recognizesVisibleMentionsWithoutHighlightingLiterals() {
+        let text = """
+        🔍 Ask @Data Analyst and @REVIEWER. The address is lead@example.test.
+        Say `@lead` and @unknown in this example.
+        > Quotes like @lead.
+        ~~~
+        @lead: This is code.
+        ~~~
+        (@lead) is also here.
+        """
+        let ranges = TaskChatRouting.mentionRanges(in: text, members: roster)
+        #expect(ranges.map { String(text[$0]) } == ["@Data Analyst", "@REVIEWER", "@lead"])
     }
 
     @Test func keepsSenderIdentityWhenMessagesAreSaved() throws {
@@ -113,5 +195,23 @@ struct TaskChatTests {
         ]
         let saved = try JSONEncoder().encode(messages)
         #expect(try JSONDecoder().decode([TaskChatMessage].self, from: saved) == messages)
+    }
+
+    @Test func groupsSharedComputersWithoutMixingServersOrTargets() throws {
+        let production = try #require(URL(string: "https://api.example.test"))
+        let staging = try #require(URL(string: "https://staging.example.test"))
+        let sandbox = TaskComputerID(location: .linuxVM, computer: nil, endpoint: nil, machine: nil, box: nil)
+        let mac = TaskComputerID(location: .thisMac, computer: nil, endpoint: nil, machine: nil, box: nil)
+        let first = TaskComputerID(location: .cloud, computer: .sai, endpoint: production, machine: "same-id", box: nil)
+        let second = TaskComputerID(location: .cloud, computer: .sai, endpoint: staging, machine: "same-id", box: nil)
+        let third = TaskComputerID(location: .cloud, computer: .sai, endpoint: production, machine: "other-id", box: nil)
+        let defaultBox = TaskComputerID(location: .cloud, computer: .box, endpoint: staging, machine: nil, box: nil)
+        let blankBox = TaskComputerID(location: .cloud, computer: .box, endpoint: staging, machine: nil, box: "  ")
+        #expect(sandbox == .sandbox)
+        #expect(mac == .thisMac)
+        #expect(first != second)
+        #expect(first != third)
+        #expect(defaultBox == blankBox)
+        #expect(defaultBox != second)
     }
 }
