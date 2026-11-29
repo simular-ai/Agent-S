@@ -20,6 +20,7 @@ internal static class UpdateCatalog
         {
             UseShellExecute = false,
             CreateNoWindow = true,
+            RedirectStandardError = true,
         };
         foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-EncodedCommand" })
             powerShell.ArgumentList.Add(arg);
@@ -29,28 +30,57 @@ internal static class UpdateCatalog
         if (testSigner is not null) powerShell.Environment["AGENT_S_CATALOG_TEST_SIGNER"] = testSigner;
 #endif
         var signerCheck = """
-            if (!$signature.TimeStamperCertificate -or
-                $signature.SignerCertificate.Subject -notmatch '(?:^|,\s*)O="Simular, Inc\."(?:,|$)') { exit 1 }
+            if (!$signature.TimeStamperCertificate) { throw 'The update catalog signature has no timestamp certificate.' }
+            if ($signature.SignerCertificate.Subject -notmatch '(?:^|,\s*)O="Simular, Inc\."(?:,|$)') {
+                throw 'The update catalog signer is not Simular, Inc.'
+            }
             """;
 #if UPDATE_CATALOG_TEST
         if (testSigner is not null)
             signerCheck = """
-                if ($signature.SignerCertificate.Thumbprint -cne $env:AGENT_S_CATALOG_TEST_SIGNER) { exit 1 }
+                if ($signature.SignerCertificate.Thumbprint -cne $env:AGENT_S_CATALOG_TEST_SIGNER) {
+                    throw 'The update catalog signer does not match the test certificate.'
+                }
                 """;
 #endif
         var command = $$"""
             $ErrorActionPreference = 'Stop'
-            $signature = Get-AuthenticodeSignature -LiteralPath $env:AGENT_S_UPDATE_CATALOG
-            if ($signature.Status -ne 'Valid') { exit 1 }
-            {{signerCheck}}
-            if ((Test-FileCatalog -Path $env:AGENT_S_UPDATE_PAYLOAD -CatalogFilePath $env:AGENT_S_UPDATE_CATALOG) -ne 'Valid') { exit 1 }
+            $ProgressPreference = 'SilentlyContinue'
+            try {
+                $signature = Get-AuthenticodeSignature -LiteralPath $env:AGENT_S_UPDATE_CATALOG
+                if ($signature.Status -ne 'Valid') {
+                    throw "Update catalog signature status: $($signature.Status) ($($signature.StatusMessage))"
+                }
+                {{signerCheck}}
+                $validation = Test-FileCatalog -Path $env:AGENT_S_UPDATE_PAYLOAD -CatalogFilePath $env:AGENT_S_UPDATE_CATALOG
+                if ($validation -ne 'Valid') { throw "Update package catalog validation: $validation" }
+            }
+            catch {
+                [Console]::Error.WriteLine($_.ToString())
+                exit 1
+            }
             exit 0
             """;
         powerShell.ArgumentList.Add(Convert.ToBase64String(Encoding.Unicode.GetBytes(command)));
         using var process = Process.Start(powerShell)
             ?? throw new InvalidOperationException("Could not verify the update signature.");
-        try { await process.WaitForExitAsync(cancelToken); }
-        catch (OperationCanceledException) { if (!process.HasExited) process.Kill(); throw; }
-        if (process.ExitCode != 0) throw new InvalidDataException("Could not verify the signed Agent S update.");
+        var readError = process.StandardError.ReadToEndAsync(cancelToken);
+        string error;
+        try
+        {
+            await process.WaitForExitAsync(cancelToken);
+            error = (await readError).Trim();
+        }
+        catch (OperationCanceledException)
+        {
+            if (!process.HasExited) process.Kill();
+            throw;
+        }
+        if (process.ExitCode != 0)
+        {
+            var message = $"Could not verify the signed Agent S update (PowerShell exit code {process.ExitCode}).";
+            if (error.Length > 0) message += $" {error}";
+            throw new InvalidDataException(message);
+        }
     }
 }
