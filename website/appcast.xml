@@ -4,16 +4,27 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Agent S</title>
         <item>
-            <title>0.3.10</title>
-            <pubDate>Sun, 29 Nov 2026 00:59:23 -0800</pubDate>
-            <sparkle:version>8</sparkle:version>
-            <sparkle:shortVersionString>0.3.10</sparkle:shortVersionString>
+            <title>0.3.11</title>
+            <pubDate>Sun, 29 Nov 2026 13:34:21 -0800</pubDate>
+            <sparkle:version>9</sparkle:version>
+            <sparkle:shortVersionString>0.3.11</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.10/Agent-S-macOS-0.3.10-arm64.dmg" length="189893893" type="application/octet-stream" sparkle:edSignature="6GnyiQwqG1mNF5lChUiagDJe2DYMehpbmigWKUw37gqZKlV3CmVvuniMnzx5O2g6hnJUfRa63VHZGmeEsu0ECQ=="></enclosure>
+            <description sparkle:format="markdown"><![CDATA[## macOS
+
+- Group chats route @mentions to the named agents and use the group description to pick a responder for open-ended messages.
+- Chat activity shows shorter tool descriptions and intermediate replies. The Computer panel remembers its visibility per chat, and approval choices are back in chat headers.
+- Cloud setup highlights free trial credits for Sai Computer and Simular Box.
+
+## Windows
+
+- The x64 installer and portable ZIP use versioned filenames.
+- The installer supports per-user setup and in-app updates. The portable ZIP is available for users who prefer to run the app without installing it.
+]]></description>
+            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.11/Agent-S-macOS-0.3.11-arm64.dmg" length="192526424" type="application/octet-stream" sparkle:edSignature="sNgMFfsvX+YmNWWMBbxWD0AZVe0URU4sjrCDwYN9il5O7OvUjB49Sp9+VMYgYsPeOAkPp7LzyDlRYrhTm2TPDg=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: Dt+0SD0h4WPzFxXlWk4i127DiOPUjr78xbleWrkv1LelvyIN50Zd/lAz1GIAfvKFQYDE2wi+iEAWxziqryzwDA==
-length: 1137
+edSignature: Hyh0nDq3CuheOuZd6mvz1TCbz4Ht8LEYKWKV1x75R2HMuP3yV/nRz3aIcBmbQ6FZ876wPremd2bxrToCVJJhAg==
+length: 1827
 -->
