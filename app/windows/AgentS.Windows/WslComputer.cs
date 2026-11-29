@@ -295,7 +295,7 @@ internal static class WslComputer
                         total is > 0 ? 100.0 * done / total.Value : null));
                 }
             }
-            if (Convert.ToHexStringLower(hash.GetHashAndReset()) != sha256)
+            if (Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant() != sha256)
                 throw new PrivateComputerException("The downloaded Debian image failed its checksum. Try setup again.");
         }
         catch (HttpRequestException)
