@@ -68,6 +68,30 @@ public sealed partial class MainWindow
         }
     }
 
+    // ---- Private computer setup in the background ---------------------------------------------------
+
+    /// <summary>The one Private computer setup running, started from New agent; it outlives the dialog.</summary>
+    private Task? privateSetupTask;
+    /// <summary>The setup's current step for the status bar ("Downloading Debian… 42%"), and its last failure.</summary>
+    private string? privateSetupStatus, privateSetupError;
+    private bool PrivateSetupRunning => privateSetupTask is { IsCompleted: false };
+
+    private void ReportPrivateSetup(string? status, string? error = null)
+    {
+        privateSetupStatus = status; privateSetupError = error;
+        UpdateStatusBanner();
+    }
+
+    /// <summary>The computer is ready: send the messages Private agents queued while it was being set up.</summary>
+    private void PrivateSetupFinished()
+    {
+        Controls();
+        _ = UpdateScreen();
+        if (running) return;
+        var waiting = followUps.FirstOrDefault(pair => pair.Key.Target == ConversationTarget.Private && conversations.Contains(pair.Key) && pair.Value.Items.Count > 0);
+        if (waiting.Key is { } owner) { waiting.Value.Paused = false; SendNext(owner); }
+    }
+
     // ---- Status banner above the composer ---------------------------------------------------------
 
     /// <summary>As on macOS: what keeps the selected agent from working right now, with the one action that fixes it.</summary>
@@ -78,7 +102,11 @@ public sealed partial class MainWindow
         {
             if (agent.Target == ConversationTarget.Private)
             {
-                if (!PrivateComputer.IsConfigured) banner = ("Set up the private computer to chat.", "Set up");
+                // Setup runs in the background after the agent is created; messages sent meanwhile wait for it.
+                if (!PrivateComputer.IsConfigured && PrivateSetupRunning)
+                    banner = (privateSetupStatus is { Length: > 0 } step ? $"Setting up the private computer: {step}" : "Setting up the private computer…", null);
+                else if (!PrivateComputer.IsConfigured && privateSetupError is { } error) banner = ($"The private computer isn't set up: {error}", "Set up");
+                else if (!PrivateComputer.IsConfigured) banner = ("Set up the private computer to chat.", "Set up");
                 else if (agent.Provider == ModelProvider.OpenRouter && Secrets.ReadOpenRouter() is null) banner = ("Add your OpenRouter key to chat.", "Settings");
                 else if (!privateScreenShown) banner = ("The computer is off. It starts with your next message.", "Turn on");
             }

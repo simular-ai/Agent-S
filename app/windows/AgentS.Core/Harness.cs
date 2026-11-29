@@ -350,7 +350,11 @@ public static class HarnessStream
             case "final":
                 // The answer already arrived as text events; this only says how the turn ended.
                 var reason = root.TryGetProperty("reason", out var why) ? Str(why, "kind") : null;
-                events.Add(new HarnessFinished(reason == "completed" ? null : $"DeepSeek Harness stopped: {reason ?? "unknown"}", reason != "completed"));
+                // An error carries its message (as macOS reads it, DeepSeekSDK.swift): show it, not just "error".
+                var detail = why.ValueKind == JsonValueKind.Object && why.TryGetProperty("error", out var failure)
+                    ? failure.ValueKind == JsonValueKind.String ? failure.GetString() : Str(failure, "message") : null;
+                events.Add(new HarnessFinished(reason == "completed" ? null
+                    : $"DeepSeek Harness stopped: {(string.IsNullOrWhiteSpace(detail) ? reason ?? "unknown" : detail)}", reason != "completed"));
                 break;
         }
         return events;

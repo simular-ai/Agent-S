@@ -102,6 +102,26 @@ internal static class HarnessTests
               events[2] is HarnessToolResult { IsError: true } && events[3] == new HarnessText("Here it is.") &&
               events[4] == new HarnessUsage(8, 2) && events[5] == new HarnessFinished("DeepSeek Harness stopped: max_steps", true),
             "DeepSeek --json becomes chat events and an unfinished turn is an error");
+        var failed = (HarnessFinished)Parse(PrivateHarness.DeepSeek, """{"type":"final","reason":{"kind":"error","error":{"message":"401: {\"message\":\"API key expired.\",\"code\":401}"}}}""").Single();
+        check(failed.IsError && failed.Result!.Contains("API key expired."), "A DeepSeek error keeps its message, as on macOS");
+
+        // ---- Errors a person can act on ----
+        const string expired = """DeepSeek Harness stopped: 401: {"message":"API key expired.","code":401,"metadata":{"headers":{"WWW-Authenticate":"Bearer error=\"invalid_token\", error_description=\"API key expired\""}}}""";
+        check(HarnessErrors.Friendly(expired, "DeepSeek", ModelProvider.OpenRouter) == "Your OpenRouter key has expired. Add a new key in Settings › Accounts, then send again.",
+            "An expired OpenRouter key says so, and where to fix it");
+        check(HarnessErrors.Friendly("""API Error: 401 {"error":{"message":"User not found."}}""", "Claude Code", ModelProvider.OpenRouter).StartsWith("OpenRouter didn't accept your API key"),
+            "A rejected OpenRouter key");
+        check(HarnessErrors.Friendly("""402: {"error":{"message":"This request requires more credits"}}""", "Codex", ModelProvider.OpenRouter).StartsWith("Your OpenRouter account is out of credits"),
+            "Out of OpenRouter credits");
+        check(HarnessErrors.Friendly("""404: {"error":{"message":"No endpoints found matching your data policy (Zero data retention)"}}""", "DeepSeek", ModelProvider.OpenRouter).StartsWith("No Zero Data Retention endpoint"),
+            "No ZDR endpoint for the model");
+        check(HarnessErrors.Friendly("unexpected status 429 Too Many Requests: slow down", "Codex", ModelProvider.OpenRouter).StartsWith("OpenRouter is limiting"),
+            "Rate limits");
+        check(HarnessErrors.Friendly("""503: {"error":{"message":"upstream"}}""", "DeepSeek", ModelProvider.Ollama).StartsWith("Ollama had a problem on its side (503)"),
+            "Server errors");
+        check(HarnessErrors.Friendly("""{"error":{"message":"model 'x' not found"}}""", "Claude Code", ModelProvider.Ollama) == "Claude Code stopped: model 'x' not found"
+              && HarnessErrors.Friendly(null, "Codex", ModelProvider.Ollama).StartsWith("Codex stopped without saying why"),
+            "Other errors keep the server's message without the JSON");
         var long_ = new string('x', HarnessStream.MaxToolOutput + 50);
         var clipped = (HarnessToolResult)Parse(PrivateHarness.DeepSeek, $$"""{"type":"tool_result","callId":"c","status":"completed","result":"{{long_}}"}""").Single();
         check(clipped.Output.Length < long_.Length && !clipped.IsError, "Long tool output is clipped for the chat");
