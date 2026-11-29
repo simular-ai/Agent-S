@@ -55,5 +55,9 @@ public sealed partial class MainWindow
 
     private void ScrollChatToEnd(ChatSurface surface) =>
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
-        { surface.Scroll.UpdateLayout(); surface.Scroll.ChangeView(null, surface.Scroll.ScrollableHeight, null, true); });
+        {
+            if (windowClosed || !surface.Scroll.IsLoaded) return;
+            surface.Scroll.UpdateLayout();
+            surface.Scroll.ChangeView(null, surface.Scroll.ScrollableHeight, null, true);
+        });
 }

@@ -274,7 +274,8 @@
                                 HorizontalAlignment="Stretch" VerticalAlignment="Stretch" AutomationProperties.AutomationId="ScreenSurface">
                   <Image x:Name="PrivateScreen" Stretch="Uniform" AutomationProperties.Name="Private computer screen" />
                 </ContentControl>
-                <WebView2 x:Name="LiveView" Height="260" Visibility="Collapsed" />
+                <ContentPresenter x:Name="LiveViewHost" Height="260" Visibility="Collapsed"
+                                  HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
                 <!-- As on macOS: watching only; Take over sends your input. -->
                 <Border x:Name="WatchingBadge" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="10" CornerRadius="10" Padding="8,3"
                         Background="#99000000" Visibility="Collapsed" IsHitTestVisible="False">

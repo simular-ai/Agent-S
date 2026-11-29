@@ -32,7 +32,13 @@ public sealed partial class MainWindow
         ScreenSurface.PreviewKeyDown += ScreenKeyDown;
         ScreenSurface.CharacterReceived += ScreenCharacter;
         Root.SizeChanged += (_, _) => { FitMaximizedScreen(); ClampPanel(); };
-        Closed += (_, _) => EndTakeOver();
+        Closed += (_, _) =>
+        {
+            // The visual tree is closing. Release the session without changing controls.
+            var session = takeOver;
+            takeOver = null;
+            session?.Dispose();
+        };
         // A resizable split, as on macOS (ideal 640, at least 420): drag the panel's left edge.
         panelWidth = Math.Max(MinPanelWidth, AppSettings.Current.ComputerPanelWidth);
         var handle = new ResizeHandle { Width = 8, HorizontalAlignment = HorizontalAlignment.Left, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), Margin = new Thickness(-4, 0, 0, 0) };
@@ -103,13 +109,13 @@ public sealed partial class MainWindow
         if (!maximized)
         {
             ScreenCard.ClearValue(FrameworkElement.HeightProperty);
-            LiveView.Height = 260;
+            LiveViewHost.Height = 260;
             return;
         }
         var header = ScreenSection.Children[0] is FrameworkElement head ? head.ActualHeight : 40;
         var height = Math.Max(200, PanelScroll.ActualHeight - header - ScreenSection.Padding.Top - ScreenSection.Padding.Bottom - ScreenSection.Spacing);
         ScreenCard.Height = height;
-        LiveView.Height = height - 2;
+        LiveViewHost.Height = height - 2;
     }
 
     // ---- Take over --------------------------------------------------------------------------------
