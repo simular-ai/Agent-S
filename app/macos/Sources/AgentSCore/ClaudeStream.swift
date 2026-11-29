@@ -20,6 +20,7 @@ public enum ClaudeEvent: Equatable, Sendable {
     case finished(result: String?, isError: Bool, costUSD: Double?)
     /// Tokens the turn used: what the model read (including cached prompt) and what it wrote.
     case usage(input: Int, output: Int)
+    case weeklySubscriptionLimit(WeeklySubscriptionLimit)
 }
 
 extension ClaudeEvent {
@@ -58,6 +59,11 @@ public struct ClaudeStream {
         else { return [] }
 
         switch type {
+        case "rate_limit_event":
+            guard let info = object["rate_limit_info"] as? [String: Any],
+                  let limit = WeeklySubscriptionLimit.claude(from: info) else { return [] }
+            return [.weeklySubscriptionLimit(limit)]
+
         case "stream_event":
             return consumePartial(object)
 

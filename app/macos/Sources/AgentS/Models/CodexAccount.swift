@@ -54,6 +54,19 @@ enum CodexAccount {
         return try await accountPlan(on: connection)
     }
 
+    static func weeklyLimit(dataFolder: URL, sandbox: (shell: GuestShell, ip: String)? = nil) async throws -> WeeklySubscriptionLimit? {
+        let connection = if let sandbox {
+            try CodexConnection(process: sandboxProcess(shell: sandbox.shell, ip: sandbox.ip), hidesProtocolErrors: true)
+        } else {
+            try connect(dataFolder: dataFolder)
+        }
+        defer { connection.close() }
+        try await connection.initialize()
+        guard try await accountPlan(on: connection) != nil else { return nil }
+        let limits = try await connection.request("account/rateLimits/read", [:], timeout: .seconds(10))
+        return WeeklySubscriptionLimit.codex(from: limits)
+    }
+
     static func signIn(dataFolder: URL) async throws -> HarnessAccountPlan {
         let connection = try connect(dataFolder: dataFolder)
         defer { connection.close() }
@@ -85,10 +98,14 @@ enum CodexAccount {
 
     static func signInInSandbox(shell: GuestShell, ip: String,
                                 onDeviceCode: @MainActor (DeviceCode) throws -> Void) async throws -> HarnessAccountPlan {
+        try await signInWithDeviceCode(process: sandboxProcess(shell: shell, ip: ip), onDeviceCode: onDeviceCode)
+    }
+
+    private static func sandboxProcess(shell: GuestShell, ip: String) -> Process {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        process.arguments = ["-T"] + shell.sshArguments(ip: ip, command: SandboxAccount.codexDeviceSignInCommand)
-        return try await signInWithDeviceCode(process: process, onDeviceCode: onDeviceCode)
+        process.arguments = ["-T"] + shell.sshArguments(ip: ip, command: SandboxAccount.codexAppServerCommand)
+        return process
     }
 
     static func signInWithDeviceCode(process: Process,
@@ -494,6 +511,10 @@ final class CodexAccountTurn {
                     try connection.write(["id": requestID, "error": ["code": -32601, "message": "Agent S does not allow this request."]])
                 }
                 continue
+            }
+            if method == "account/rateLimits/updated", case .account = inference,
+               let limit = WeeklySubscriptionLimit.codex(from: params) {
+                onEvent(.weeklySubscriptionLimit(limit))
             }
             guard params["threadId"] as? String == thread.id else { continue }
             switch method {

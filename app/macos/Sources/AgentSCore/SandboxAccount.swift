@@ -80,8 +80,8 @@ public enum SandboxAccount {
         return HarnessAccountPlan(provider: provider, reportedPlan: status.plan)
     }
 
-    /// Managed device authorization over SSH stdio. The Codex process writes its own guest profile.
-    public static var codexDeviceSignInCommand: String {
+    /// Run account RPCs over SSH stdio using the same guest profile as Codex turns.
+    public static var codexAppServerCommand: String {
         profileEnvironment(for: .codexAccount) + requireCLI("codex")
             + "exec \(codex) app-server --listen stdio://"
     }
