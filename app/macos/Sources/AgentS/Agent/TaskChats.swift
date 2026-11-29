@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import AgentSCore
 
 fileprivate struct TaskSaiSession: Codable {
@@ -163,6 +164,10 @@ final class TaskChats: ObservableObject {
     }
 
     func pendingCount(for id: UUID) -> Int { queue.count { $0.taskID == id } }
+
+    var activeRunSessions: AnyPublisher<[AgentSession], Never> {
+        $active.map { run in run.map { [$0.session] } ?? [] }.eraseToAnyPublisher()
+    }
 
     func stop(_ id: UUID) {
         cancelQueued { $0.taskID == id }
