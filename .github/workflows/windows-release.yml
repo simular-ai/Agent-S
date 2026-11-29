@@ -39,9 +39,6 @@ jobs:
       group: windows-release-${{ inputs.tag }}
       cancel-in-progress: false
 
-    env:
-      ZIP_NAME: AgentS-Windows-x64
-
     steps:
       - uses: actions/checkout@v4.4.0
         with:
@@ -84,6 +81,7 @@ jobs:
           }
           $version = $env:TAG.Substring(1)
           "BUILD_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ZIP_NAME=AgentS-Windows-x64-Portable-$env:TAG" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           # A job-level env cannot use the runner context, which made this whole
           # file invalid to GitHub, so publish the output directory from here.
           "OUT_DIR=$env:RUNNER_TEMP/agent-s-windows" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
@@ -536,10 +534,13 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $directory = Join-Path $env:RUNNER_TEMP 'agent-s-installer'
           $feed = Join-Path $directory 'releases.win.json'
-          $files = @(Get-ChildItem -LiteralPath $directory -File |
-            Where-Object { $_.Name -eq 'AgentS-Windows-x64-Setup.exe' -or $_.Name -match '-full\.nupkg(?:\.cat)?$' })
-          if ($files.Count -ne 3 -or !(Test-Path -LiteralPath $feed)) { throw 'Installer assets are incomplete.' }
-          $expected = @($files.Name) + 'releases.win.json'
+          $setup = Join-Path $directory 'AgentS-Windows-x64-Setup.exe'
+          $setupName = "AgentS-Windows-x64-Setup-$env:TAG.exe"
+          $packages = @(Get-ChildItem -LiteralPath $directory -File |
+            Where-Object { $_.Name -match '-full\.nupkg(?:\.cat)?$' })
+          if ($packages.Count -ne 2 -or !(Test-Path -LiteralPath $setup -PathType Leaf) -or
+              !(Test-Path -LiteralPath $feed -PathType Leaf)) { throw 'Installer assets are incomplete.' }
+          $expected = @($packages.Name) + $setupName + 'releases.win.json'
           $release = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$env:TAG" | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or !$release -or $release.draft -or $release.prerelease) {
             throw 'Expected a published stable GitHub release.'
@@ -548,7 +549,9 @@ jobs:
           if ($existing.Count -eq $expected.Count -and
               @($existing | Where-Object { $_.state -ne 'uploaded' -or $_.size -le 0 }).Count -eq 0) { exit 0 }
           if ($existing.Count -gt 0) { throw 'Resolve the partial installer upload before retrying. The workflow never overwrites published assets.' }
-          $paths = @($files.FullName)
+          $publicSetup = Join-Path $env:RUNNER_TEMP $setupName
+          Copy-Item -LiteralPath $setup -Destination $publicSetup
+          $paths = @($packages.FullName) + $publicSetup
           gh release upload $env:TAG @paths
           if ($LASTEXITCODE -ne 0) { throw 'Could not upload the installer and signed update package.' }
           # The app discovers updates from this index. Publish it only after every payload is present.
