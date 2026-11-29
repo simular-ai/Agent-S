@@ -75,6 +75,8 @@ jobs:
           $packages = @(Get-ChildItem -LiteralPath $directory -Filter '*-full.nupkg' -File)
           if ($packages.Count -ne 1) { throw 'Expected exactly one full update package.' }
           ./app/windows/scripts/update-catalog-smoke.ps1 -Package $packages[0].FullName
+          # Expected rejection tests return a nonzero native exit code.
+          exit 0
       - name: Test per-user installer and in-place upgrade
         shell: pwsh
         timeout-minutes: 6
