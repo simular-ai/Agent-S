@@ -17,20 +17,27 @@ try {
     $payload = New-Item -ItemType Directory -Path (Join-Path $staging.FullName 'payload')
     $stagedPackage = Join-Path $payload.FullName (Split-Path -Leaf $Package)
     Copy-Item -LiteralPath $Package -Destination $stagedPackage
+    Write-Host 'Creating the unsigned catalog fixture.'
     $unsigned = Join-Path $staging.FullName 'unsigned.cat'
     New-FileCatalog -Path $payload.FullName -CatalogFilePath $unsigned -CatalogVersion 2.0 | Out-Null
 
     function New-TestCatalog([string]$Name) {
+        Write-Host "Creating the $Name signing certificate."
         $certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=Agent S catalog CI $Name" `
             -CertStoreLocation 'Cert:\CurrentUser\My' -NotAfter (Get-Date).AddHours(2)
         $script:certificates += $certificate.Thumbprint
         $publicKey = Join-Path $staging.FullName "$Name.cer"
         Export-Certificate -Cert $certificate -FilePath $publicKey | Out-Null
+        # The ephemeral Windows runner can use machine trust without the
+        # interactive root import confirmation in the current-user store.
+        Write-Host "Trusting the $Name test certificate."
         foreach ($store in 'Root', 'TrustedPublisher') {
-            Import-Certificate -FilePath $publicKey -CertStoreLocation "Cert:\CurrentUser\$store" | Out-Null
+            & certutil.exe -f -addstore $store $publicKey | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "Could not trust the $Name test certificate in $store." }
         }
         $catalog = Join-Path $staging.FullName "$Name.cat"
         Copy-Item -LiteralPath $unsigned -Destination $catalog
+        Write-Host "Signing the $Name catalog."
         & $signTool sign /fd SHA256 /s My /sha1 $certificate.Thumbprint $catalog | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "Could not sign the $Name test catalog." }
         $signature = Get-AuthenticodeSignature -LiteralPath $catalog
@@ -73,8 +80,8 @@ try {
 }
 finally {
     foreach ($thumbprint in $certificates) {
-        foreach ($store in 'Root', 'TrustedPublisher', 'My') {
-            $certificatePath = "Cert:\CurrentUser\$store\$thumbprint"
+        foreach ($store in 'Cert:\LocalMachine\Root', 'Cert:\LocalMachine\TrustedPublisher', 'Cert:\CurrentUser\My') {
+            $certificatePath = Join-Path $store $thumbprint
             if (Test-Path -LiteralPath $certificatePath) { Remove-Item -LiteralPath $certificatePath }
         }
     }
