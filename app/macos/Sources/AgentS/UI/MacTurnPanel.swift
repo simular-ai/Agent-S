@@ -112,6 +112,8 @@ final class MacTurnPanelController: NSObject, NSWindowDelegate {
         for entry in state.entries { entry.session.setMacComposerEditing(false) }
     }
 
+    func draft(for session: AgentSession) -> String? { state.drafts[session.id] }
+
     func clearDraft(for session: AgentSession) { state.drafts[session.id] = nil }
 
     func suppressAutomaticChatRestoration() {
