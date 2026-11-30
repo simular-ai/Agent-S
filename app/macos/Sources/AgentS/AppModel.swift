@@ -1620,6 +1620,30 @@ final class AppModel: ObservableObject {
         saiInventory[endpoint]?.machines.first { $0.id == machine }
     }
 
+    func computerPlatform(for config: AgentConfig) -> AgentComputerPlatform {
+        let os = config.computer == .sai
+            ? saiComputer(for: config.saiMachine, endpoint: config.saiEndpoint)?.os
+            : nil
+        return AgentComputerPlatform(location: config.privacy.location, cloudComputer: config.computer,
+                                     reportedOS: os)
+    }
+
+    var saiAgentInventoryRevisions: [URL: Int] {
+        var revisions: [URL: Int] = [:]
+        for session in agents where session.config.computer == .sai {
+            let endpoint = session.config.saiEndpoint
+            revisions[endpoint] = saiKeyRevision(for: endpoint)
+        }
+        return revisions
+    }
+
+    /// Populate cross-agent badges even when the selected chat belongs to a local agent.
+    func loadMissingSaiComputers() async {
+        for endpoint in saiAgentInventoryRevisions.keys where saiInventory[endpoint] == nil {
+            await refreshSaiComputers(endpoint: endpoint)
+        }
+    }
+
     var saiMachineName: String {
         selectedSaiComputer?.name ?? (saiMachine.isEmpty ? "No computer" : saiMachine)
     }

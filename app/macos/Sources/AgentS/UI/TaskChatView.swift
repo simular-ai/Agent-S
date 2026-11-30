@@ -610,7 +610,10 @@ private struct TaskContinuationCard: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
                         avatar(for: offer.member).accessibilityHidden(true)
-                        Text(verbatim: offer.member.name).font(.callout.weight(.medium))
+                        Text(verbatim: offer.member.name).font(.callout.weight(.medium)).lineLimit(1)
+                        if let session = model.agents.first(where: { $0.id == offer.member.id }) {
+                            AgentComputerBadge(platform: model.computerPlatform(for: session.config))
+                        }
                     }
                     Text(verbatim: offer.requestedWork)
                         .textSelection(.enabled)
@@ -647,6 +650,7 @@ private struct TaskContinuationCard: View {
 }
 
 private struct TaskChatMessageRow: View {
+    @EnvironmentObject private var model: AppModel
     let message: TaskChatMessage
     let mentionRanges: (String) -> [Range<String.Index>]
 
@@ -665,12 +669,17 @@ private struct TaskChatMessageRow: View {
                     }
                 }
             }
-        case let .bot(_, name, avatarColor, avatarImage):
+        case let .bot(id, name, avatarColor, avatarImage):
             HStack(alignment: .top, spacing: 8) {
                 AgentAvatar(name: name, avatarImage: avatarImage, avatarColor: avatarColor, size: 24)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: name).font(.callout.weight(.semibold))
+                    HStack(spacing: 5) {
+                        Text(verbatim: name).font(.callout.weight(.semibold)).lineLimit(1)
+                        if let session = model.agents.first(where: { $0.id == id }) {
+                            AgentComputerBadge(platform: model.computerPlatform(for: session.config))
+                        }
+                    }
                     ChatMarkdown(markdown: message.text, mentionRanges: mentionRanges)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -682,6 +691,7 @@ private struct TaskChatMessageRow: View {
 }
 
 private struct TaskChatLiveRun: View {
+    @EnvironmentObject private var model: AppModel
     let member: TaskChatMember
     @ObservedObject var session: AgentSession
     let mentionRanges: (String) -> [Range<String.Index>]
@@ -703,14 +713,19 @@ private struct TaskChatLiveRun: View {
         }
         let status = statusTitle(steps: steps, needsApproval: !approvals.isEmpty)
         let workspace = session.config.codexWorkspaceURL
+        let platform = model.computerPlatform(for: session.config)
+        let activityLabel = "\(member.name), \(platform.label), \(status)"
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Button { showsActivity.toggle() } label: {
                     HStack(spacing: 8) {
                         AgentAvatar(config: session.config, size: 22).accessibilityHidden(true)
-                        Text(verbatim: member.name).font(.callout.weight(.medium)).lineLimit(1)
-                            .frame(maxWidth: 92, alignment: .leading)
-                            .help(member.name)
+                        HStack(spacing: 5) {
+                            Text(verbatim: member.name).font(.callout.weight(.medium)).lineLimit(1)
+                                .help(member.name)
+                            AgentComputerBadge(platform: platform)
+                        }
+                        .frame(maxWidth: 111, alignment: .leading)
                         HStack(spacing: 6) {
                             Group {
                                 if approvals.isEmpty && !session.isStopping { ProgressView().controlSize(.mini) }
@@ -736,8 +751,7 @@ private struct TaskChatLiveRun: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(steps.isEmpty)
-                .accessibilityLabel(workspace.map { "\(member.name), \(status), workspace folder \($0.path)" }
-                                    ?? "\(member.name), \(status)")
+                .accessibilityLabel(workspace.map { "\(activityLabel), workspace folder \($0.path)" } ?? activityLabel)
                 .accessibilityHint(showsActivity ? "Hide action history" : "Show action history")
                 Button("Stop", role: .destructive, action: stop)
                     .controlSize(.small).fixedSize().disabled(session.isStopping)
@@ -1044,6 +1058,9 @@ private struct TaskChatMemberLine: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(verbatim: session?.config.name ?? name).font(.callout.weight(.medium)).lineLimit(1)
+                    if let session {
+                        AgentComputerBadge(platform: model.computerPlatform(for: session.config))
+                    }
                     if let session, let limit = model.weeklyLimit(for: session.config) {
                         TimelineView(.explicit([.distantPast, limit.resetsAt])) { context in
                             if context.date < limit.resetsAt {
