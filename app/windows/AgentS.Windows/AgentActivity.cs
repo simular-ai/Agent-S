@@ -234,7 +234,11 @@ public sealed partial class MainWindow
         void Submit()
         {
             if (activityOwner is not { } owner || activityComposer.Text.Trim() is not { Length: > 0 } text) return;
-            if (!running && !CanRun(owner)) return;
+            if (!running && !CanRun(owner))
+            {
+                if (owner.Provider.UsesAccount()) OpenChat(owner);
+                return;
+            }
             activityComposer.Text = "";
             send.Focus(FocusState.Programmatic);
             if (running) Enqueue(owner, text);
