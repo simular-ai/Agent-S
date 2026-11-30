@@ -4,27 +4,28 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Agent S</title>
         <item>
-            <title>0.3.11</title>
-            <pubDate>Sun, 29 Nov 2026 13:34:21 -0800</pubDate>
-            <sparkle:version>9</sparkle:version>
-            <sparkle:shortVersionString>0.3.11</sparkle:shortVersionString>
+            <title>0.3.12</title>
+            <pubDate>Mon, 30 Nov 2026 00:29:20 -0800</pubDate>
+            <sparkle:version>10</sparkle:version>
+            <sparkle:shortVersionString>0.3.12</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <description sparkle:format="markdown"><![CDATA[## macOS
 
-- Group chats route @mentions to the named agents and use the group description to pick a responder for open-ended messages.
-- Chat activity shows shorter tool descriptions and intermediate replies. The Computer panel remembers its visibility per chat, and approval choices are back in chat headers.
-- Cloud setup highlights free trial credits for Sai Computer and Simular Box.
+- Start on your Mac with a local model and a private Linux sandbox. When you need to step away, use **Continue in cloud** to hand off the task to your Sai Computer or Simular Box.
+- Bring multiple agents into a group chat. Open **Profile** to see what each agent can do, what it can access, and its role in the group. Agent S uses those profiles to choose who to ask, and you can address an agent directly with an @mention.
+- Keep independent tasks moving in parallel and switch between chats while agents work in the background.
+- Choose how much filesystem access a local Codex agent gets and grant additional access from the chat when needed.
 
 ## Windows
 
-- The x64 installer and portable ZIP use versioned filenames.
-- The installer supports per-user setup and in-app updates. The portable ZIP is available for users who prefer to run the app without installing it.
+- Use Claude Code and Codex account providers in Agent S.
+- Choose the x64 installer for per-user setup and in-app updates, or download the portable ZIP.
 ]]></description>
-            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.11/Agent-S-macOS-0.3.11-arm64.dmg" length="192526424" type="application/octet-stream" sparkle:edSignature="sNgMFfsvX+YmNWWMBbxWD0AZVe0URU4sjrCDwYN9il5O7OvUjB49Sp9+VMYgYsPeOAkPp7LzyDlRYrhTm2TPDg=="></enclosure>
+            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.12/Agent-S-macOS-0.3.12-arm64.dmg" length="186868702" type="application/octet-stream" sparkle:edSignature="cZTsdm9OmVuLlunHuBxMwJMzdbp8P+mDJ2NKzOuBE8M3OvYNF1zXaANkfIJsVZyTeXbtjY81+Gx36FY0LBB8BQ=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: Hyh0nDq3CuheOuZd6mvz1TCbz4Ht8LEYKWKV1x75R2HMuP3yV/nRz3aIcBmbQ6FZ876wPremd2bxrToCVJJhAg==
-length: 1827
+edSignature: Otyc0JlEYev4jLrc1PfS2sdQ13VnVL5zINza824U97MBRrNAs5Ag/S/81s7xdD8Kig5MJjYhDkBipT83q+ETAQ==
+length: 2039
 -->
