@@ -274,7 +274,7 @@ public sealed partial class MainWindow
         ToolTipService.SetToolTip(activityTakeOver, pcPaused ? "Resume this agent's actions on this PC" : "Pause before this agent's next action on this PC");
         activityTakeOver.IsEnabled = activityStop!.IsEnabled = working && !stopRequested;
         // As the main chat: "Working…" under the newest row while this agent's turn runs, not while it waits for you.
-        var showWorking = working && !stopRequested && !needsYou && !PcActionsPaused ? Visibility.Visible : Visibility.Collapsed;
+        var showWorking = working && !stopRequested && !needsYou && !PcActionsPaused && surface.OpenGroup is null ? Visibility.Visible : Visibility.Collapsed;
         if (activityWorking!.Visibility != showWorking)
         {
             bool following = surface.Following;

@@ -326,7 +326,7 @@ public sealed partial class MainWindow : Window
         SendButton.Visibility = showStop ? Visibility.Collapsed : Visibility.Visible;
         StopButton.Visibility = showStop ? Visibility.Visible : Visibility.Collapsed;
         ToolTipService.SetToolTip(SendButton, running ? "Queue this follow-up (Enter)" : "Send (Enter)");
-        WorkingChip.Visibility = mine ? Visibility.Visible : Visibility.Collapsed;
+        RefreshWorkingRow(Chat);
         FloatingChatButton.Visibility = IsThisPc ? Visibility.Visible : Visibility.Collapsed;
         if (activityVisible) RefreshActivity();
         foreach (var conversation in conversations) Row(conversation).Working = running && runOwner == conversation;
@@ -1237,6 +1237,14 @@ public sealed partial class MainWindow : Window
 
     private void Draw(ChatEntry entry) => Draw(entry, Chat);
 
+    /// <summary>As on macOS: one spinner. "Working…" shows under the newest row only when that row isn't a running tool group,
+    /// which shows its own spinner.</summary>
+    private void RefreshWorkingRow(ChatSurface surface)
+    {
+        if (surface == Chat) WorkingChip.Visibility = running && runOwner is not null && runOwner == selected && Chat.OpenGroup is null ? Visibility.Visible : Visibility.Collapsed;
+        else if (surface == activityChat) RefreshActivity();
+    }
+
     /// <summary>Draws one row into <paramref name="surface"/>: the main chat, or the floating window (smaller).</summary>
     private void Draw(ChatEntry entry, ChatSurface surface)
     {
@@ -1257,12 +1265,14 @@ public sealed partial class MainWindow : Window
             }
             surface.OpenGroup.Add(entry);
             surface.Groups[entry.Id] = surface.OpenGroup;
+            RefreshWorkingRow(surface);
             if (near) DispatcherQueue.TryEnqueue(() => surface.Scroll.ChangeView(null, surface.Scroll.ScrollableHeight, null, true));
             return;
         }
         var ended = surface.OpenGroup;
         surface.OpenGroup = null;
         ended?.Refresh();
+        if (ended is not null) RefreshWorkingRow(surface);
         switch (entry.Role)
         {
             case "You":
