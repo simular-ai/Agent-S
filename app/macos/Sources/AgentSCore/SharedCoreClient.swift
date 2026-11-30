@@ -165,7 +165,7 @@ public actor SharedCoreClient {
         throw SharedCoreError.invalidResponse("Unknown status")
     }
 
-    public func sendRaw(action: String, payload: [String: SendableJSONValue]) async throws -> String {
+    public func sendRaw(action: String, payload: [String: SendableJSONValue], timeoutSeconds: TimeInterval = 5.0) async throws -> String {
         try start()
 
         guard let stdin = stdinPipe?.fileHandleForWriting,
@@ -186,6 +186,34 @@ public actor SharedCoreClient {
             throw SharedCoreError.encodingError
         }
 
+        return try await withThrowingTaskGroup(of: String.self) { group in
+            group.addTask { [weak self] in
+                guard let self = self else { throw SharedCoreError.processNotRunning }
+                return try await self.enqueueRequest(writeData: writeData)
+            }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                throw SharedCoreError.timeout
+            }
+
+            do {
+                let result = try await group.next()!
+                group.cancelAll()
+                return result
+            } catch {
+                group.cancelAll()
+                if case SharedCoreError.timeout = error {
+                    await self.reset()
+                }
+                throw error
+            }
+        }
+    }
+
+    private func enqueueRequest(writeData: Data) async throws -> String {
+        guard let stdin = stdinPipe?.fileHandleForWriting else {
+            throw SharedCoreError.processNotRunning
+        }
         return try await withCheckedThrowingContinuation { continuation in
             pendingQueue.append(continuation)
             do {
@@ -207,10 +235,16 @@ public actor SharedCoreClient {
         process = nil
         stdinPipe = nil
         stdoutPipe = nil
+        readBuffer.removeAll()
         handleTermination()
     }
 
     deinit {
-        reset()
+        let p = process
+        let out = stdoutPipe
+        out?.fileHandleForReading.readabilityHandler = nil
+        if let p = p, p.isRunning {
+            p.terminate()
+        }
     }
 }
