@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 import AgentSCore
 
 struct TaskChatSidebarSection: View {
+    @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var taskChats: TaskChats
     @State private var editing: TaskChatEditSheet?
 
@@ -18,8 +19,13 @@ struct TaskChatSidebarSection: View {
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(verbatim: room.title).font(.body.weight(.medium)).lineLimit(1)
-                            Text(room.members.count == 1 ? "1 member" : "\(room.members.count) members")
-                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            HStack(spacing: 4) {
+                                Text(room.members.count == 1 ? "1 member" : "\(room.members.count) members")
+                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                ForEach(computerPlatforms(for: room), id: \.self) { platform in
+                                    AgentComputerBadge(platform: platform)
+                                }
+                            }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         if taskChats.active(for: room.id) != nil { ProgressView().controlSize(.small) }
@@ -37,6 +43,15 @@ struct TaskChatSidebarSection: View {
             }
         }
         .sheet(item: $editing) { $0.content }
+    }
+
+    private func computerPlatforms(for room: TaskChatRoom) -> [AgentComputerPlatform] {
+        var seen: Set<AgentComputerPlatform> = []
+        return room.members.compactMap { member in
+            guard let session = model.agents.first(where: { $0.id == member.id }) else { return nil }
+            let platform = model.computerPlatform(for: session.config)
+            return seen.insert(platform).inserted ? platform : nil
+        }
     }
 }
 
