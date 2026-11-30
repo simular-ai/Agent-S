@@ -321,6 +321,12 @@ final class AppModel: ObservableObject {
         resetCloudApprovals(for: config.computer, endpoint: endpoint)
     }
 
+    func ensureEndpointKey(for config: AgentConfig, enteredKey: String) throws {
+        guard let computer = config.computer, config.endpoint != nil else { return }
+        let hasKey = computer == .sai ? hasSaiKey(for: config.saiEndpoint) : hasBoxKey(for: config)
+        if !hasKey { try saveEndpointKey(enteredKey, for: config) }
+    }
+
     private func saveEndpointKey(_ key: String, for config: AgentConfig) throws {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let endpoint = config.endpoint, !trimmed.isEmpty else { throw EndpointKeyError.missing }
@@ -554,8 +560,9 @@ final class AppModel: ObservableObject {
     }
 
     /// Saves a new agent with a fresh context and the next headshot color.
+    @discardableResult
     func createAgent(_ config: AgentConfig, endpointKey: String = "", customModelKey: String = "",
-                     selectAfterCreation: Bool = true) throws {
+                     selectAfterCreation: Bool = true) throws -> AgentSession {
         guard !needsFirstAgentSetup, !GuestFiles.legacyAppRunning else {
             throw FirstAgentSetupError.unavailable
         }
@@ -564,10 +571,7 @@ final class AppModel: ObservableObject {
             config.endpoint = try AgentEndpoint.parse(endpoint, for: computer)
         }
         try files.ensureFolders()
-        if let computer = config.computer, config.endpoint != nil {
-            let hasKey = computer == .sai ? hasSaiKey(for: config.saiEndpoint) : hasBoxKey(for: config)
-            if !hasKey { try saveEndpointKey(endpointKey, for: config) }
-        }
+        try ensureEndpointKey(for: config, enteredKey: endpointKey)
         if config.avatarColor == nil { config.avatarColor = agents.count % AgentAvatar.palette.count }
         let session = AgentSession(config: config)
         try writeWithCustomModelKey(customModelKey, for: config) {
@@ -575,6 +579,7 @@ final class AppModel: ObservableObject {
         }
         adopt(session)
         if selectAfterCreation { select(session) }
+        return session
     }
 
     func completeFirstAgentSetup(_ config: AgentConfig, customModelKey: String = "") throws {
