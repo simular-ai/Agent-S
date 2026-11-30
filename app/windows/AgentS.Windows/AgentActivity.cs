@@ -30,7 +30,7 @@ public sealed partial class MainWindow
     /// <summary>Take over: the agent's next action on this PC waits until the person resumes.</summary>
     private bool pcPaused;
     private bool PcComposerEditing => activityVisible && activityFocused && activityComposerFocused
-        && running && !stopRequested && runOwner == activityOwner;
+        && TurnOf(activityOwner) is { StopRequested: false };
     private bool PcActionsPaused => pcPaused || PcComposerEditing;
     private TaskCompletionSource pcPauseChanged = NewResume();
 
@@ -54,7 +54,7 @@ public sealed partial class MainWindow
     private async Task WaitWhilePaused(CancellationToken cancellation)
     {
         var canceled = Task.Delay(Timeout.Infinite, cancellation);
-        while (PcActionsPaused && running && !stopRequested && !cancellation.IsCancellationRequested)
+        while (PcActionsPaused && PcTurn is { StopRequested: false } && !cancellation.IsCancellationRequested)
             await Task.WhenAny(pcPauseChanged.Task, canceled);
     }
 
@@ -182,7 +182,7 @@ public sealed partial class MainWindow
         activityTakeOver = Accent(new Button { Content = "Take over" });
         activityTakeOver.Click += (_, _) => SetPcPaused(!pcPaused);
         activityStop = new Button { Content = "Stop" };
-        activityStop.Click += (_, _) => { if (activityOwner is { } owner && running && runOwner == owner) StopTurn(this, new RoutedEventArgs()); };
+        activityStop.Click += (_, _) => { if (activityOwner is { } owner && IsWorking(owner)) RequestStop(owner); };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(activityTakeOver, "ActivityTakeOver");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(activityStop, "ActivityStop");
         Grid.SetColumn(activityTakeOver, 1); Grid.SetColumn(activityStop, 2);
@@ -234,14 +234,14 @@ public sealed partial class MainWindow
         void Submit()
         {
             if (activityOwner is not { } owner || activityComposer.Text.Trim() is not { Length: > 0 } text) return;
-            if (!running && !CanRun(owner))
+            if (Blocking(owner) is null && !CanRun(owner))
             {
                 if (owner.Provider.UsesAccount()) OpenChat(owner);
                 return;
             }
             activityComposer.Text = "";
             send.Focus(FocusState.Programmatic);
-            if (running) Enqueue(owner, text);
+            if (Blocking(owner) is not null) Enqueue(owner, text);
             else _ = RunTurn(owner, text);
             RefreshActivity();
         }
@@ -263,18 +263,18 @@ public sealed partial class MainWindow
     private void RefreshActivity()
     {
         if (activityWindow is null || activityOwner is not { } owner || activityName is null || activityChat is not { } surface) return;
-        bool working = running && runOwner == owner;
+        bool working = IsWorking(owner);
         bool needsYou = owner.Entries.Any(e => e.LocalAnswer is not null && !e.Answered);
         activityName.Text = owner.Name;
-        string status = working && stopRequested ? "Stopping the current turn…"
+        string status = working && TurnOf(owner)!.StopRequested ? "Stopping the current turn…"
             : PcComposerEditing ? "PC actions pause while you type." : "";
         activityComposerStatus!.Text = status;
         activityComposerStatus.Visibility = status.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         activityTakeOver!.Content = pcPaused ? "Resume" : "Take over";
         ToolTipService.SetToolTip(activityTakeOver, pcPaused ? "Resume this agent's actions on this PC" : "Pause before this agent's next action on this PC");
-        activityTakeOver.IsEnabled = activityStop!.IsEnabled = working && !stopRequested;
+        activityTakeOver.IsEnabled = activityStop!.IsEnabled = working && TurnOf(owner)?.StopRequested != true;
         // As the main chat: "Working…" under the newest row while this agent's turn runs, not while it waits for you.
-        var showWorking = working && !stopRequested && !needsYou && !PcActionsPaused && surface.OpenGroup is null ? Visibility.Visible : Visibility.Collapsed;
+        var showWorking = working && TurnOf(owner)?.StopRequested != true && !needsYou && !PcActionsPaused && surface.OpenGroup is null ? Visibility.Visible : Visibility.Collapsed;
         if (activityWorking!.Visibility != showWorking)
         {
             bool following = surface.Following;
@@ -289,7 +289,7 @@ public sealed partial class MainWindow
     {
         if (entry.Answered || entry.LocalAnswer is not { } answer) return;
         entry.Answered = true;
-        if (rest) approveRestOfTurn = true;
+        if (rest && PcTurn is { } pcTurn) pcTurn.ApproveRest = true;
         answer(allowed);
         entry.Text += "\n" + note;
         foreach (var surface in Surfaces)

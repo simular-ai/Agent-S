@@ -1,3 +1,4 @@
+using AgentS.Core;
 using Microsoft.UI.Xaml;
 
 namespace AgentS.Windows;
@@ -36,6 +37,17 @@ public partial class App : Application
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
     }
+    /// <summary>The shared core (agents-core), started once and kept for the session; null until it starts.</summary>
+    internal static SharedCoreClient? Core { get; private set; }
+
+    /// <summary>Starts the core off the UI thread and loads its harness rules; without it, the rules keep their fallback.</summary>
+    private static void StartCore() => _ = Task.Run(async () =>
+    {
+        var core = new SharedCoreClient();
+        Core = core;
+        await HarnessRules.Load(core);
+    });
+
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         try
@@ -43,6 +55,7 @@ public partial class App : Application
             window = new MainWindow();
             window.Activate();
             startup = false;
+            StartCore();
         }
         catch (Exception error) { WriteStartupFailure(error); throw; }
     }

@@ -53,7 +53,7 @@ internal static class BoxTests
     }
 
     /// <summary>Answers like Box's MCP server: JSON for initialize, server-sent events for tool calls.</summary>
-    private sealed class FakeBox : HttpMessageHandler
+    internal sealed class FakeBox : HttpMessageHandler
     {
         public List<string> Methods = [], Auth = [], Sessions = [];
         public JsonElement? LastArguments;
@@ -76,6 +76,14 @@ internal static class BoxTests
             var id = body.RootElement.TryGetProperty("id", out var i) ? i.GetInt32() : 0;
             string reply;
             if (method == "initialize") reply = $$$"""{"jsonrpc":"2.0","id":{{{id}}},"result":{"protocolVersion":"2025-06-18"}}""";
+            else if (method == "tools/list")
+            {
+                var paged = body.RootElement.TryGetProperty("params", out var lp) && lp.TryGetProperty("cursor", out _);
+                var tools = paged ? """{"tools":[{"name":"screenshot","description":"Look","inputSchema":{"type":"object","properties":{}}}]}"""
+                    : """{"tools":[{"name":"shell","description":"Run","inputSchema":{"type":"object","properties":{"command":{"type":"string"},"box":{"type":"string"}},"required":["command"]}},{"name":"box_delete","description":"Delete","inputSchema":{"type":"object","properties":{"box":{"type":"string"}}}}],"nextCursor":"page-2"}""";
+                var page = $"event: message\ndata: {{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{tools}}}\n\n";
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(page, Encoding.UTF8, "text/event-stream") };
+            }
             else if (method == "tools/call")
             {
                 var p = body.RootElement.GetProperty("params");

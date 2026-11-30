@@ -82,7 +82,7 @@ public sealed partial class MainWindow
                 return true;
             case HarnessTextDelta delta:
             {
-                var id = turn + "/m/" + delta.Id;
+                var id = TurnId(owner) + "/m/" + delta.Id;
                 var entry = owner.Entries.FirstOrDefault(e => e.Id == id);
                 if (entry is null) { if (delta.Text.Length == 0) return true; entry = new ChatEntry { Id = id, Role = "Agent" }; Add(owner, entry); }
                 entry.Text += delta.Text; Change(entry);
@@ -90,7 +90,7 @@ public sealed partial class MainWindow
             }
             case HarnessTextSnapshot snapshot:
             {
-                var id = turn + "/m/" + snapshot.Id;
+                var id = TurnId(owner) + "/m/" + snapshot.Id;
                 var entry = owner.Entries.FirstOrDefault(e => e.Id == id);
                 if (entry is null) { if (string.IsNullOrWhiteSpace(snapshot.Text)) return true; entry = new ChatEntry { Id = id, Role = "Agent" }; Add(owner, entry); }
                 entry.Text = snapshot.Text; Change(entry);
@@ -198,7 +198,7 @@ public sealed partial class MainWindow
                     return "- " + lines[0] + string.Concat(lines.Skip(1).Select(l => "\n  " + l));
                 }));
                 foreach (var item in items) checkedWork.Remove(item.Id);
-                if (running) Enqueue(owner, message);
+                if (Blocking(owner) is not null) Enqueue(owner, message);
                 else if (CanRun(owner)) _ = RunTurn(owner, message);
                 UpdateContext();
             };

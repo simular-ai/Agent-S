@@ -26,11 +26,18 @@ public static class Box
         mcpServers = new { box = new { type = "http", url = McpUrl, headers = new Dictionary<string, string> { ["Authorization"] = "Bearer ${BOX_TOKEN}" } } },
     });
 
-    public static string Instructions(string? boxName)
+    public static string Instructions(string? boxName) => Instructions(boxName, appRoutesTools: false);
+
+    /// <summary>For harnesses the app gives Box's tools to (Codex, DeepSeek): plain tool names, and the app picks the box.</summary>
+    public static string AgentInstructions(string? boxName) => Instructions(boxName, appRoutesTools: true);
+
+    private static string Instructions(string? boxName, bool appRoutesTools)
     {
-        var target = string.IsNullOrWhiteSpace(boxName) ? "the user's default Simular Box" : $"the box named \"{boxName}\" (pass it as the box argument)";
+        var target = string.IsNullOrWhiteSpace(boxName) ? "the user's default Simular Box"
+            : $"the box named \"{boxName}\"" + (appRoutesTools ? "" : " (pass it as the box argument)");
+        var source = appRoutesTools ? "the Box tools provided by Agent S" : "the box tools (mcp__box__…)";
         return $"""
-            You are Sai. You work on a cloud computer, a Simular Box: {target}, an Ubuntu desktop with Chrome and a shell, reached only through the box tools (mcp__box__…). You have no other tools and no local files.
+            You are Sai. You work on a cloud computer, a Simular Box: {target}, an Ubuntu desktop with Chrome and a shell, reached only through {source}. You have no other tools and no local files.
 
             Use the box tools for everything:
             - Websites: browser_navigate to open a page (it returns a snapshot with refs), browser_read for a page's text, browser_click / browser_fill / browser_type with a ref, browser_fetch to read a page without showing it.
@@ -111,21 +118,7 @@ public sealed class BoxClient(string key, HttpMessageHandler? handler = null) : 
 
     private async Task<JsonElement> CallOnce(string tool, Dictionary<string, object?> arguments, CancellationToken cancellation)
     {
-        if (!initialized)
-        {
-            session = null;
-            Result(await Post(new JsonObject
-            {
-                ["jsonrpc"] = "2.0", ["id"] = nextId++, ["method"] = "initialize",
-                ["params"] = new JsonObject
-                {
-                    ["protocolVersion"] = "2025-06-18", ["capabilities"] = new JsonObject(),
-                    ["clientInfo"] = new JsonObject { ["name"] = "Agent S", ["version"] = "1" },
-                },
-            }, cancellation));
-            await Post(new JsonObject { ["jsonrpc"] = "2.0", ["method"] = "notifications/initialized" }, cancellation);
-            initialized = true;
-        }
+        await Initialize(cancellation);
         var args = new JsonObject();
         foreach (var (name, value) in arguments)
             args[name] = value switch
@@ -144,6 +137,76 @@ public sealed class BoxClient(string key, HttpMessageHandler? handler = null) : 
         if (result.TryGetProperty("isError", out var isError) && isError.ValueKind == JsonValueKind.True)
             throw new BoxException("Simular Box: " + string.Concat(Texts(result)));
         return result;
+    }
+
+    /// <summary>Box's tool definitions (tools/list, every page), as received.</summary>
+    public async Task<List<JsonElement>> ListTools(CancellationToken cancellation = default) =>
+        await Retrying(async () =>
+        {
+            await Initialize(cancellation);
+            var tools = new List<JsonElement>();
+            string? cursor = null;
+            for (int page = 0; page < 20; page++)
+            {
+                var parameters = new JsonObject();
+                if (cursor is not null) parameters["cursor"] = cursor;
+                var result = Result(await Post(new JsonObject
+                {
+                    ["jsonrpc"] = "2.0", ["id"] = nextId++, ["method"] = "tools/list", ["params"] = parameters,
+                }, cancellation));
+                if (result.TryGetProperty("tools", out var list) && list.ValueKind == JsonValueKind.Array) tools.AddRange(list.EnumerateArray());
+                cursor = result.TryGetProperty("nextCursor", out var next) && next.ValueKind == JsonValueKind.String ? next.GetString() : null;
+                if (string.IsNullOrEmpty(cursor)) break;
+            }
+            return tools;
+        }, cancellation);
+
+    /// <summary>
+    /// Runs an agent's tool call with its arguments as given (already scoped by the shared core) and returns Box's
+    /// result as is, including a tool error (<c>isError</c>), which the harness should see rather than an exception.
+    /// </summary>
+    public async Task<JsonElement> CallRaw(string tool, JsonElement arguments, CancellationToken cancellation = default) =>
+        await Retrying(async () =>
+        {
+            await Initialize(cancellation);
+            return Result(await Post(new JsonObject
+            {
+                ["jsonrpc"] = "2.0", ["id"] = nextId++, ["method"] = "tools/call",
+                ["params"] = new JsonObject { ["name"] = tool, ["arguments"] = JsonNode.Parse(arguments.GetRawText()) },
+            }, cancellation));
+        }, cancellation);
+
+    /// <summary>One request at a time; an expired session (404) is reopened once, as in <see cref="Call"/>.</summary>
+    private async Task<T> Retrying<T>(Func<Task<T>> request, CancellationToken cancellation)
+    {
+        await gate.WaitAsync(cancellation);
+        try
+        {
+            try { return await request(); }
+            catch (BoxException error) when (error.StatusCode == HttpStatusCode.NotFound && session is not null)
+            {
+                initialized = false; session = null;
+                return await request();
+            }
+        }
+        finally { gate.Release(); }
+    }
+
+    private async Task Initialize(CancellationToken cancellation)
+    {
+        if (initialized) return;
+        session = null;
+        Result(await Post(new JsonObject
+        {
+            ["jsonrpc"] = "2.0", ["id"] = nextId++, ["method"] = "initialize",
+            ["params"] = new JsonObject
+            {
+                ["protocolVersion"] = "2025-06-18", ["capabilities"] = new JsonObject(),
+                ["clientInfo"] = new JsonObject { ["name"] = "Agent S", ["version"] = "1" },
+            },
+        }, cancellation));
+        await Post(new JsonObject { ["jsonrpc"] = "2.0", ["method"] = "notifications/initialized" }, cancellation);
+        initialized = true;
     }
 
     private async Task<JsonElement> Post(JsonObject body, CancellationToken cancellation)

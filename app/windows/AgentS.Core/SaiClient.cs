@@ -91,9 +91,14 @@ public sealed class SaiClient : IDisposable
         string.IsNullOrEmpty(uri.UserInfo) ? uri : null;
 
     public async IAsyncEnumerable<JsonElement> Run(string message, string computer, string? session,
-        string? model, [EnumeratorCancellation] CancellationToken cancellation = default)
+        string? model, [EnumeratorCancellation] CancellationToken cancellation = default, bool autonomous = false,
+        IReadOnlyList<JsonElement>? attachments = null)
     {
         var body = new Dictionary<string, object> { ["message"] = message, ["machineId"] = computer };
+        // Files from UploadAttachments, passed unchanged, as on macOS.
+        if (attachments is { Count: > 0 }) body["attachments"] = attachments;
+        // "Auto approve": Sai runs the task without asking for approvals, as on macOS.
+        if (autonomous) body["autonomous"] = true;
         if (!string.IsNullOrEmpty(session)) body["sessionId"] = session;
         if (!string.IsNullOrEmpty(model) && model != "auto") body["model"] = model;
         using var request = Request("v1/agents/message", body);
@@ -115,6 +120,45 @@ public sealed class SaiClient : IDisposable
             yield return entry;
         }
         if (!finished) throw new SaiException("The stream disconnected before confirming completion. Check the task in Sai before retrying.");
+    }
+
+    public const long MaxAttachmentBytes = 25_000_000;
+
+    /// <summary>Uploads one turn's staged files; the message endpoint takes the returned objects unchanged.</summary>
+    public async Task<IReadOnlyList<JsonElement>> UploadAttachments(IReadOnlyList<string> files, CancellationToken cancellation = default)
+    {
+        var uploaded = new List<JsonElement>();
+        foreach (var file in files)
+        {
+            var info = new FileInfo(file);
+            if (!info.Exists) throw new SaiException("An attachment could not be read.");
+            if (info.Length == 0) throw new SaiException("Sai can't upload empty attachments.");
+            if (info.Length > MaxAttachmentBytes) throw new SaiException("Sai attachments must be 25 MB or smaller.");
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            deadline.CancelAfter(TimeSpan.FromSeconds(120));
+            using var request = Request("v1/agents/upload");
+            request.Method = HttpMethod.Post;
+            request.Headers.Add("x-filename", Uri.EscapeDataString(info.Name));
+            await using var content = File.OpenRead(file);
+            request.Content = new StreamContent(content);
+            request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+            if (!response.IsSuccessStatusCode)
+            {
+                if (response.StatusCode == HttpStatusCode.Unauthorized) throw new SaiException("Sai rejected the API key. Check it in Accounts.");
+                cancellation.ThrowIfCancellationRequested();
+                throw new SaiException($"Sai didn't accept the attachment {info.Name} (HTTP {(int)response.StatusCode}).");
+            }
+            JsonElement result;
+            try { using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(deadline.Token)); result = document.RootElement.Clone(); }
+            catch (JsonException) { throw new SaiException("Sai didn't confirm a complete attachment upload."); }
+            if (result.ValueKind != JsonValueKind.Object || result.String("fileId") is not { Length: > 0 } || result.String("path") is not { Length: > 0 }
+                || result.String("name") is not { Length: > 0 } || result.String("mime") is not { Length: > 0 }
+                || result.Get("size") is not { ValueKind: JsonValueKind.Number } sizeValue || !sizeValue.TryGetInt64(out var size) || size != info.Length)
+                throw new SaiException("Sai didn't confirm a complete attachment upload.");
+            uploaded.Add(result);
+        }
+        return uploaded;
     }
 
     public void Dispose() => http.Dispose();

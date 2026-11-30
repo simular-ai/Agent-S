@@ -4,14 +4,14 @@ using AgentS.Core;
 
 namespace AgentS.Windows;
 
-/// <summary>Codex App Server runs without execution environments. Agent S handles its one dynamic tool.</summary>
-internal static class ThisPcCodex
+/// <summary>Codex App Server runs without execution environments. Agent S runs its dynamic tools: This PC's command or a Box's tools.</summary>
+internal static class HostCodex
 {
     public static async IAsyncEnumerable<HarnessEvent> Run(string executable, Conversation owner, string prompt,
-        string? resume, string model, string modelUrl, string key, ThisPcCommand command,
+        string? resume, string model, string modelUrl, string key, HostTools tools, string folder,
         [EnumeratorCancellation] CancellationToken token)
     {
-        var root = Path.Combine(AppIdentity.LocalFolder, "codex-this-pc");
+        var root = Path.Combine(AppIdentity.LocalFolder, folder);
         bool usesAccount = owner.Provider == ModelProvider.CodexAccount;
         var profile = ThisPcAccount.CodexProfile(owner.Provider);
         if (!Guid.TryParse(owner.Id, out var agentId)) throw new PrivateComputerException("The agent ID is invalid.");
@@ -69,11 +69,9 @@ internal static class ThisPcCodex
         {
             options["cwd"] = work;
             options["environments"] = Array.Empty<object>();
-            options["dynamicTools"] = new[]
-            {
-                new { type = "function", name = ThisPcCommand.Name, description = ThisPcAgent.CommandDescription, inputSchema = ThisPcAgent.CommandSchema },
-            };
-            options["developerInstructions"] = ThisPcCommand.Instructions;
+            options["dynamicTools"] = tools.Definitions
+                .Select(t => new { type = "function", name = t.Name, description = t.Description, inputSchema = t.InputSchema }).ToArray();
+            options["developerInstructions"] = tools.Instructions;
             opened = await rpc.Request("thread/start", options, token);
             thread = opened.Get("thread");
         }
@@ -105,20 +103,23 @@ internal static class ThisPcCodex
             bool matching = p.String("threadId") == threadId && p.String("turnId") == turnId;
             if (method is not null && message.Get("id") is { ValueKind: not JsonValueKind.Undefined } id)
             {
-                if (!matching || method != "item/tool/call" || p.String("tool") != ThisPcCommand.Name
-                    || p.Get("namespace").ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null)
-                    || p.Get("arguments").String("command") is not { } shell || p.String("callId") is not { } call)
+                string? toolName = p.String("tool"), call = p.String("callId");
+                var arguments = p.Get("arguments");
+                var shown = matching && method == "item/tool/call" && toolName is not null && call is not null
+                    && p.Get("namespace").ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
+                    ? tools.Describe(call, toolName, arguments) : null;
+                if (shown is null)
                 {
                     await rpc.Write(new { jsonrpc = "2.0", id, error = new { code = -32601, message = "Agent S does not allow this request." } }, token);
                     continue;
                 }
 
-                yield return new HarnessToolCall(call, "Bash", shell, shell);
-                var result = await command.Run(shell, token);
+                yield return shown;
+                var result = await tools.Run(toolName!, arguments, token);
                 var items = new List<object> { new { type = "inputText", text = result.Text } };
-                if (result.Image is { } image) items.Add(new { type = "inputImage", imageUrl = "data:image/png;base64," + Convert.ToBase64String(image) });
+                foreach (var image in result.Images) items.Add(new { type = "inputImage", imageUrl = $"data:{image.MimeType};base64,{image.Base64}" });
                 await rpc.Write(new { jsonrpc = "2.0", id, result = new { success = result.Success, contentItems = items } }, token);
-                yield return new HarnessToolResult(call, result.Text[..Math.Min(result.Text.Length, HarnessStream.MaxToolOutput)], !result.Success);
+                yield return new HarnessToolResult(call!, result.Text[..Math.Min(result.Text.Length, HarnessStream.MaxToolOutput)], !result.Success);
                 continue;
             }
 

@@ -76,6 +76,36 @@
     <Copy SourceFiles="$(RustBinaryPath)" DestinationFiles="$(PublishDir)agents-core.exe" Condition="'$(PublishDir)' != ''" SkipUnchangedFiles="true" />
   </Target>
 
+  <!-- The Sai runtime (sai-runtime), shipped as Simular signed it so the Sai harness can work on this PC.
+       Pinned with its SHA-256: it never updates itself, and Sai stops builds below its minimum (exit 12).
+       Simular publishes only win32-x64 for Windows; Windows on Arm runs it emulated.
+       Newest version: .../runner-daemon-enrolled/latest-runtime-win32-x64.yml. Skip offline with -p:SkipSaiRuntime=true. -->
+  <PropertyGroup>
+    <SaiRuntimeVersion>0.1.4</SaiRuntimeVersion>
+    <SaiRuntimeSha256>5f7a61226ef6ddf37d087b927bf4b14d0986c14461558c6b1d6cd1491497c877</SaiRuntimeSha256>
+    <SaiRuntimeZip>sai-runtime-$(SaiRuntimeVersion)-win32-x64.zip</SaiRuntimeZip>
+    <SaiRuntimeCache>$(MSBuildProjectDirectory)\obj\sai-runtime\</SaiRuntimeCache>
+    <SaiRuntimeUnpacked>$(SaiRuntimeCache)$(SaiRuntimeVersion)-win32-x64\</SaiRuntimeUnpacked>
+  </PropertyGroup>
+  <Target Name="BundleSaiRuntime" BeforeTargets="BeforeBuild;BeforePublish" Condition="'$(SkipSaiRuntime)' != 'true'">
+    <DownloadFile Condition="!Exists('$(SaiRuntimeCache)$(SaiRuntimeZip)')" Retries="2"
+                  SourceUrl="https://storage.googleapis.com/simular-pro-agent-updates/runner-daemon-enrolled/$(SaiRuntimeZip)"
+                  DestinationFolder="$(SaiRuntimeCache)" />
+    <GetFileHash Files="$(SaiRuntimeCache)$(SaiRuntimeZip)" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="SaiRuntimeActualSha256" />
+    </GetFileHash>
+    <Delete Files="$(SaiRuntimeCache)$(SaiRuntimeZip)" Condition="'$(SaiRuntimeActualSha256.ToLowerInvariant())' != '$(SaiRuntimeSha256)'" />
+    <Error Condition="'$(SaiRuntimeActualSha256.ToLowerInvariant())' != '$(SaiRuntimeSha256)'"
+           Text="$(SaiRuntimeZip) has SHA-256 $(SaiRuntimeActualSha256), expected $(SaiRuntimeSha256). The download was deleted; build again." />
+    <Unzip Condition="!Exists('$(SaiRuntimeUnpacked).complete')" SourceFiles="$(SaiRuntimeCache)$(SaiRuntimeZip)" DestinationFolder="$(SaiRuntimeUnpacked)" OverwriteReadOnlyFiles="true" />
+    <Touch Files="$(SaiRuntimeUnpacked).complete" AlwaysCreate="true" Condition="!Exists('$(SaiRuntimeUnpacked).complete')" />
+    <ItemGroup>
+      <SaiRuntimeFile Include="$(SaiRuntimeUnpacked)**\*" Exclude="$(SaiRuntimeUnpacked).complete" />
+    </ItemGroup>
+    <Copy SourceFiles="@(SaiRuntimeFile)" DestinationFiles="@(SaiRuntimeFile->'$(OutputPath)SaiRuntime\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(SaiRuntimeFile)" DestinationFiles="@(SaiRuntimeFile->'$(PublishDir)SaiRuntime\%(RecursiveDir)%(Filename)%(Extension)')" Condition="'$(PublishDir)' != ''" SkipUnchangedFiles="true" />
+  </Target>
+
   <ItemGroup>
     <None Include="..\..\shared\target\release\agents-core.exe" Condition="Exists('..\..\shared\target\release\agents-core.exe')">
       <Link>agents-core.exe</Link>

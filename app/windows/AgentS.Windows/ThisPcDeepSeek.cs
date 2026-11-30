@@ -4,7 +4,7 @@ using AgentS.Core;
 
 namespace AgentS.Windows;
 
-/// <summary>Runs DeepSeek's restricted SDK profile with the Windows tool exposed through a per-turn MCP bridge.</summary>
+/// <summary>Runs DeepSeek's restricted SDK profile with its tools (This PC's command or a Box's) exposed through a per-turn MCP bridge.</summary>
 internal static class ThisPcDeepSeek
 {
     public static string RuntimeFolder => Path.Combine(AppIdentity.LocalFolder, "DeepSeekRuntime");
@@ -31,11 +31,11 @@ internal static class ThisPcDeepSeek
     }
 
     public static async IAsyncEnumerable<HarnessEvent> Run((string Node, string Entry) runtime, Conversation owner,
-        string prompt, string? resume, string model, string modelUrl, string key, ThisPcCommand command,
+        string prompt, string? resume, string model, string modelUrl, string key, HostTools tools, string folder,
         [EnumeratorCancellation] CancellationToken token)
     {
         if (!Guid.TryParse(owner.Id, out var agentId)) throw new PrivateComputerException("The agent ID is invalid.");
-        var root = Path.Combine(AppIdentity.LocalFolder, "deepseek-this-pc", agentId.ToString("N"), owner.Provider.ToString());
+        var root = Path.Combine(AppIdentity.LocalFolder, folder, agentId.ToString("N"), owner.Provider.ToString());
         var work = Directory.CreateDirectory(Path.Combine(root, "work")).FullName;
         var home = Directory.CreateDirectory(Path.Combine(root, "profile")).FullName;
         var sessions = Directory.CreateDirectory(Path.Combine(root, "sessions")).FullName;
@@ -44,7 +44,7 @@ internal static class ThisPcDeepSeek
         File.Copy(Path.Combine(assets, "this-pc.patch.yml"), patch, overwrite: true);
         File.Copy(Path.Combine(assets, "deepseek-live-text.mjs"), Path.Combine(home, "deepseek-live-text.mjs"), overwrite: true);
 
-        using var tool = new ThisPcMcpBridge(command.RunForMcp, token);
+        using var tool = new HostToolsBridge(tools, token);
         tool.Start();
         var start = ThisPcRpc.StartInfo(runtime.Node, work, home);
         foreach (var argument in new[] { runtime.Entry, "--profile", "sdk-minimal", "--patch", patch })
@@ -61,7 +61,7 @@ internal static class ThisPcDeepSeek
         start.Environment["AGENT_S_MODEL_OUTPUT"] = owner.Provider.MaxOutputTokens().ToString(System.Globalization.CultureInfo.InvariantCulture);
         start.Environment["AGENT_S_PC_URL"] = $"http://127.0.0.1:{tool.Port}/mcp";
         start.Environment["AGENT_S_PC_AUTHORIZATION"] = "Bearer " + tool.Token;
-        start.Environment["DSH_SYSTEM_PROMPT"] = ThisPcCommand.Instructions;
+        start.Environment["DSH_SYSTEM_PROMPT"] = tools.Instructions;
 
         await using var rpc = new ThisPcRpc(start, "DeepSeek");
         await rpc.Request("initialize", new { cwd = work, provider = "agent-s", model, maxTokens = owner.Provider.MaxOutputTokens() }, token);
@@ -127,8 +127,7 @@ internal static class ThisPcDeepSeek
                         yield return new HarnessUsage(input, output);
                     break;
                 case "tool/call" when committed && data.String("callId") is { } call && data.String("arguments") is { } args:
-                    if (Command(args) is { } shell)
-                        yield return new HarnessToolCall(call, "Bash", shell, shell);
+                    if (Shown(tools, call, data.String("name"), args) is { } shown) yield return shown;
                     break;
                 case "tool/result" when committed && item.String("surfaceOp") == "append":
                     var result = data.Get("message");
@@ -143,9 +142,14 @@ internal static class ThisPcDeepSeek
         }
     }
 
-    private static string? Command(string args)
+    /// <summary>The call as shown, by its tool name without DeepSeek's server prefix (agent_s__…).</summary>
+    private static HarnessToolCall? Shown(HostTools tools, string call, string? name, string args)
     {
-        try { using var json = JsonDocument.Parse(args); return json.RootElement.String("command"); }
+        JsonElement input;
+        try { using var json = JsonDocument.Parse(string.IsNullOrWhiteSpace(args) ? "{}" : args); input = json.RootElement.Clone(); }
         catch (JsonException) { return null; }
+        name ??= "";
+        var bare = name.LastIndexOf("__", StringComparison.Ordinal) is var at and >= 0 ? name[(at + 2)..] : name;
+        return tools.Describe(call, bare, input) ?? (bare == name ? null : tools.Describe(call, name, input));
     }
 }

@@ -113,10 +113,10 @@ internal static class ThisPcRunner
         {
             var command = new ThisPcCommand(owner.Id, decide);
             var events = harness == PrivateHarness.Codex
-                ? ThisPcCodex.Run(FindCodex() ?? throw new PrivateComputerException("Install the Codex CLI."),
-                    owner, prompt, resume, model, baseUrl, apiKey, command, cancellation)
+                ? HostCodex.Run(FindCodex() ?? throw new PrivateComputerException("Install the Codex CLI."),
+                    owner, prompt, resume, model, baseUrl, apiKey, new CommandHostTools(command.Run, ThisPcCommand.Instructions), "codex-this-pc", cancellation)
                 : ThisPcDeepSeek.Run(ThisPcDeepSeek.Find() ?? throw new PrivateComputerException("Install the pinned DeepSeek runtime."),
-                    owner, prompt, resume, model, baseUrl, apiKey, command, cancellation);
+                    owner, prompt, resume, model, baseUrl, apiKey, new CommandHostTools(command.RunForMcp, ThisPcCommand.Instructions), "deepseek-this-pc", cancellation);
             await foreach (var item in events) yield return item;
             yield break;
         }

@@ -24,6 +24,8 @@ if (args is ["verify-update-catalog", var package, var catalog, .. var options])
     }
 }
 
+if (args is ["fake-sai-runtime", var scenario, ..]) return FakeSaiRuntime.Run(scenario, args);
+
 var passed = 0;
 void Check(bool condition, string description)
 {
@@ -65,7 +67,11 @@ using (var body = JsonDocument.Parse(handler.Body!))
 }
 await foreach (var entry in client.Run("hello", "pc1", null, "specific-model")) { }
 using (var body = JsonDocument.Parse(handler.Body!))
-    Check(!body.RootElement.TryGetProperty("sessionId", out _) && body.RootElement.GetProperty("model").GetString() == "specific-model", "New conversation omits session and sends explicit model");
+    Check(!body.RootElement.TryGetProperty("sessionId", out _) && body.RootElement.GetProperty("model").GetString() == "specific-model"
+        && !body.RootElement.TryGetProperty("autonomous", out _), "New conversation omits session and sends explicit model; asks for approval by default");
+await foreach (var entry in client.Run("hello", "pc1", null, null, autonomous: true)) { }
+using (var body = JsonDocument.Parse(handler.Body!))
+    Check(body.RootElement.GetProperty("autonomous").GetBoolean(), "Auto approve starts an autonomous Sai task");
 handler.Reply = "data: {\"type\":\"text-delta\",\"delta\":\"partial\"}\n\n";
 try { await foreach (var entry in client.Run("hello", "pc1", null, null)) { } throw new Exception("Early EOF accepted"); }
 catch (SaiException error) { Check(error.Message.Contains("before confirming"), "Early EOF is not reported as completed work"); }
@@ -93,9 +99,15 @@ Check(!saved.Contains("private-token") && !saved.Contains("ApprovalId"), "Approv
 await PrivateAgentTests.Run(Check);
 await PrivateAgentTests.OpenRouter(Check);
 await HarnessTests.Run(Check);
+await HarnessRulesTests.Run(Check);
 await ThisPcTests.Run(Check);
 MarkdownTests.Run(Check);
 await BoxTests.Run(Check);
+await BoxAgentToolsTests.Run(Check);
+await HostToolsTests.Run(Check);
+await SaiRuntimeTests.Run(Check);
+TurnTimingTests.Run(Check);
+await AttachmentTests.Run(Check);
 ParityTests.Run(Check);
 MemoryTests.Run(Check);
 Console.WriteLine($"{passed} assertions passed.");
@@ -106,12 +118,13 @@ sealed class RecordingHandler : HttpMessageHandler
     public string Reply = "{}";
     public HttpStatusCode Status = HttpStatusCode.OK;
     public bool Sse;
-    public string? Body, Path, Auth;
+    public string? Body, Path, Auth, FileName;
     public HttpMethod? Method;
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         Body = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
         Path = request.RequestUri!.AbsolutePath;
+        FileName = request.Headers.TryGetValues("x-filename", out var names) ? names.FirstOrDefault() : null;
         Auth = request.Headers.Authorization?.ToString(); Method = request.Method;
         return new HttpResponseMessage(Status) { Content = new StringContent(Reply, Encoding.UTF8, Sse ? "text/event-stream" : "application/json") };
     }

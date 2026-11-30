@@ -130,7 +130,7 @@
     </Grid>
 
     <!-- Middle: chat -->
-    <Grid x:Name="ChatPane" Grid.Column="1" Padding="24,12,24,20" RowSpacing="12">
+    <Grid x:Name="ChatPane" Grid.Column="1" Padding="24,12,24,20" RowSpacing="12" AllowDrop="True" DragOver="ChatDragOver" DragLeave="ChatDragLeave" Drop="ChatDrop">
       <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
       <Grid>
         <Button x:Name="ModelPill" HorizontalAlignment="Center" CornerRadius="20" Padding="16,8" Background="{ThemeResource CardBackground}"
@@ -142,6 +142,14 @@
           </StackPanel>
         </Button>
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="6">
+          <!-- As on macOS: "Ask for approval" or "Auto approve" for the selected agent. -->
+          <Button x:Name="ApprovalButton" CornerRadius="16" Padding="12,6" Background="{ThemeResource CardBackground}" BorderBrush="{ThemeResource CardBorder}"
+                  Click="OpenApprovalMenu" Visibility="Collapsed" AutomationProperties.Name="Approvals" AutomationProperties.AutomationId="ApprovalButton">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <FontIcon x:Name="ApprovalIcon" Glyph="&#xEA18;" FontSize="14" />
+              <TextBlock x:Name="ApprovalText" Text="Ask for approval" />
+            </StackPanel>
+          </Button>
           <!-- This PC agents: the floating Agent Activity window, as macOS's "Show floating chat". -->
           <Button x:Name="FloatingChatButton" Style="{StaticResource CircleButton}" Click="ShowFloatingChat" Visibility="Collapsed"
                   ToolTipService.ToolTip="Show floating chat" AutomationProperties.Name="Show floating chat" AutomationProperties.AutomationId="FloatingChatButton">
@@ -193,20 +201,32 @@
               <Button x:Name="StatusBannerAction" Grid.Column="2" Click="StatusBannerClick" Padding="12,4" />
             </Grid>
           </Border>
-          <Border CornerRadius="24" BorderThickness="1" BorderBrush="{ThemeResource CardBorder}"
-                  Background="{ThemeResource CardBackground}" Padding="20,6,8,6">
+          <!-- Files and images attached to the next message, as on macOS (Attachments.cs). -->
+          <ScrollViewer x:Name="AttachmentScroll" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
+                        HorizontalScrollMode="Enabled" VerticalScrollMode="Disabled" Visibility="Collapsed">
+            <StackPanel x:Name="AttachmentStrip" Orientation="Horizontal" Spacing="6" />
+          </ScrollViewer>
+          <TextBlock x:Name="AttachmentNote" FontSize="13" TextWrapping="Wrap" Foreground="{ThemeResource MutedText}" Visibility="Collapsed" />
+          <Border x:Name="ComposerBorder" CornerRadius="24" BorderThickness="1" BorderBrush="{ThemeResource CardBorder}"
+                  Background="{ThemeResource CardBackground}" Padding="8,6,8,6">
             <Grid ColumnSpacing="8">
-              <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-              <TextBox x:Name="Composer" PlaceholderText="Ask this agent to do something…" AcceptsReturn="True" TextWrapping="Wrap"
+              <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+              <!-- As on macOS: "+" adds files and images to the next message; they can also be dragged or pasted in. -->
+              <Button x:Name="AttachButton" Grid.Column="0" VerticalAlignment="Bottom" Width="34" Height="34" CornerRadius="17" Padding="0"
+                      Background="Transparent" BorderThickness="0" Click="AttachFiles" Visibility="Collapsed"
+                      ToolTipService.ToolTip="Add files or images" AutomationProperties.Name="Add files" AutomationProperties.AutomationId="AttachButton">
+                <FontIcon Glyph="&#xE710;" FontSize="15" />
+              </Button>
+              <TextBox x:Name="Composer" Grid.Column="1" AllowDrop="True" DragOver="ChatDragOver" DragLeave="ChatDragLeave" Drop="ChatDrop" PlaceholderText="Ask this agent to do something…" AcceptsReturn="True" TextWrapping="Wrap"
                        MaxHeight="160" FontSize="16" BorderThickness="0" Background="Transparent" VerticalAlignment="Center" Padding="0,8"
-                       AutomationProperties.Name="Message" AutomationProperties.AutomationId="Composer" PreviewKeyDown="ComposerPreviewKeyDown" TextChanged="ComposerChanged">
+                       AutomationProperties.Name="Message" AutomationProperties.AutomationId="Composer" PreviewKeyDown="ComposerPreviewKeyDown" TextChanged="ComposerChanged" Paste="ComposerPaste">
                 <TextBox.Resources>
                   <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent" />
                   <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent" />
                   <Thickness x:Key="TextControlBorderThemeThicknessFocused">0</Thickness>
                 </TextBox.Resources>
               </TextBox>
-              <Grid Grid.Column="1" VerticalAlignment="Bottom">
+              <Grid Grid.Column="2" VerticalAlignment="Bottom">
                 <Button x:Name="SendButton" AutomationProperties.AutomationId="SendButton" AutomationProperties.Name="Send" ToolTipService.ToolTip="Send (Enter)"
                         Width="34" Height="34" CornerRadius="17" Padding="0" Click="Send" IsEnabled="False"
                         Background="{ThemeResource BubbleBackground}" Foreground="{ThemeResource BubbleForeground}">

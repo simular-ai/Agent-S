@@ -207,3 +207,16 @@ For Sai, use a Windows test account and record:
 5. Test 401, offline/timeout, invalid SSE, corrupt history, disk-save failure, missing computer and wake rejection. Existing local history must not be silently overwritten when loading fails.
 6. Verify screen link reuse/expiry, no live token in local JSON, and no URI opening without a user click. Verify browser launch failure is visible.
 7. Capture native screenshots at normal/narrow widths and 150%/200% scaling, light/dark/high-contrast themes, keyboard focus and Narrator. Check transcript reading position during updates and agent changes. Use the CI startup/Settings captures as limited startup evidence; they do not verify chat, approval, live-screen or scaling behavior.
+
+## Sai runtime
+
+The build bundles Simular's Sai runtime (`sai-runtime`) in `SaiRuntime\`, so the Sai harness can work on this PC.
+`BundleSaiRuntime` in `AgentS.Windows.csproj` downloads the pinned version once into `obj\sai-runtime\`, checks
+its SHA-256, and copies the folder as Simular signed it. To update it, change `SaiRuntimeVersion` and
+`SaiRuntimeSha256` to the values in
+<https://storage.googleapis.com/simular-pro-agent-updates/runner-daemon-enrolled/latest-runtime-win32-x64.yml>.
+Build offline with `-p:SkipSaiRuntime=true`. Simular publishes only a win32-x64 build; Windows on Arm runs it emulated.
+
+`SaiRuntimeHost` supervises it as its [contract](https://platform.simular.ai/documentation/organisations/runtime)
+asks. The shared core (`app/shared/src/sai_runtime.rs`) reads its events and decides what each exit code means.
+The app does not start it yet: enrolling a computer needs an enrollment code from a Sai Organisation backend.
