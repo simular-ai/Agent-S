@@ -220,6 +220,37 @@ try {
     $cancel.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     Start-Sleep -Milliseconds 300
     Assert-State (Find-Element 'AccountsButton').Current.IsEnabled 'Settings closes back to the native window'
+    # ARM64 architecture and package verification
+    Write-Host "Running ARM64 publish and package verification..."
+    $armPublish = Join-Path $env:TEMP 'agent-s-arm64-publish'
+    rustup target add aarch64-pc-windows-msvc
+    dotnet publish (Join-Path $PSScriptRoot '..\AgentS.Windows\AgentS.Windows.csproj') -c Release -p:Platform=ARM64 -r win-arm64 -o $armPublish
+    if ($LASTEXITCODE -ne 0) { throw "ARM64 publish failed" }
+
+    $armCore = Join-Path $armPublish 'agents-core.exe'
+    if (-not (Test-Path $armCore)) { throw "agents-core.exe missing from ARM64 publish: $armCore" }
+
+    $bytes = [System.IO.File]::ReadAllBytes($armCore)
+    $peOffset = [System.BitConverter]::ToInt32($bytes, 0x3C)
+    $machine = [System.BitConverter]::ToUInt16($bytes, $peOffset + 4)
+    # IMAGE_FILE_MACHINE_ARM64 is 0xAA64 (43620)
+    if ($machine -ne 43620) {
+        throw "Expected ARM64 PE machine type (0xAA64 / 43620), but got: $('0x{0:X4}' -f $machine)"
+    }
+    Write-Host "Verified ARM64 PE architecture 0xAA64 on agents-core.exe ($($bytes.Length) bytes)"
+
+    $armPkgDir = Join-Path $env:TEMP 'agent-s-arm64-pkg'
+    & (Join-Path $PSScriptRoot 'package-installer.ps1') -PublishDirectory $armPublish -OutputDirectory $armPkgDir -Version 0.0.1 -Development
+    $armNupkg = @(Get-ChildItem -LiteralPath $armPkgDir -Filter '*-full.nupkg' -File)
+    if ($armNupkg.Count -ne 1) { throw 'Expected exactly one ARM64 full update package.' }
+
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($armNupkg[0].FullName)
+    $found = $zip.Entries | Where-Object { $_.FullName -like '*agents-core.exe' }
+    $zip.Dispose()
+    if (-not $found) { throw "agents-core.exe missing from ARM64 installer package ($($armNupkg[0].FullName))" }
+    Write-Host "Verified agents-core.exe present inside ARM64 installer package: $($found.FullName)"
+
     Complete-Smoke
 }
 catch {
