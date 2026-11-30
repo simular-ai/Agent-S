@@ -55,7 +55,7 @@ struct SetupView: View {
 
             Section("Accounts") {
                 KeySetup.sai(model)
-                KeySetup.box(model)
+                BoxConnectionSettings()
                 KeySetup.openRouter(model)
                 if model.hasOpenRouterKey { OpenRouterKeyUsageRows() }
                 OpenRouterZDRSetting(isOn: $model.openRouterRequiresZDR)

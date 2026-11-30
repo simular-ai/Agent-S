@@ -115,11 +115,7 @@ struct FirstAgentCloudView: View {
     }
 
     private func detectHarnesses() {
-        installedHarnesses = [
-            BoxAccount.claude == nil ? nil : .claudeCode,
-            CodexAccount.executable == nil ? nil : .codex,
-            !DeepSeekTurn.isAvailable ? nil : .deepSeek,
-        ].compactMap { $0 }
+        installedHarnesses = BoxAccount.installedHarnesses
     }
 }
 

@@ -196,7 +196,7 @@ struct NewAgentSheet: View {
                                     Label("Box key saved", systemImage: "checkmark.circle.fill")
                                         .foregroundStyle(.green)
                                 } else {
-                                    KeySetup.box(model)
+                                    BoxConnectionSettings()
                                 }
                             }
                         }

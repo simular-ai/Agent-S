@@ -1,9 +1,35 @@
 import Foundation
 import AgentSCore
 
-/// The user's personal Box key lives in the Keychain and is used to authenticate to Box MCP.
+/// Box credentials are stored in Keychain and scoped to their server.
 enum BoxAccount {
     private static let productionKey = KeychainKey(name: "Agent S · Simular Box key", legacyService: "ai.simular.saige.box")
+
+    private static let account = KeychainKey(name: "Agent S · Simular Box account")
+    static let reconnectNeeded = Notification.Name("BoxReconnectNeeded")
+
+    private static let authorization = BoxAuth(load: { credential }, store: { credential in
+        guard let credential else { return account.delete() }
+        guard let data = try? JSONEncoder().encode(credential) else { return false }
+        return account.save(String(decoding: data, as: UTF8.self))
+    }, legacy: { productionKey.read() }, refresh: { await BoxOAuth.refresh($0) }, onReconnect: {
+        NotificationCenter.default.post(name: reconnectNeeded, object: nil)
+    })
+
+    private static var credential: BoxCredential? {
+        account.read().flatMap { try? JSONDecoder().decode(BoxCredential.self, from: Data($0.utf8)) }
+    }
+
+    static var hasAccount: Bool { account.exists }
+    static var hasLegacyKey: Bool { productionKey.exists }
+
+    static func save(credential: BoxCredential) async -> Bool {
+        await authorization.replace(with: credential)
+    }
+
+    static func disconnect() async -> Bool {
+        await authorization.replace(with: nil)
+    }
 
     private static func keychain(for endpoint: URL?) -> KeychainKey {
         guard let endpoint else { return productionKey }
@@ -12,14 +38,31 @@ enum BoxAccount {
 
     static var hasKey: Bool { hasKey(for: nil) }
 
-    static func hasKey(for endpoint: URL?) -> Bool { keychain(for: endpoint).exists }
+    static func hasKey(for endpoint: URL?) -> Bool {
+        (endpoint == nil && hasAccount) || keychain(for: endpoint).exists
+    }
 
-    static func key(for endpoint: URL? = nil) -> String? { keychain(for: endpoint).read() }
+    static func identity(for endpoint: URL?) -> String? {
+        if endpoint == nil, let credential { return credential.connectionID.uuidString }
+        return keychain(for: endpoint).read()
+    }
+
+    static func access(for endpoint: URL?) async -> BoxAccess? {
+        if endpoint == nil { return await authorization.access() }
+        return keychain(for: endpoint).read().map { BoxAccess(identity: $0, token: $0) }
+    }
+
+    static let connectionRequired = Failure(message: "Connect Simular Box to continue.")
 
     static func save(key: String, for endpoint: URL? = nil) -> Bool { keychain(for: endpoint).save(key) }
 
     @discardableResult
     static func delete(for endpoint: URL? = nil) -> Bool { keychain(for: endpoint).delete() }
+
+    @MainActor static var installedHarnesses: [Harness] {
+        [claude == nil ? nil : .claudeCode, CodexAccount.executable == nil ? nil : .codex,
+         DeepSeekTurn.isAvailable ? .deepSeek : nil].compactMap { $0 }
+    }
 
     /// Claude Code, as installed on this Mac (the app runs it for box agents).
     static var claude: URL? {
@@ -38,11 +81,44 @@ extension BoxAccount {
         var errorDescription: String? { message }
     }
 
+    struct Computer: Equatable {
+        let name: String
+        let state: String?
+        let url: URL?
+        let creditsRemaining: Int?
+
+        var status: String? {
+            guard let state else { return nil }
+            if Self.sleepingStates.contains(state) { return "Asleep" }
+            if state == "running" || state == "awake" { return "Running" }
+            return state.capitalized
+        }
+
+        static let sleepingStates = ["hibernated", "hibernating", "stopped", "sleeping", "asleep", "suspended"]
+    }
+
+    static func defaultComputer() async throws -> Computer? {
+        let status = try await callTool("box_status", arguments: [:])
+        let name = (status["name"] ?? status["box_name"]) as? String
+        let state = (status["state"] as? String)?.lowercased()
+        let url = viewURL(from: status)
+        guard name?.isEmpty == false || url != nil ||
+              state.map({ Computer.sleepingStates.contains($0) || ["running", "awake", "starting"].contains($0) }) == true
+        else { return nil }
+        let credits = status["credits_remaining"] as? Int
+        return Computer(name: name.flatMap { $0.isEmpty ? nil : $0 } ?? "Simular Box", state: state,
+                        url: url, creditsRemaining: credits)
+    }
+
     /// The page that shows the box's screen, signed in with the user's account.
     static func viewURL(box: String?, endpoint: URL? = nil) async throws -> URL? {
         var arguments: [String: Any] = [:]
         if let box, !box.isEmpty { arguments["box"] = box }
         let status = try await callTool("box_status", arguments: arguments, endpoint: endpoint)
+        return viewURL(from: status, endpoint: endpoint)
+    }
+
+    static func viewURL(from status: [String: Any], endpoint: URL? = nil) -> URL? {
         guard let link = status["view_url"] as? String, let url = URL(string: link),
               url.scheme == "https", url.user == nil, url.password == nil
         else { return nil }
@@ -96,7 +172,7 @@ extension BoxAccount {
         let state = (try await callTool("box_status", arguments: arguments, endpoint: endpoint)["state"] as? String)?.lowercased()
         // Only a box that says it is asleep counts as asleep; an answer that can't be read is
         // treated as awake, so the screen is tried rather than hidden.
-        return !["hibernated", "hibernating", "stopped", "sleeping", "asleep", "suspended"].contains(state ?? "")
+        return !Computer.sleepingStates.contains(state ?? "")
     }
 
     /// The box's screen as a PNG or JPEG, read-only.
@@ -138,7 +214,7 @@ extension BoxAccount {
         }
     }
 
-    private static let transport = URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
+    static let transport = URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
 }
 
 /// Reuse the polling session for each endpoint while isolating it from the agent's tool catalogue.
@@ -164,7 +240,7 @@ actor BoxMCP {
     private var session: String?
     private var sessionKey: String?
     private var nextID = 1
-    private var catalogueKey: String?
+    private var catalogueIdentity: String?
     private var agentToolScopes: [String: Bool] = [:]
 
     init(endpoint: URL?) {
@@ -172,7 +248,8 @@ actor BoxMCP {
     }
 
     func call(_ name: String, arguments: [String: Any]) async throws -> [String: Any] {
-        guard let key = BoxAccount.key(for: endpoint) else { throw BoxAccount.Failure(message: "Add your Simular Box key first.") }
+        guard let access = await BoxAccount.access(for: endpoint) else { throw BoxAccount.connectionRequired }
+        let key = access.token
         do {
             return try await callOnce(name, arguments: arguments, key: key)
         } catch {
@@ -184,7 +261,8 @@ actor BoxMCP {
 
     /// Get Box's tool schemas and hide the selector, which is bound to the agent's Box by the app.
     func agentTools(box: String? = nil) async throws -> [[String: Any]] {
-        guard let key = BoxAccount.key(for: endpoint) else { throw BoxAccount.Failure(message: "Add your Simular Box key first.") }
+        guard let access = await BoxAccount.access(for: endpoint) else { throw BoxAccount.connectionRequired }
+        let key = access.token
         let definitions: [[String: Any]]
         do {
             definitions = try await listTools(key: key)
@@ -208,7 +286,7 @@ actor BoxMCP {
             tool["inputSchema"] = schema
             exposed.append(tool)
         }
-        catalogueKey = key
+        catalogueIdentity = access.identity
         agentToolScopes = scopes
         guard !exposed.isEmpty else {
             throw BoxAccount.Failure(message: "Simular Box returned no tools for this computer.")
@@ -219,9 +297,10 @@ actor BoxMCP {
     /// Run an agent action once. A timeout may happen after the Box acted, so it cannot be replayed.
     func callAgentTool(_ name: String, arguments: [String: Any], box: String?) async throws -> [String: Any] {
         try Task.checkCancellation()
-        guard let key = BoxAccount.key(for: endpoint), catalogueKey == key else {
+        guard let access = await BoxAccount.access(for: endpoint), catalogueIdentity == access.identity else {
             throw BoxAccount.Failure(message: "The Box connection changed. Start another turn to reconnect.")
         }
+        let key = access.token
         guard Box.allowsAgentTool(name), let acceptsBox = agentToolScopes[name],
               let scoped = Box.scopedAgentArguments(arguments, acceptsBox: acceptsBox, box: box) else {
             throw BoxAccount.Failure(message: "That tool isn't available for this Simular Box.")

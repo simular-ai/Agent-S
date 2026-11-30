@@ -242,6 +242,20 @@ that on This Mac it asks before an action such as opening an app.
   sharing the same Sandbox, Sai computer, or Box and check that the second
   agent waits for that computer.
 
+### Regression checks for Box sign-in
+
+- With a fresh data folder, finish the first-agent setup. In the sidebar, choose
+  **Claim**, then **Sign in to Simular Box**. Complete sign-in in the browser and
+  confirm the sidebar shows the Box reported by the server. Open the row and
+  verify it opens that Box. Check that the Dock approval count stays the same.
+- Repeat with an installed Box harness and a configured model provider. Check that the
+  first chat opens. With no compatible harness, check that the sidebar offers
+  **Install Claude Code** and creates no agent.
+- Cancel in the app and in the browser. Check that the app returns to the sign-in
+  button. Dismiss the offer and verify **Settings → Accounts** still offers sign-in
+  and the key fallback. Verify a Box agent with a custom endpoint still uses its
+  saved endpoint key.
+
 ## Publishing
 
 The bundle identifier is `ai.simular.agent-s`. The full macOS app is intended for

@@ -98,10 +98,10 @@ final class DeepSeekTurn {
         let configuration: DeepSeekRuntime.Configuration
         switch target {
         case let .box(boxName, endpoint):
-            guard let key = BoxAccount.key(for: endpoint) else {
-                throw BoxAccount.Failure(message: "Add your Simular Box key first.")
+            guard let access = await BoxAccount.access(for: endpoint) else {
+                throw BoxAccount.connectionRequired
             }
-            let credential = SHA256.hash(data: Data(key.utf8))
+            let credential = SHA256.hash(data: Data(access.identity.utf8))
             configuration = .init(target: .box(boxName, endpoint: endpoint, credential: credential),
                                   installation: installation, model: model,
                                   modelURL: modelURL.absoluteString, apiKey: apiKey,

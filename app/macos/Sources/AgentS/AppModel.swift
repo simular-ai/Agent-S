@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import Combine
 import AgentSCore
 
 /// The app's state and the order things happen in: prepare the guest, boot it, find it, relay
@@ -254,6 +255,17 @@ final class AppModel: ObservableObject {
         set { update { $0.boxName = newValue.trimmingCharacters(in: .whitespaces).isEmpty ? nil : newValue } }
     }
     @Published private(set) var hasBoxKey = BoxAccount.hasKey
+    @Published private(set) var hasBoxAccount = BoxAccount.hasAccount
+    @Published private(set) var isSigningIntoBox = false
+    @Published private(set) var boxSignInError: String?
+    @Published private(set) var boxNeedsReconnect = false
+    @Published private(set) var boxComputer: BoxAccount.Computer?
+    @Published private(set) var boxStatusChecked = false
+    @Published private(set) var boxSetupPending = UserDefaults.standard.bool(forKey: "BoxFirstChatPending") {
+        didSet { UserDefaults.standard.set(boxSetupPending, forKey: "BoxFirstChatPending") }
+    }
+    private var boxSignIn: Task<Void, Never>?
+    private var boxReconnectObserver: AnyCancellable?
     @Published private var boxKeyRevisions: [URL: Int] = [:]
     var boxKeyRevision: Int { boxKeyRevision(for: agent.config.boxEndpoint) }
     var hasSelectedBoxKey: Bool { hasBoxKey(for: agent.config) }
@@ -285,17 +297,106 @@ final class AppModel: ObservableObject {
     func saveBoxKey(_ key: String) -> Bool {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, BoxAccount.save(key: trimmed) else { return false }
-        hasBoxKey = true
-        boxKeyRevisions[AgentEndpoint.boxDefault, default: 0] += 1
-        resetCloudApprovals(for: .box, endpoint: nil)
+        boxNeedsReconnect = false
+        boxConnectionChanged()
         return true
     }
 
     func removeBoxKey() {
-        BoxAccount.delete()
-        hasBoxKey = false
+        if BoxAccount.delete() { boxConnectionChanged() }
+    }
+
+    func signIntoBox(claim: Bool) {
+        guard boxSignIn == nil, !hasBoxAccount else { return }
+        isSigningIntoBox = true
+        boxSignInError = nil
+        boxSignIn = Task { @MainActor in
+            defer {
+                isSigningIntoBox = false
+                boxSignIn = nil
+            }
+            do {
+                let credential = try await BoxOAuth.signIn()
+                try Task.checkCancellation()
+                guard await BoxAccount.save(credential: credential) else {
+                    try Task.checkCancellation()
+                    throw BoxAccount.Failure(message: "Couldn’t save your Simular Box sign-in in Keychain.")
+                }
+                if claim { boxSetupPending = true }
+                boxNeedsReconnect = false
+                boxConnectionChanged()
+            } catch {
+                if !Task.isCancelled, !(error is CancellationError) {
+                    boxSignInError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func cancelBoxSignIn() { boxSignIn?.cancel() }
+
+    func disconnectBoxAccount() async {
+        guard await BoxAccount.disconnect() else {
+            boxSignInError = "Couldn’t remove the Simular Box sign-in from Keychain."
+            return
+        }
+        boxSetupPending = false
+        boxSignInError = nil
+        boxNeedsReconnect = false
+        boxConnectionChanged()
+    }
+
+    func dismissBoxReconnect() { boxNeedsReconnect = false }
+
+    func continueBoxSetup() { boxSetupPending = true }
+
+    private func boxConnectionChanged() {
+        hasBoxAccount = BoxAccount.hasAccount
+        hasBoxKey = BoxAccount.hasKey
         boxKeyRevisions[AgentEndpoint.boxDefault, default: 0] += 1
+        boxComputer = nil
+        boxStatusChecked = false
         resetCloudApprovals(for: .box, endpoint: nil)
+    }
+
+    func watchBoxComputer() async {
+        let revision = boxKeyRevision(for: nil)
+        while hasBoxKey, !Task.isCancelled {
+            do {
+                let computer = try await BoxAccount.defaultComputer()
+                guard !Task.isCancelled, revision == boxKeyRevision(for: nil) else { return }
+                boxComputer = computer
+            } catch {
+                guard !Task.isCancelled, revision == boxKeyRevision(for: nil) else { return }
+            }
+            boxStatusChecked = true
+            try? await Task.sleep(for: .seconds(15))
+        }
+    }
+
+    func openBoxAgent(using harness: Harness) throws {
+        guard boxComputer != nil, BoxAccount.installedHarnesses.contains(harness) else { return }
+        if let existing = agents.first(where: {
+            $0.config.computer == .box && $0.config.endpoint == nil && $0.config.boxName == nil && $0.config.harness == harness
+        }) {
+            select(existing)
+        } else {
+            let provider: ModelProvider
+            switch harness {
+            case .claudeCode: provider = .claudeAccount
+            case .codex: provider = .codexAccount
+            case .deepSeek:
+                guard hasOpenRouterKey else {
+                    throw BoxAccount.Failure(message: "Connect OpenRouter in Settings to use DeepSeek on your Box.")
+                }
+                provider = .openRouter
+            case .sai: return
+            }
+            try createAgent(AgentConfig(name: "Box Agent", privacy: .remote, harness: harness,
+                                        provider: provider, ollamaModel: Self.defaultAgentModel,
+                                        openRouterModel: OpenRouter.suggested[0], cloudComputer: .box))
+        }
+        boxSetupPending = false
     }
 
     /// Manage credentials for a custom endpoint from the selected agent's settings.
@@ -1048,6 +1149,13 @@ final class AppModel: ObservableObject {
             self?.runtimeSession(id: agentID)?.recordOpenRouterSpend(amount)
         }
         taskChats.attach(to: self)
+        boxReconnectObserver = NotificationCenter.default.publisher(for: BoxAccount.reconnectNeeded)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, !BoxAccount.hasAccount else { return }
+                self.boxNeedsReconnect = true
+                self.boxConnectionChanged()
+            }
     }
 
     var shell: GuestShell { GuestShell(files: files, mac: vm.macAddress, forwardedSSHPort: vm.forwardedSSHPort) }
@@ -1406,6 +1514,7 @@ final class AppModel: ObservableObject {
         macTurnPanel.suppressAutomaticChatRestoration()
         cancelSandboxStartup()
         accountSignIns.values.forEach { $0.cancel() }
+        cancelBoxSignIn()
         handoffDraftTasks.values.forEach { $0.cancel() }
         handoffDraftTasks.removeAll()
         handoffs.removeAll()
@@ -2847,10 +2956,10 @@ final class AppModel: ObservableObject {
         let resolveLimits = modelLimitResolver(for: session, proxyToken: apiKey)
         switch config.harness {
         case .claudeCode:
-            guard let claude = BoxAccount.claude, let boxToken = BoxAccount.key(for: config.boxEndpoint) else { return false }
+            guard let claude = BoxAccount.claude else { return false }
             let command = BoxClaudeCommand(prompt: prompt, resume: nil, model: model, provider: config.provider, apiKey: apiKey,
                                            boxName: config.boxName, baseURL: baseURL, boxEndpoint: config.boxEndpoint)
-            session.sendOnBox(prompt, command: command, claude: claude, boxToken: boxToken, dataFolder: files.root,
+            session.sendOnBox(prompt, command: command, claude: claude, dataFolder: files.root,
                               memoryRoute: memoryRoute, verifyRoute: verifyRoute, resolveModelLimits: resolveLimits)
         case .codex:
             session.sendWithCodex(prompt, dataFolder: files.root, model: model, baseURL: baseURL, apiKey: apiKey,

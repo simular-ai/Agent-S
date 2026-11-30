@@ -86,9 +86,11 @@ struct KeychainKey {
     func delete() -> Bool {
         Self.lock.lock()
         defer { Self.lock.unlock() }
-        Self.cache[name] = .some(nil)
-        let removed = Self.delete(service: name)
-        return legacyService.map { Self.delete(service: $0) } == true || removed
+        let current = Self.remove(service: name)
+        let legacy = legacyService.map { Self.remove(service: $0) } ?? errSecItemNotFound
+        let finished = [current, legacy].allSatisfy { $0 == errSecSuccess || $0 == errSecItemNotFound }
+        if finished { Self.cache[name] = .some(nil) }
+        return finished
     }
 
     private static func read(service: String) -> String? {
@@ -103,6 +105,10 @@ struct KeychainKey {
 
     @discardableResult
     private static func delete(service: String) -> Bool {
-        SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service] as CFDictionary) == errSecSuccess
+        remove(service: service) == errSecSuccess
+    }
+
+    private static func remove(service: String) -> OSStatus {
+        SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service] as CFDictionary)
     }
 }
