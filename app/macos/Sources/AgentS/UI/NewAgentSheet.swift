@@ -152,7 +152,7 @@ struct NewAgentSheet: View {
                         TextEditor(text: $handoffText)
                             .font(.callout)
                             .frame(minHeight: 120)
-                        Text("The selected cloud agent receives this brief. Your local chat and files stay here.")
+                        Text("The selected cloud agent receives this brief. Your local chat and files stay here, and any active local run keeps going.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }

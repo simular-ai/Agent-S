@@ -3,6 +3,7 @@ import CoreFoundation
 import Combine
 import Darwin
 import Foundation
+import os
 import AgentSCore
 
 /// App Server owns the ChatGPT login in a profile dedicated to Agent S.
@@ -540,6 +541,7 @@ final class CodexPermissionSession {
 /// Runs one Codex turn and handles requests from its execution environment.
 @MainActor
 final class CodexAccountTurn {
+    private static let log = Logger(subsystem: "ai.simular.agent-s", category: "CodexFilesystemApproval")
     private var connection: CodexConnection?
     private var steering: (threadID: String, turnID: String, setReady: (Bool) -> Void)?
     private let macCommand = HarnessMacCommand()
@@ -780,15 +782,8 @@ final class CodexAccountTurn {
                 } else if method == "item/permissions/requestApproval" {
                     guard let id = ApprovalRequestID(requestID), workspaceApprovals.insert(id).inserted else { continue }
                     let request = CodexFilesystemRequest(params)
-                    var scope: CodexFilesystemRequest.Scope?
-                    if let request, let workspace, let filesystemAccess,
-                       params["threadId"] as? String == thread.id, params["turnId"] as? String == turnID,
-                       params["environmentId"] as? String == "local",
-                       let itemID = params["itemId"] as? String, !itemID.isEmpty,
-                       let cwd = Workspace.absolutePath(params["cwd"]), cwd == workspace.path || cwd.hasPrefix(workspace.path + "/"),
-                       let decision = await filesystemAccess.approve(request), request.pathsStillMatch {
-                        scope = decision
-                    }
+                    let scope = await filesystemApprovalScope(request, params: params, threadID: thread.id, turnID: turnID,
+                                                              workspace: workspace, filesystemAccess: filesystemAccess)
                     try checkRunning()
                     let result = request?.response(scope: scope) ?? ["permissions": [:], "scope": "turn"]
                     try connection.write(["id": requestID, "result": result])
@@ -867,6 +862,33 @@ final class CodexAccountTurn {
             default: break
             }
         }
+    }
+
+    private func filesystemApprovalScope(_ request: CodexFilesystemRequest?, params: [String: Any],
+                                         threadID: String, turnID: String, workspace: Workspace?,
+                                         filesystemAccess: FilesystemAccess?) async -> CodexFilesystemRequest.Scope? {
+        guard let workspace, let filesystemAccess else {
+            Self.log.notice("Rejected filesystem approval request outside a Mac workspace.")
+            return nil
+        }
+        if let rejection = CodexFilesystemRequest.localContextRejection(params, threadID: threadID, turnID: turnID,
+                                                                      workspacePath: workspace.path) {
+            Self.log.notice("Rejected filesystem approval request, invalid \(rejection.rawValue, privacy: .public).")
+            return nil
+        }
+        guard let request else {
+            Self.log.notice("Filesystem approval request contained no supported paths.")
+            return nil
+        }
+        guard let scope = await filesystemAccess.approve(request) else {
+            Self.log.notice("Filesystem approval ended without a grant.")
+            return nil
+        }
+        guard request.pathsStillMatch else {
+            Self.log.notice("Filesystem approval paths changed during approval.")
+            return nil
+        }
+        return scope
     }
 
     private func openThread(_ connection: CodexConnection, resume: String?, work: URL,
