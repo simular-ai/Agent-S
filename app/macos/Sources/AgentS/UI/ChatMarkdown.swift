@@ -1,3 +1,4 @@
+import AgentSCore
 import AppKit
 import struct Markdown.Document
 import struct Markdown.HTMLBlock
@@ -22,16 +23,19 @@ struct ChatMarkdown: View {
     private var fallbackText: AttributedString {
         var content = (try? AttributedString(markdown: markdown,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(markdown)
-        guard let mentionRanges else { return content }
-        for mention in mentionRanges(String(content.characters)) {
-            guard let range = Range(mention, in: content) else { continue }
-            for run in Array(content[range].runs) where run.link == nil && run.inlinePresentationIntent?.contains(.code) != true {
-                var style = run.inlinePresentationIntent ?? []
-                style.insert(.stronglyEmphasized)
-                content[run.range].inlinePresentationIntent = style
+        if let mentionRanges {
+            for mention in mentionRanges(String(content.characters)) {
+                guard let range = Range(mention, in: content) else { continue }
+                for run in Array(content[range].runs) where run.link == nil && run.inlinePresentationIntent?.contains(.code) != true {
+                    var style = run.inlinePresentationIntent ?? []
+                    style.insert(.stronglyEmphasized)
+                    content[run.range].inlinePresentationIntent = style
+                }
             }
         }
-        return content
+        // This path renders an AttributedString; the helper links the bare addresses in its prose
+        // and leaves an existing link's destination and any inline code alone.
+        return ChatURLDetector.addingLinks(to: content)
     }
 
     private func formattedReply(_ blocks: [MarkdownBlock]) -> some View {
@@ -154,33 +158,61 @@ private extension MarkdownBlock {
 }
 
 private extension MarkdownInline {
-    func forChat(mentionRanges: ((String) -> [Range<String.Index>])?) -> [Self] {
+    /// `linkifying` is false for the text inside a markdown link: the link already has its own
+    /// destination, and a bare address shown as its label must not replace it.
+    func forChat(mentionRanges: ((String) -> [Range<String.Index>])?, linkifying: Bool = true) -> [Self] {
         switch self {
         case .softBreak:
             return [.hardBreak]
         case let .image(_, alt, _):
             return [.text(alt.isEmpty ? "[Image]" : "[Image: \(alt)]")]
         case let .emphasis(inlines):
-            return [.emphasis(inlines.flatMap { $0.forChat(mentionRanges: mentionRanges) })]
+            return [.emphasis(inlines.flatMap { $0.forChat(mentionRanges: mentionRanges, linkifying: linkifying) })]
         case let .strong(inlines):
-            return [.strong(inlines.flatMap { $0.forChat(mentionRanges: nil) })]
+            return [.strong(inlines.flatMap { $0.forChat(mentionRanges: nil, linkifying: linkifying) })]
         case let .strikethrough(inlines):
-            return [.strikethrough(inlines.flatMap { $0.forChat(mentionRanges: mentionRanges) })]
+            return [.strikethrough(inlines.flatMap { $0.forChat(mentionRanges: mentionRanges, linkifying: linkifying) })]
         case let .link(destination, title, inlines):
-            return [.link(destination: destination, title: title, content: inlines.flatMap { $0.forChat(mentionRanges: nil) })]
+            return [.link(
+                destination: destination,
+                title: title,
+                content: inlines.flatMap { $0.forChat(mentionRanges: nil, linkifying: false) }
+            )]
         case let .text(text):
-            guard let mentionRanges, text.contains("@") else { return [self] }
+            guard linkifying else { return [.text(text)] }
+            // A model writes most of its links as a bare address, which markdown keeps as text.
+            let mentions = mentionRanges.flatMap { text.contains("@") ? $0(text) : [] } ?? []
             var inlines: [Self] = []
             var start = text.startIndex
-            for mention in mentionRanges(text) where mention.lowerBound >= start {
-                if start < mention.lowerBound { inlines.append(.text(String(text[start..<mention.lowerBound]))) }
+            for mention in mentions where mention.lowerBound >= start {
+                if start < mention.lowerBound { inlines += Self.linkified(String(text[start..<mention.lowerBound])) }
                 inlines.append(.strong([.text(String(text[mention]))]))
                 start = mention.upperBound
             }
-            if start < text.endIndex { inlines.append(.text(String(text[start...]))) }
+            if start < text.endIndex { inlines += Self.linkified(String(text[start...])) }
             return inlines
         case .code, .inlineMath, .hardBreak:
             return [self]
         }
+    }
+
+    /// `text` with each bare web address made into a link that shows the address as its own label.
+    private static func linkified(_ text: String) -> [MarkdownInline] {
+        let addresses = ChatURLDetector.ranges(in: text)
+        guard !addresses.isEmpty else { return text.isEmpty ? [] : [.text(text)] }
+        var inlines: [MarkdownInline] = []
+        var start = text.startIndex
+        for address in addresses {
+            if start < address.lowerBound { inlines.append(.text(String(text[start..<address.lowerBound]))) }
+            let label = String(text[address])
+            if let url = URL(string: ChatURLDetector.destination(for: label)) {
+                inlines.append(.link(destination: url.absoluteString, title: nil, content: [.text(label)]))
+            } else {
+                inlines.append(.text(label))
+            }
+            start = address.upperBound
+        }
+        if start < text.endIndex { inlines.append(.text(String(text[start...]))) }
+        return inlines
     }
 }
