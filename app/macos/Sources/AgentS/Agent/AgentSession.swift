@@ -14,6 +14,7 @@ struct AgentConfig: Codable, Identifiable, Equatable {
         }
         let allowed = Harness.allowed(in: privacy, computer: config.computer)
         if !allowed.contains(config.harness) { config.harness = allowed[0] }
+        if config.privacy != .thisMac || config.harness != .codex { config.codexWorkspacePath = nil }
         if let provider = ModelProvider.fitting(config.provider, in: privacy, harness: config.harness, computer: config.computer) {
             config.provider = provider
         }
@@ -27,6 +28,10 @@ struct AgentConfig: Codable, Identifiable, Equatable {
     }
 
     var usesLocalComputer: Bool { privacy.usesLocalComputer }
+    var codexWorkspaceURL: URL? {
+        guard privacy == .thisMac, harness == .codex, let codexWorkspacePath else { return nil }
+        return URL(fileURLWithPath: codexWorkspacePath, isDirectory: true)
+    }
     var saiEndpoint: URL { endpoint.flatMap(URL.init(string:)) ?? AgentEndpoint.saiDefault }
     var boxEndpoint: URL? { endpoint.flatMap(URL.init(string:)) }
 
@@ -48,6 +53,7 @@ struct AgentConfig: Codable, Identifiable, Equatable {
     var boxName: String?
     var endpoint: String?
     var customModel: OpenAICompatibleModel?
+    var codexWorkspacePath: String? = nil
     var autoApproveActions: Bool? = nil
     // Older sandbox chats start on Send. Only a sandbox-specific choice changes that default.
     var askBeforeSandboxRuns: Bool? = nil
@@ -119,6 +125,7 @@ struct ChatItem: Identifiable, Equatable, Codable {
     var isSteering: Bool? = nil
     var approvalTitle: String? = nil
     var isTaskApproval: Bool? = nil
+    var requiresIndividualApproval: Bool? = nil
     var handoffLabel: String? = nil
     var handoffSender: HandoffSender? = nil
     var handoffShare: HandoffShare? = nil
@@ -1213,7 +1220,7 @@ final class AgentSession: ObservableObject, Identifiable {
             else { config.autoApproveActions = enabled }
         }
         guard enabled, isRunning, !isStopping else { return }
-        for item in pendingMacApprovals {
+        for item in pendingMacApprovals where item.requiresIndividualApproval != true {
             if case let .approval(id, false, _, nil) = item.kind {
                 answer(approval: id, with: "approve")
             }
@@ -1221,10 +1228,10 @@ final class AgentSession: ObservableObject, Identifiable {
     }
 
     /// Shows the command and waits for approval unless the person opted into automatic approval.
-    private func requestMacCommandApproval(_ command: String) async -> Bool {
+    private func requestMacCommandApproval(_ command: String, requiresIndividualApproval: Bool = false) async -> Bool {
         let approvalTurn = turn
         guard await waitForMacControl(turn: approvalTurn) else { return false }
-        let needsApproval = !autoApproveActions && !allowRestOfTurn
+        let needsApproval = requiresIndividualApproval || (!autoApproveActions && !allowRestOfTurn)
         if MacAgent.isUICommand(tool: "Bash", input: ["command": command], macToolPath: MacAccess.macTool) {
             onMacUIActivity?(self, needsApproval)
         }
@@ -1233,20 +1240,24 @@ final class AgentSession: ObservableObject, Identifiable {
             if autoApproveActions || allowRestOfTurn { return true }
         }
         let title = ToolActivity.title(tool: "mac", summary: command)
-        let text = "Run on this Mac:\n\(command)"
-        guard await requestLocalApproval(turn: approvalTurn, title: title, text: text) else { return false }
+        let text = requiresIndividualApproval
+            ? "Run this command on your Mac outside the Codex workspace sandbox?\n\n\(command)"
+            : "Run on this Mac:\n\(command)"
+        guard await requestLocalApproval(turn: approvalTurn, title: title, text: text,
+                                         requiresIndividualApproval: requiresIndividualApproval) else { return false }
         return await waitForMacControl(turn: approvalTurn)
     }
 
     private func requestLocalApproval(turn expectedTurn: String, title: String?, text: String,
-                                      isTaskApproval: Bool = false) async -> Bool {
+                                      isTaskApproval: Bool = false, requiresIndividualApproval: Bool = false) async -> Bool {
         let id = UUID().uuidString
         let approved = await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
                 guard isLiveTurn(expectedTurn) else { continuation.resume(returning: false); return }
                 pendingApprovals[id] = continuation
                 items.append(ChatItem(id: "approval/\(id)", kind: .approval(id: id, linkOnly: false, url: nil, answer: nil),
-                                      text: text, approvalTitle: title, isTaskApproval: isTaskApproval ? true : nil))
+                                      text: text, approvalTitle: title, isTaskApproval: isTaskApproval ? true : nil,
+                                      requiresIndividualApproval: requiresIndividualApproval ? true : nil))
             }
         } onCancel: {
             Task { @MainActor [weak self] in
@@ -1455,12 +1466,18 @@ final class AgentSession: ObservableObject, Identifiable {
                                           modelLimits: limits,
                                           onSteeringReady: readiness, onEvent: onEvent)
             } else {
+                let workspace = try config.codexWorkspacePath.map(CodexWorkspace.verify)
                 try await runner.run(prompt: promptForModel, resume: resume, dataFolder: dataFolder, agentID: config.id,
                                      model: model, provider: config.provider, baseURL: baseURL, apiKey: apiKey,
-                                     modelLimits: limits,
+                                     modelLimits: limits, workspace: workspace,
                                      approve: { command in
                     guard let self else { return false }
-                    return await self.requestMacCommandApproval(command)
+                    return await self.requestMacCommandApproval(command, requiresIndividualApproval: workspace != nil)
+                }, approveWorkspaceAction: { detail in
+                    guard let self, let workspace, (try? CodexWorkspace.verify(workspace.path)) != nil else { return false }
+                    let approved = await self.requestLocalApproval(turn: self.turn, title: "Codex requests extra access",
+                                                                   text: detail, requiresIndividualApproval: true)
+                    return approved && (try? CodexWorkspace.verify(workspace.path)) != nil
                 }, onSteeringReady: readiness, onEvent: onEvent)
             }
         }
@@ -1701,11 +1718,12 @@ final class AgentSession: ObservableObject, Identifiable {
               case let .approval(_, linkOnly, url, nil) = items[index].kind else { return }
         // A step on this Mac, waiting in the hook.
         if let continuation = pendingApprovals.removeValue(forKey: id) {
-            items[index].kind = .approval(id: id, linkOnly: linkOnly, url: url, answer: response)
-            if response == "approve_for_task", config.privacy == .thisMac, items[index].isTaskApproval != true {
+            let decision = items[index].requiresIndividualApproval == true && response != "approve" ? "deny" : response
+            items[index].kind = .approval(id: id, linkOnly: linkOnly, url: url, answer: decision)
+            if decision == "approve_for_task", config.privacy == .thisMac, items[index].isTaskApproval != true {
                 allowRestOfTurn = true
             }
-            continuation.resume(returning: response != "deny")
+            continuation.resume(returning: decision != "deny")
             return
         }
         guard config.harness == .sai, !isStopping, !linkOnly, let apiKey = activeSaiAPIKey, let endpoint = activeSaiEndpoint,

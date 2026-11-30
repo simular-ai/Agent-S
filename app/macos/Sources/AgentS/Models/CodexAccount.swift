@@ -1,4 +1,5 @@
 import AppKit
+import CoreFoundation
 import Darwin
 import Foundation
 import AgentSCore
@@ -181,7 +182,8 @@ enum CodexAccount {
         return HarnessAccountPlan(provider: .codexAccount, reportedPlan: account["planType"] as? String)
     }
 
-    fileprivate static func connect(dataFolder: URL, inference: CodexInference = .account) throws -> CodexConnection {
+    fileprivate static func connect(dataFolder: URL, inference: CodexInference = .account,
+                                    usesWorkspace: Bool = false) throws -> CodexConnection {
         guard let executable else { throw CodexFailure("Install Codex on this Mac to use this harness.") }
         let profile = dataFolder.appendingPathComponent(inference.profile, isDirectory: true)
         let home = profile.appendingPathComponent("home", isDirectory: true)
@@ -189,7 +191,8 @@ enum CodexAccount {
         for directory in [profile, home] {
             try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         }
-        return try CodexConnection(executable: executable, profile: profile, home: home, inference: inference)
+        return try CodexConnection(executable: executable, profile: profile, home: home, inference: inference,
+                                   usesWorkspace: usesWorkspace)
     }
 }
 
@@ -274,17 +277,33 @@ private final class CodexConnection {
     private var lastID = 0
     private var closed = false
 
-    convenience init(executable: URL, profile: URL, home: URL, inference: CodexInference) throws {
+    convenience init(executable: URL, profile: URL, home: URL, inference: CodexInference,
+                     usesWorkspace: Bool) throws {
         let process = Process()
         process.executableURL = executable
-        process.arguments = [
+        var arguments = [
             "app-server", "--listen", "stdio://",
             "-c", "web_search=\"disabled\"",
             "-c", "mcp_servers={}",
-            "--disable", "shell_tool", "--disable", "hooks", "--disable", "apps",
+            usesWorkspace ? "--enable" : "--disable", "shell_tool", "--disable", "hooks", "--disable", "apps",
             "--disable", "plugins", "--disable", "remote_plugin", "--disable", "multi_agent_v2",
-            "--disable", "code_mode", "--disable", "request_permissions_tool",
-        ] + inference.options
+            usesWorkspace ? "--enable" : "--disable", "code_mode", "--disable", "request_permissions_tool",
+        ]
+        if usesWorkspace {
+            arguments += [
+                "--disable", "exec_permission_approvals", "--disable", "unified_exec_tty",
+                "--disable", "shell_snapshot", "--disable", "shell_snapshot_v2",
+                "-c", "allow_login_shell=false",
+                "-c", "sandbox_workspace_write.network_access=false",
+                "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+                "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
+                "-c", "sandbox_workspace_write.writable_roots=[]",
+                "-c", "shell_environment_policy.inherit=\"core\"",
+                "-c", "shell_environment_policy.exclude=[\"AGENT_S_PROXY_KEY\",\"CODEX_HOME\"]",
+                "-c", "shell_environment_policy.set.PATH=\"/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\"",
+            ]
+        }
+        process.arguments = arguments + inference.options
         let environment = [
             "CODEX_HOME": profile.path, "HOME": home.path,
             "PATH": "\(executable.deletingLastPathComponent().path):/usr/bin:/bin:/usr/sbin:/sbin",
@@ -331,11 +350,21 @@ private final class CodexConnection {
         }
     }
 
-    func initialize() async throws {
-        _ = try await request("initialize", [
+    func initialize(requiresWorkspaceSandbox: Bool = false) async throws {
+        let response = try await request("initialize", [
             "clientInfo": ["name": "agent_s", "title": "Agent S", "version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"],
             "capabilities": ["experimentalApi": true, "requestAttestation": false],
         ])
+        if requiresWorkspaceSandbox {
+            // Older macOS Code Mode builds can ignore the command network sandbox.
+            let product = (response["userAgent"] as? String)?.split(separator: " ").first
+            let version = product?.split(separator: "/", maxSplits: 1).dropFirst().first
+            let parts = version?.split(separator: ".", omittingEmptySubsequences: false).compactMap { Int($0) } ?? []
+            guard parts.count == 3, parts.allSatisfy({ $0 >= 0 }),
+                  !parts.lexicographicallyPrecedes([0, 172, 0]) else {
+                throw CodexFailure("Update Codex to 0.172.0 or later to use a workspace on this Mac.")
+            }
+        }
         try write(["method": "initialized"])
     }
 
@@ -420,7 +449,7 @@ private final class CodexConnection {
     }
 }
 
-/// App Server gets no execution environment. Agent S dispatches the tools for the selected computer.
+/// Agent S supplies a local execution environment only for an explicitly selected workspace.
 @MainActor
 final class CodexAccountTurn {
     private var connection: CodexConnection?
@@ -428,9 +457,98 @@ final class CodexAccountTurn {
     private let macCommand = HarnessMacCommand()
     private var stopped = false
 
+    private struct Workspace {
+        let directory: URL
+        let approve: (String) async -> Bool
+
+        var path: String { directory.path }
+        var environments: [[String: Any]] {
+            [["environmentId": "local", "cwd": path, "runtimeWorkspaceRoots": [path]]]
+        }
+        var sandbox: [String: Any] {
+            ["type": "workspaceWrite", "writableRoots": [], "networkAccess": false,
+             "excludeTmpdirEnvVar": true, "excludeSlashTmp": true]
+        }
+
+        func matchesPolicy(_ response: [String: Any], sandboxKey: String = "sandbox") -> Bool {
+            guard response["approvalPolicy"] as? String == "on-request",
+                  response["approvalsReviewer"] as? String == "user",
+                  Self.absolutePath(response["cwd"]) == path,
+                  let sandbox = response[sandboxKey] as? [String: Any],
+                  sandbox["type"] as? String == "workspaceWrite", sandbox["networkAccess"] as? Bool == false,
+                  sandbox["excludeTmpdirEnvVar"] as? Bool == true, sandbox["excludeSlashTmp"] as? Bool == true,
+                  let writableRoots = sandbox["writableRoots"] as? [String],
+                  writableRoots.allSatisfy({ Self.absolutePath($0) == path }) else { return false }
+            if let roots = response["runtimeWorkspaceRoots"] {
+                guard let roots = roots as? [String], roots.count == 1, Self.absolutePath(roots[0]) == path else { return false }
+            }
+            return true
+        }
+
+        func matchesEnvironment(_ value: Any?) -> Bool {
+            guard let environments = value as? [[String: Any]], environments.count == 1,
+                  let local = environments.first, local["environmentId"] as? String == "local",
+                  Self.absolutePath(local["cwd"]) == path,
+                  let roots = local["runtimeWorkspaceRoots"] as? [String], roots.count == 1 else { return false }
+            return Self.absolutePath(roots[0]) == path
+        }
+
+        func commandApproval(_ params: [String: Any]) -> String? {
+            guard params["kind"] == nil || params["kind"] as? String == "command",
+                  params["environmentId"] == nil || params["environmentId"] is NSNull ||
+                    params["environmentId"] as? String == "local",
+                  params["additionalPermissions"] == nil || params["additionalPermissions"] is NSNull,
+                  params["networkApprovalContext"] == nil || params["networkApprovalContext"] is NSNull,
+                  params["proposedNetworkPolicyAmendments"] == nil || params["proposedNetworkPolicyAmendments"] is NSNull ||
+                    (params["proposedNetworkPolicyAmendments"] as? [Any])?.isEmpty == true,
+                  let itemID = params["itemId"] as? String, !itemID.isEmpty,
+                  let cwd = Self.absolutePath(params["cwd"]), cwd == path || cwd.hasPrefix(path + "/"),
+                  !cwd.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+                  let command = params["command"] as? String, command.utf8.count <= 16_384,
+                  command.contains(where: { !$0.isWhitespace }),
+                  !command.unicodeScalars.contains(where: {
+                      CharacterSet.controlCharacters.contains($0) && $0 != "\n" && $0 != "\t"
+                  }) else { return nil }
+            if let decisions = params["availableDecisions"], !(decisions is NSNull) {
+                guard let decisions = decisions as? [Any], decisions.contains(where: { ($0 as? String) == "accept" })
+                else { return nil }
+            }
+            return """
+            Run this command once outside the Codex workspace sandbox? It can use your Mac account’s file and network access.
+
+            Working folder
+            \(cwd)
+
+            \(command)
+            """
+        }
+
+        static func absolutePath(_ value: Any?) -> String? {
+            guard let path = value as? String, path.hasPrefix("/") else { return nil }
+            return URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+        }
+    }
+
+    private enum ApprovalRequestID: Hashable {
+        case number(Int64)
+        case text(String)
+
+        init?(_ value: Any) {
+            if let string = value as? String, !string.isEmpty { self = .text(string) }
+            else if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                    let integer = value as? Int64 { self = .number(integer) }
+            else { return nil }
+        }
+    }
+
     private enum Target {
-        case mac(approve: (String) async -> Bool)
+        case mac(approve: (String) async -> Bool, workspace: Workspace?)
         case box(CodexBoxTools)
+
+        var workspace: Workspace? {
+            if case let .mac(_, workspace) = self { return workspace }
+            return nil
+        }
 
         var workFolder: String {
             switch self {
@@ -442,13 +560,23 @@ final class CodexAccountTurn {
 
     func run(prompt: String, resume: String?, dataFolder: URL, agentID: UUID,
              model: String = "", provider: ModelProvider = .codexAccount, baseURL: String = "", apiKey: String = "",
-             modelLimits: ModelTokenLimits? = nil,
-             approve: @escaping (String) async -> Bool, onSteeringReady: @escaping (Bool) -> Void = { _ in },
+             modelLimits: ModelTokenLimits? = nil, workspace: URL? = nil,
+             approve: @escaping (String) async -> Bool,
+             approveWorkspaceAction: @escaping (String) async -> Bool = { _ in false },
+             onSteeringReady: @escaping (Bool) -> Void = { _ in },
              onEvent: @escaping (ClaudeEvent) -> Void) async throws {
         let inference = try CodexInference(provider: provider, baseURL: baseURL, model: model, apiKey: apiKey,
                                            modelLimits: modelLimits)
+        let selected = try workspace.map { directory in
+            guard directory.isFileURL, Workspace.absolutePath(directory.path) == directory.path,
+                  try directory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
+                throw CodexFailure("The selected Codex workspace is unavailable. Choose it again in Agent Settings.")
+            }
+            return Workspace(directory: directory, approve: approveWorkspaceAction)
+        }
         try await run(prompt: prompt, resume: resume, dataFolder: dataFolder, agentID: agentID,
-                      inference: inference, target: .mac(approve: approve), onSteeringReady: onSteeringReady, onEvent: onEvent)
+                      inference: inference, target: .mac(approve: approve, workspace: selected),
+                      onSteeringReady: onSteeringReady, onEvent: onEvent)
     }
 
     func runOnBox(prompt: String, resume: String?, dataFolder: URL, agentID: UUID,
@@ -468,19 +596,24 @@ final class CodexAccountTurn {
                      inference: CodexInference, target: Target, onSteeringReady: @escaping (Bool) -> Void,
                      onEvent: (ClaudeEvent) -> Void) async throws {
         try checkRunning()
-        let connection = try CodexAccount.connect(dataFolder: dataFolder, inference: inference)
+        let workspace = target.workspace
+        let connection = try CodexAccount.connect(dataFolder: dataFolder, inference: inference, usesWorkspace: workspace != nil)
         self.connection = connection
         defer {
             clearSteering()
             connection.close()
         }
-        try await connection.initialize()
+        try await connection.initialize(requiresWorkspaceSandbox: workspace != nil)
         if case .account = inference, try await CodexAccount.accountPlan(on: connection) == nil {
             throw CodexFailure("Sign in to Codex in Agent Settings.")
         }
 
-        let work = dataFolder.appendingPathComponent("\(target.workFolder)/\(agentID.uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let work: URL
+        if let workspace { work = workspace.directory }
+        else {
+            work = dataFolder.appendingPathComponent("\(target.workFolder)/\(agentID.uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        }
         let thread = try await openThread(connection, resume: resume, work: work, inference: inference, target: target)
         var turnParams: [String: Any] = [
             "threadId": thread.id,
@@ -488,6 +621,17 @@ final class CodexAccountTurn {
             "environments": [], "approvalPolicy": "never",
             "sandboxPolicy": ["type": "readOnly", "networkAccess": false],
         ]
+        if let workspace {
+            guard Workspace.absolutePath(workspace.path) == workspace.path else {
+                throw CodexFailure("The selected Codex workspace changed. Choose it again in Agent Settings.")
+            }
+            turnParams["cwd"] = workspace.path
+            turnParams["runtimeWorkspaceRoots"] = [workspace.path]
+            turnParams["environments"] = workspace.environments
+            turnParams["approvalPolicy"] = "on-request"
+            turnParams["approvalsReviewer"] = "user"
+            turnParams["sandboxPolicy"] = workspace.sandbox
+        }
         if let model = inference.model { turnParams["model"] = model }
         let result = try await connection.request("turn/start", turnParams)
         guard let turnID = (result["turn"] as? [String: Any])?["id"] as? String else {
@@ -497,6 +641,7 @@ final class CodexAccountTurn {
         try checkRunning()
         steering = (thread.id, turnID, onSteeringReady)
         onSteeringReady(true)
+        var workspaceApprovals = Set<ApprovalRequestID>()
         while true {
             let message = try await connection.next()
             try checkRunning()
@@ -507,6 +652,17 @@ final class CodexAccountTurn {
                     let result = await handleTool(params, target: target, onEvent: onEvent)
                     try checkRunning()
                     try connection.write(["id": requestID, "result": result])
+                } else if let workspace, method == "item/commandExecution/requestApproval" ||
+                            method == "item/fileChange/requestApproval" {
+                    guard let id = ApprovalRequestID(requestID), workspaceApprovals.insert(id).inserted else { continue }
+                    var approved = false
+                    if method == "item/commandExecution/requestApproval",
+                       params["threadId"] as? String == thread.id, params["turnId"] as? String == turnID,
+                       let prompt = workspace.commandApproval(params), await workspace.approve(prompt) {
+                        approved = workspace.commandApproval(params) == prompt
+                    }
+                    try checkRunning()
+                    try connection.write(["id": requestID, "result": ["decision": approved ? "accept" : "decline"]])
                 } else {
                     try connection.write(["id": requestID, "error": ["code": -32601, "message": "Agent S does not allow this request."]])
                 }
@@ -518,6 +674,16 @@ final class CodexAccountTurn {
             }
             guard params["threadId"] as? String == thread.id else { continue }
             switch method {
+            case "thread/settings/updated":
+                if let workspace {
+                    guard let settings = params["threadSettings"] as? [String: Any],
+                          workspace.matchesPolicy(settings, sandboxKey: "sandboxPolicy"),
+                          workspace.matchesEnvironment(settings["environments"]) else {
+                        throw CodexFailure("Codex changed the selected workspace permissions. The turn was stopped.")
+                    }
+                }
+            case "item/started" where workspace != nil && params["turnId"] as? String == turnID:
+                if let item = params["item"] as? [String: Any] { reportWorkspaceItem(item, completed: false, onEvent: onEvent) }
             case "item/agentMessage/delta" where params["turnId"] as? String == turnID:
                 if let id = params["itemId"] as? String, let delta = params["delta"] as? String {
                     onEvent(.textDelta(id: id, text: delta))
@@ -528,6 +694,8 @@ final class CodexAccountTurn {
                     onEvent(.userInputReceived)
                 } else if item["type"] as? String == "agentMessage", let text = item["text"] as? String {
                     onEvent((item["id"] as? String).map { .textSnapshot(id: $0, text: text) } ?? .text(text))
+                } else if workspace != nil {
+                    reportWorkspaceItem(item, completed: true, onEvent: onEvent)
                 }
             case "thread/tokenUsage/updated" where params["turnId"] as? String == turnID:
                 if let usage = (params["tokenUsage"] as? [String: Any])?["last"] as? [String: Any],
@@ -551,6 +719,13 @@ final class CodexAccountTurn {
     private func openThread(_ connection: CodexConnection, resume: String?, work: URL,
                             inference: CodexInference, target: Target) async throws -> (id: String, model: String?) {
         var params: [String: Any] = ["modelProvider": inference.providerID, "approvalPolicy": "never", "sandbox": "read-only"]
+        let workspace = target.workspace
+        if let workspace {
+            params["approvalPolicy"] = "on-request"
+            params["approvalsReviewer"] = "user"
+            params["sandbox"] = "workspace-write"
+            params["runtimeWorkspaceRoots"] = [workspace.path]
+        }
         if let model = inference.model { params["model"] = model }
         let response: [String: Any]
         let thread: [String: Any]?
@@ -559,15 +734,28 @@ final class CodexAccountTurn {
             params["threadId"] = resume
             params["excludeTurns"] = true
             response = try await connection.request("thread/resume", params)
-            _ = try await connection.request("thread/settings/update", ["threadId": resume, "environments": []])
-            thread = try await connection.request("thread/read", ["threadId": resume])["thread"] as? [String: Any]
+            if let workspace {
+                guard workspace.matchesPolicy(response),
+                      let resumed = response["thread"] as? [String: Any],
+                      resumed["id"] as? String == resume, Workspace.absolutePath(resumed["cwd"]) == workspace.path else {
+                    throw CodexFailure("Codex couldn’t resume in the selected workspace. Start a new conversation.")
+                }
+                _ = try await connection.request("thread/settings/update", [
+                    "threadId": resume, "cwd": workspace.path, "environments": workspace.environments,
+                    "sandboxPolicy": workspace.sandbox, "approvalPolicy": "on-request", "approvalsReviewer": "user",
+                ])
+                thread = try await confirmWorkspaceEnvironment(connection, threadID: resume, workspace: workspace)
+            } else {
+                _ = try await connection.request("thread/settings/update", ["threadId": resume, "environments": []])
+                thread = try await connection.request("thread/read", ["threadId": resume])["thread"] as? [String: Any]
+            }
         } else {
             params["cwd"] = work.path
-            params["environments"] = []
+            params["environments"] = workspace?.environments ?? []
             switch target {
             case .mac:
                 params["dynamicTools"] = [Self.macTool]
-                params["developerInstructions"] = Self.instructions
+                params["developerInstructions"] = Self.instructions + (workspace == nil ? "" : Self.workspaceInstructions)
             case let .box(tools):
                 params["dynamicTools"] = tools.definitions
                 params["developerInstructions"] = tools.instructions
@@ -578,13 +766,34 @@ final class CodexAccountTurn {
         guard let thread, let id = thread["id"] as? String, UUID(uuidString: id) != nil,
               resume == nil || id == resume, let cwd = thread["cwd"] as? String,
               URL(fileURLWithPath: cwd).resolvingSymlinksInPath().path == work.resolvingSymlinksInPath().path,
-              let environments = thread["environments"] as? [[String: Any]], environments.isEmpty,
-              response["modelProvider"] as? String == inference.providerID, response["approvalPolicy"] as? String == "never",
-              let sandbox = response["sandbox"] as? [String: Any], sandbox["type"] as? String == "readOnly",
-              sandbox["networkAccess"] as? Bool == false else {
+              response["modelProvider"] as? String == inference.providerID else {
             throw CodexFailure("This Codex installation could not start an isolated session. Update Codex and try again.")
         }
+        if let workspace {
+            guard workspace.matchesPolicy(response), workspace.matchesEnvironment(thread["environments"]) else {
+                throw CodexFailure("Codex did not confirm the selected workspace or its permissions. Update Codex and try again.")
+            }
+        } else {
+            guard let environments = thread["environments"] as? [[String: Any]], environments.isEmpty,
+                  response["approvalPolicy"] as? String == "never",
+                  let sandbox = response["sandbox"] as? [String: Any], sandbox["type"] as? String == "readOnly",
+                  sandbox["networkAccess"] as? Bool == false else {
+                throw CodexFailure("This Codex installation could not start an isolated session. Update Codex and try again.")
+            }
+        }
         return (id, response["model"] as? String)
+    }
+
+    @discardableResult
+    private func confirmWorkspaceEnvironment(_ connection: CodexConnection, threadID: String,
+                                             workspace: Workspace) async throws -> [String: Any] {
+        let result = try await connection.request("thread/read", ["threadId": threadID])
+        guard let thread = result["thread"] as? [String: Any], thread["id"] as? String == threadID,
+              Workspace.absolutePath(thread["cwd"]) == workspace.path,
+              workspace.matchesEnvironment(thread["environments"]) else {
+            throw CodexFailure("Codex did not use the selected workspace. The turn was stopped.")
+        }
+        return thread
     }
 
     func steer(_ prompt: String) async throws {
@@ -648,6 +857,38 @@ final class CodexAccountTurn {
         """
     }
 
+    private static let workspaceInstructions = """
+
+
+        A project workspace is selected. Use the built-in file and shell tools for work inside it, and run local Git operations there when requested. Codex’s workspace tools can write inside the selected folder. Network access for shell commands is off by default. If a specific command needs to run outside those restrictions, send a one-time command approval with its full command and working directory. Wait for the person’s decision.
+
+        Use mac_command for desktop interactions or approved Git operations that require the person’s normal Mac credentials. When using mac_command for repository work, specify the selected workspace as the working directory. If an action is denied, respect that decision and tell the person what is blocked.
+        """
+
+    private func reportWorkspaceItem(_ item: [String: Any], completed: Bool, onEvent: (ClaudeEvent) -> Void) {
+        guard let id = item["id"] as? String else { return }
+        let tool: String, detail: String?, output: String
+        switch item["type"] as? String {
+        case "commandExecution":
+            tool = "command_execution"
+            detail = item["command"] as? String
+            output = item["aggregatedOutput"] as? String ?? ""
+        case "fileChange":
+            tool = "file_change"
+            let paths = (item["changes"] as? [[String: Any]] ?? []).compactMap { $0["path"] as? String }
+            detail = paths.count == 1 ? paths.first : nil
+            output = paths.joined(separator: "\n")
+        default: return
+        }
+        if completed {
+            let limit = ClaudeStream.maxToolOutput
+            let preview = output.count > limit ? String(output.prefix(limit)) + "\n…" : output
+            onEvent(.toolResult(id: id, output: preview, isError: item["status"] as? String != "completed"))
+        } else {
+            onEvent(.toolCall(id: id, name: tool, summary: detail ?? tool, detail: detail, description: nil))
+        }
+    }
+
     private func handleTool(_ params: [String: Any], target: Target,
                             onEvent: (ClaudeEvent) -> Void) async -> [String: Any] {
         guard params["namespace"] == nil || params["namespace"] is NSNull, let name = params["tool"] as? String,
@@ -655,7 +896,7 @@ final class CodexAccountTurn {
             return Self.toolResponse(text: "That tool is unavailable.", success: false)
         }
         switch target {
-        case let .mac(approve):
+        case let .mac(approve, _):
             return await handleMacTool(name: name, id: id, args: args, approve: approve, onEvent: onEvent)
         case let .box(tools):
             return await tools.call(name: name, id: id, arguments: args, onEvent: onEvent)

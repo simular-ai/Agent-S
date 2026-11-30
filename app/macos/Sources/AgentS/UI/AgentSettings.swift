@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import AgentSCore
 
@@ -65,6 +66,10 @@ struct AgentSettings: View {
                     }
                 }
 
+                if model.privacy == .thisMac, model.harness == .codex {
+                    CodexWorkspaceSettings(agent: model.agent).id(model.agent.id)
+                }
+
                 if model.computer == .box { BoxSettings() }
                 if model.harness == .sai {
                     SaiSettings()
@@ -96,6 +101,72 @@ struct AgentSettings: View {
     private func saveName() {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty, trimmed != model.agent.config.name { model.rename(model.agent, to: trimmed) }
+    }
+}
+
+private struct CodexWorkspaceSettings: View {
+    @EnvironmentObject private var model: AppModel
+    @ObservedObject var agent: AgentSession
+    @State private var isChoosingFolder = false
+    @State private var error: String?
+
+    var body: some View {
+        let folder = agent.config.codexWorkspaceURL
+        let canChange = model.canChangeCodexWorkspace(for: agent)
+        Section("Workspace") {
+            LabeledContent("Folder") {
+                Text(folder?.path ?? "No folder selected")
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+            HStack {
+                Button(folder == nil ? "Choose folder…" : "Change folder…") {
+                    Task { await chooseFolder() }
+                }
+                if folder != nil {
+                    Button("Clear folder") { saveFolder(nil) }
+                }
+            }
+            .disabled(isChoosingFolder || !canChange)
+            Text("Codex can edit and test in the selected folder. Commands that need extra access ask for approval.")
+                .font(.caption).foregroundStyle(.secondary)
+            if !canChange {
+                Text("You can change the folder after this agent finishes working.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let error {
+                Text(verbatim: error).font(.caption).foregroundStyle(.red)
+            }
+        }
+    }
+
+    private func chooseFolder() async {
+        guard !isChoosingFolder else { return }
+        isChoosingFolder = true
+        error = nil
+        defer { isChoosingFolder = false }
+
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = false
+        panel.directoryURL = agent.config.codexWorkspaceURL
+        panel.message = "Choose a workspace folder for \(agent.config.name)."
+        panel.prompt = "Choose"
+        guard await panel.begin() == .OK, let folder = panel.url else { return }
+        saveFolder(folder)
+    }
+
+    private func saveFolder(_ folder: URL?) {
+        do {
+            try model.setCodexWorkspace(folder, for: agent)
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 }
 

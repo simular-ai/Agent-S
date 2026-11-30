@@ -83,6 +83,8 @@ struct TaskChatRoom: Identifiable, Codable {
     fileprivate var saiSessions: [UUID: TaskSaiSession]?
     fileprivate var pausedReplies: [PausedTaskReply]?
 
+    func approvedCodexWorkspace(for memberID: UUID) -> URL? { routes[memberID]?.codexWorkspaceURL }
+
     var approvalSelection: Bool? {
         let sandboxAutoApproves = askBeforeSandboxRuns != true
         let otherComputersAutoApprove = autoApproveActions == true
@@ -264,7 +266,8 @@ final class TaskChats: ObservableObject {
     }
 
     @discardableResult
-    func save(id: UUID?, title: String, memberIDs: [UUID], description: String? = nil) -> Bool {
+    func save(id: UUID?, title: String, memberIDs: [UUID], description: String? = nil,
+              reviewMemberRoutes: Bool = false) -> Bool {
         guard let model else { return false }
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { error = "Enter a group chat name."; return false }
@@ -273,6 +276,7 @@ final class TaskChats: ObservableObject {
         let selected = Set(memberIDs)
         var updated = rooms
         if let id, let index = updated.firstIndex(where: { $0.id == id }),
+           !reviewMemberRoutes,
            selected == Set(updated[index].members.map(\.id)),
            (updated[index].title != name || updated[index].description != summary) {
             // Editing only the group's details doesn't reauthorize any changed member routes.

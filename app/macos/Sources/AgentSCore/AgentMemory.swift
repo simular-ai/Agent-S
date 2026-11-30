@@ -38,10 +38,12 @@ public struct AgentMemoryRoute: Equatable, Codable, Sendable {
     public let ollamaInference: OllamaInference?
     public let endpoint: String?
     public let modelEndpoint: String?
+    public let codexWorkspacePath: String?
 
     public init(privacy: PrivacyMode, harness: Harness, provider: ModelProvider?, computer: CloudComputer? = nil,
                 boxName: String? = nil, saiMachine: String? = nil, ollamaInference: OllamaInference = .unconfirmed,
-                model: String? = nil, endpoint: String? = nil, modelEndpoint: String? = nil) {
+                model: String? = nil, endpoint: String? = nil, modelEndpoint: String? = nil,
+                codexWorkspacePath: String? = nil) {
         self.privacy = privacy
         self.harness = harness
         self.provider = harness == .sai ? nil : provider
@@ -55,6 +57,7 @@ public struct AgentMemoryRoute: Equatable, Codable, Sendable {
         self.ollamaInference = self.provider == .ollama ? ollamaInference : nil
         self.endpoint = self.computer == nil ? nil : Self.nonempty(endpoint)
         self.modelEndpoint = self.provider == .openAICompatible ? Self.nonempty(modelEndpoint) : nil
+        self.codexWorkspacePath = privacy == .thisMac && harness == .codex ? Self.nonempty(codexWorkspacePath) : nil
     }
 
     /// Stable across app launches and distinct for each computer, provider, and model.
@@ -63,6 +66,7 @@ public struct AgentMemoryRoute: Equatable, Codable, Sendable {
                      target, model, ollamaInference?.rawValue]
         if let endpoint { parts.append(endpoint) }
         if let modelEndpoint { parts += ["model-endpoint", modelEndpoint] }
+        if let codexWorkspacePath { parts += ["codex-workspace", codexWorkspacePath] }
         return parts.map { part in
             part.map { "\($0.utf8.count):\($0)" } ?? "-"
         }.joined(separator: "/")
