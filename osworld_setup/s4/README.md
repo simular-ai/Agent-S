@@ -184,6 +184,9 @@ Give prompt files as absolute paths.
 ```bash
 export SHADOW_EVOL_PARENT_SELECTION=tournament
 export SHADOW_EVOL_SCHEDULER_SPEC=deterministic:0,3,0   # crossover every 3 steps
+export SHADOW_EVOL_REEVALUATION_INTERVAL=5    # re-score the top versions on validation every 5 steps
+export SHADOW_EVOL_REEVALUATION_TOP_K=3       # (their validation score becomes the mean of their runs)
+export SHADOW_EVOL_ELIMINATION_INTERVAL=10    # drop the bottom 5 at steps 10, 20, 30, right after re-scoring
 export SHADOW_EVOL_SCRATCH_VM=1               # a VM of its own for each Builder
 export SHADOW_EVOL_SCRATCH_AGENT_RUNTIME=1    # with the task agent's runtime on it
 export SHADOW_EVOL_BUILDER_RESULTS=minimal    # instruction, trajectory and score per task

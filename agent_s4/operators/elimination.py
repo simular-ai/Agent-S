@@ -16,6 +16,7 @@ from typing import ClassVar
 from agent_s4.db import (
     append_history,
     delete_variant,
+    get_island,
     get_population,
     update_island,
 )
@@ -77,6 +78,13 @@ class Elimination(Operator):
         island_name = state.current_island
         island_cfg = state.current_config()
         conn = state.conn
+
+        island = get_island(conn, island_name)
+        if state.step > 0 and island and island["last_elimination_at"] == state.step:
+            # Already culled at this step: a resume replays the maintenance
+            # due at the last completed step, and must not cull a second time.
+            logger.info("Elimination at step %d already done; skipping", state.step)
+            return
 
         pop = get_population(conn, island_name)
         # Eligibility filter mirrors the configured selection signal (same

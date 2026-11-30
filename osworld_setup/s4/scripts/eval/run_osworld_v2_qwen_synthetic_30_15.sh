@@ -83,6 +83,12 @@ SEED=42
 
 SCHEDULER_SPEC="${SHADOW_EVOL_SCHEDULER_SPEC:-deterministic:0,0,0}"
 PARENT_SELECTION="${SHADOW_EVOL_PARENT_SELECTION:-latest}"
+# Denoising (re-score the top K on validation every N steps; a version's
+# validation score becomes the mean of its runs) and elimination right after
+# it. Neither uses a step. 0 turns each off.
+REEVALUATION_INTERVAL="${SHADOW_EVOL_REEVALUATION_INTERVAL:-0}"
+REEVALUATION_TOP_K="${SHADOW_EVOL_REEVALUATION_TOP_K:-3}"
+ELIMINATION_INTERVAL="${SHADOW_EVOL_ELIMINATION_INTERVAL:-0}"
 # 1 gives each Builder its own V2 VM to test its code on before it finishes.
 SCRATCH_VM="${SHADOW_EVOL_SCRATCH_VM:-0}"
 
@@ -113,7 +119,9 @@ Usage: $0 [--local-check | --dry-run | --preflight-only | --yes]
 Environment: SHADOW_EVOL_HARNESS=prime_agent|opencode, SHADOW_EVOL_MAX_STEPS=1 or 2,
   SHADOW_EVOL_EVAL_NUM_ENVS=45,
   SHADOW_EVOL_BUILDER_TIMEOUT=7200, SHADOW_EVOL_EVAL_BATCH_TIMEOUT=36000.
-Synthetic training scores are ungraded; only the older validation scores measure performance.
+  SHADOW_EVOL_REEVALUATION_INTERVAL=0 (TOP_K=3), SHADOW_EVOL_ELIMINATION_INTERVAL=0.
+Synthetic training scores come from the tasks' verifiers and go to the Builder;
+versions are selected on the older validation scores only.
 EOF
 }
 
@@ -220,6 +228,17 @@ for name in MAX_EVOLUTION_STEPS BUILDER_TIMEOUT EVAL_BATCH_TIMEOUT EVAL_NUM_ENVS
         exit 2
     fi
 done
+for name in REEVALUATION_INTERVAL ELIMINATION_INTERVAL; do
+    if [[ ! "${!name}" =~ ^[0-9]+$ ]]; then
+        printf 'ERROR: SHADOW_EVOL_%s must be a non-negative integer, got %s\n' "$name" "${!name}" >&2
+        exit 2
+    fi
+done
+if [[ ! "$REEVALUATION_TOP_K" =~ ^[1-9][0-9]*$ ]]; then
+    printf 'ERROR: SHADOW_EVOL_REEVALUATION_TOP_K must be a positive integer, got %s\n' \
+        "$REEVALUATION_TOP_K" >&2
+    exit 2
+fi
 if [[ ! "$INFRA_RETRIES" =~ ^[0-9]+$ ]]; then
     printf 'ERROR: OSWORLD_INFRA_RETRIES must be a non-negative integer, got %s\n' \
         "$INFRA_RETRIES" >&2
@@ -527,6 +546,12 @@ CMD=(
     --region "$AWS_REGION_NAME"
     --seed "$SEED"
 )
+if [[ "$REEVALUATION_INTERVAL" != 0 ]]; then
+    CMD+=(--reevaluation-interval "$REEVALUATION_INTERVAL" --reevaluation-top-k "$REEVALUATION_TOP_K")
+fi
+if [[ "$ELIMINATION_INTERVAL" != 0 ]]; then
+    CMD+=(--elimination-interval "$ELIMINATION_INTERVAL")
+fi
 
 CONFIG_FILE="$ROOT/runs/${RUN_NAMESPACE}_run_config.json"
 mkdir -p "$ROOT/runs"
@@ -559,9 +584,13 @@ printf '  evaluator:          %s on %s\n' "$EVAL_HARNESS" "$MODEL"
 printf '  context window:     %s\n' "$CONTEXT_WINDOW_SOURCE"
 printf '  provider (pinned):  %s (allow_fallbacks=%s, zdr=%s, data_collection=%s)\n' \
     "$OR_PROVIDER_ORDER" "$OR_ALLOW_FALLBACKS" "$OR_ZDR" "$OR_DATA_COLLECTION"
-printf '  split:              synthetic train=30 (ungraded), old val=15, canonical test=33 held out\n'
+printf '  split:              synthetic train=30 (verifier-scored), old val=15, canonical test=33 held out\n'
 printf '  schedule:           %s\n' "$schedule_story"
 printf '  parent selection:   %s\n' "$parent_selection_story"
+printf '  denoising:          %s\n' \
+    "$([ "$REEVALUATION_INTERVAL" = 0 ] && echo off || echo "top $REEVALUATION_TOP_K re-scored on validation every $REEVALUATION_INTERVAL steps")"
+printf '  elimination:        %s\n' \
+    "$([ "$ELIMINATION_INTERVAL" = 0 ] && echo 'scheduler cadence only' || echo "bottom 5 after every $ELIMINATION_INTERVAL steps, right after denoising")"
 printf '  expected episodes:  %s (seed + %s children, each on 45 tasks)\n' \
     "$(( (MAX_EVOLUTION_STEPS + 1) * 45 ))" "$MAX_EVOLUTION_STEPS"
 printf '  agent budget:       %s steps/task, %ss wall clock/task\n' \

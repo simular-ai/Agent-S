@@ -769,6 +769,7 @@ def _config_to_dict(config: ExperimentConfig) -> dict:
         "elimination_count": config.elimination_count,
         "reevaluation_interval": config.reevaluation_interval,
         "reevaluation_top_k": config.reevaluation_top_k,
+        "elimination_interval": config.elimination_interval,
         "max_steps": config.max_steps,
         "max_cost": config.max_cost,
         "seed": config.seed,

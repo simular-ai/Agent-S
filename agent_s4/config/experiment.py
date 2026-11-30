@@ -44,6 +44,10 @@ class ExperimentConfig:
     # Zero keeps existing experiments unchanged; opt in with an interval.
     reevaluation_interval: int = 0
     reevaluation_top_k: int = 3
+    # Elimination as the same kind of maintenance: after every N completed
+    # steps, right after any denoising due then, so it ranks by the denoised
+    # scores. Zero leaves elimination to the scheduler's cadence instead.
+    elimination_interval: int = 0
 
     builder_timeout: int = 600
     # Prime Builder can run without a wall-clock deadline. Kept separate from
@@ -123,6 +127,24 @@ class ExperimentConfig:
             raise ValueError("reevaluation_top_k must be a positive integer")
         if self.reevaluation_interval and self.val_set_file == "none":
             raise ValueError("validation reevaluation requires a validation set")
+        if (
+            type(self.elimination_interval) is not int
+            or self.elimination_interval < 0
+        ):
+            raise ValueError("elimination_interval must be an integer >= 0")
+        scheduled_elimination = getattr(
+            self.scheduler, "elimination_cadence", 0
+        ) or dict(
+            zip(
+                getattr(self.scheduler, "kinds", ()),
+                getattr(self.scheduler, "probs", ()),
+            )
+        ).get("elimination", 0)
+        if self.elimination_interval and scheduled_elimination:
+            raise ValueError(
+                "elimination_interval runs elimination between steps; turn off "
+                "the scheduler's elimination cadence so it doesn't run twice"
+            )
         if self.builder_no_time_limit and self.builder_harness not in {
             "prime_agent",
             "opencode",
