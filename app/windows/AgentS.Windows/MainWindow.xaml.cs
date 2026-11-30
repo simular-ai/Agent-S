@@ -210,7 +210,6 @@ public sealed partial class MainWindow : Window
                 owner.Provider = provider;
                 owner.ModelId = null;
                 Row(owner).Refresh(); UpdateBadges(); Controls(); await Persist();
-                await AgentSettings(owner);
             };
             menu.Items.Add(item);
         }
@@ -311,6 +310,8 @@ public sealed partial class MainWindow : Window
         AddBrowse(); menu.ShowAt(ModelPill);
     }
 
+    private bool HasDraft => !string.IsNullOrWhiteSpace(Composer.Text);
+
     private void Controls()
     {
         // As on macOS, agents stay selectable and the composer stays usable while a turn runs.
@@ -318,8 +319,7 @@ public sealed partial class MainWindow : Window
         Agents.IsEnabled = AccountsButton.IsEnabled = !busy;
         NewAgentButton.IsEnabled = !busy && storageReady;
         Composer.IsEnabled = !busy && selected is not null;
-        bool hasDraft = !string.IsNullOrWhiteSpace(Composer.Text);
-        SendButton.IsEnabled = !busy && storageReady && hasDraft && selected is not null;
+        bool hasDraft = HasDraft;
         // One button: Stop while this agent works and the draft is empty, otherwise Send (a follow-up while running).
         bool showStop = mine && !hasDraft;
         StopButton.IsEnabled = showStop && !stopRequested;
@@ -572,6 +572,8 @@ public sealed partial class MainWindow : Window
         await UsePrivateComputer(async computer =>
         {
             await computer.Reset();
+            foreach (var key in chatAccounts.Keys.Where(key => key.Target == ConversationTarget.Private).ToArray())
+                chatAccounts.Remove(key);
             PrivateScreen.Source = null; privateScreenShown = false;
             // Harness sessions lived in the guest that was just erased.
             foreach (var conversation in conversations.Where(c => c.Target == ConversationTarget.Private))
@@ -1487,7 +1489,7 @@ public sealed partial class MainWindow : Window
         if (!local && !pc && !onBox && computers.All(c => c.Id != owner.ComputerId)) { Show("The saved computer is not available on this account. Refresh computers or create a new agent."); return false; }
         if (pc && ThisPcRunner.Missing(owner.ThisPcHarness) is { } missing) { Show(missing); return false; }
         if (local && !PrivateComputer.IsConfigured) { Show("This PC's Private computer isn't set up yet. Choose New agent › Private › Set up this PC."); return false; }
-        return true;
+        return GetChatAccountState(owner) is not { SignedIn: false };
     }
 
     /// <summary>The agent whose turn is running (one at a time); null when idle.</summary>
@@ -1600,8 +1602,7 @@ public sealed partial class MainWindow : Window
         if (owner.Provider.UsesAccount())
         {
             if (ThisPcRunner.Missing(harness) is { } missing) throw new PrivateComputerException(missing);
-            if (!await ThisPcAccount.IsSignedIn(owner.Provider, token))
-                throw new PrivateComputerException($"Sign in to your {owner.Provider.AccountName()} in Agent Settings, then send again.");
+            await RequireChatAccount(owner, token);
         }
         var model = owner.ModelId ?? "gemma4";
         Add(owner, new ChatEntry { Role = "Activity", Text = owner.Provider.UsesAccount() ? $"{harness.DisplayName()} · Account"
@@ -1782,8 +1783,7 @@ public sealed partial class MainWindow : Window
         {
             if (provider.AccountHarness() != harness)
                 throw new PrivateComputerException("Choose the harness that matches your account in Agent Settings.");
-            if (!await HarnessRunner.IsAccountSignedIn(provider, token))
-                throw new PrivateComputerException($"Sign in to your {provider.AccountName()} in Agent Settings, then send again.");
+            await RequireChatAccount(owner, token);
         }
         else await HarnessRunner.EnsureRelay(token);
         var runModel = provider == ModelProvider.Ollama ? await HarnessRunner.ContextModel(model, token) : model;

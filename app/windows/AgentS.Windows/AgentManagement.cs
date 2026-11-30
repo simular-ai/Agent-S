@@ -270,7 +270,12 @@ public sealed partial class MainWindow
         dialog.SecondaryButtonText = "New conversation";
         dialog.DefaultButton = ContentDialogButton.Primary;
         var result = await dialog.ShowAsync();
-        if (result == ContentDialogResult.None) return;
+        if (result == ContentDialogResult.None)
+        {
+            RefreshChatAccount(agent);
+            UpdateStatusBanner();
+            return;
+        }
         if (name.Text.Trim() is { Length: > 0 } chosenName) agent.Name = chosenName;
         if (saiComputer?.SelectedItem is Computer computer && computer.Id != agent.ComputerId) { agent.ComputerId = computer.Id; agent.SessionId = null; }
         if (saiModel?.SelectedItem is SaiModel model) agent.ModelId = model.Id;
@@ -288,6 +293,7 @@ public sealed partial class MainWindow
         if (boxName is not null) agent.BoxName = boxName.Text.Trim() is { Length: > 0 } box ? box : null;
         Row(agent).Refresh();
         if (result == ContentDialogResult.Secondary) await NewConversation(agent);
+        RefreshChatAccount(agent);
         UpdateBadges(); Controls();
         await Persist();
     }

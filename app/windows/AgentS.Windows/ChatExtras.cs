@@ -101,10 +101,90 @@ public sealed partial class MainWindow
 
     // ---- Status banner above the composer ---------------------------------------------------------
 
+    private sealed record ChatAccountState(bool Pending, bool SignedIn, string Text, string? Action = null);
+    private readonly Dictionary<(ConversationTarget Target, ModelProvider Provider), ChatAccountState> chatAccounts = [];
+
+    private ChatAccountState? GetChatAccountState(Conversation agent)
+    {
+        if (!agent.Provider.UsesAccount() || agent.Target is not (ConversationTarget.ThisPc or ConversationTarget.Private))
+            return null;
+        if (agent.Target == ConversationTarget.Private && !HarnessRunner.Supported)
+            return new(false, false, "Set up the WSL Private computer to sign in.");
+
+        var key = (agent.Target, agent.Provider);
+        if (!chatAccounts.ContainsKey(key)) _ = UpdateChatAccount(key);
+        return chatAccounts[key];
+    }
+
+    private static ChatAccountState CheckedChatAccount(ModelProvider provider, bool signedIn) => signedIn
+        ? new(false, true, "")
+        : new(false, false, $"Sign in to your {provider.AccountName()} to chat.", "Sign in");
+
+    private static Task<bool> CheckChatAccount((ConversationTarget Target, ModelProvider Provider) key, CancellationToken token = default) =>
+        key.Target == ConversationTarget.Private
+            ? HarnessRunner.IsAccountSignedIn(key.Provider, token)
+            : ThisPcAccount.IsSignedIn(key.Provider, token);
+
+    private async Task UpdateChatAccount((ConversationTarget Target, ModelProvider Provider) key, bool signIn = false)
+    {
+        if (chatAccounts.TryGetValue(key, out var current) && current.Pending) return;
+        string account = key.Provider.AccountName();
+        var request = new ChatAccountState(true, false,
+            signIn ? $"Complete {account} sign-in in the sign-in window." : $"Checking {account} sign-in…");
+        chatAccounts[key] = request;
+        ChatAccountState result;
+        try
+        {
+            if (signIn)
+            {
+                UpdateStatusBanner();
+                if (key.Target == ConversationTarget.Private)
+                    await HarnessRunner.SignIn(key.Provider, new Progress<string>(line =>
+                    {
+                        if (chatAccounts.TryGetValue(key, out var pending) && ReferenceEquals(pending, request))
+                        {
+                            chatAccounts[key] = request = request with { Text = line };
+                            if (!windowClosed) UpdateStatusBanner();
+                        }
+                    }));
+                else await ThisPcAccount.SignIn(key.Provider);
+            }
+            result = CheckedChatAccount(key.Provider, await CheckChatAccount(key));
+        }
+        catch (Exception error) when (error is PrivateComputerException or System.ComponentModel.Win32Exception or IOException or UnauthorizedAccessException)
+        {
+            string message = error is PrivateComputerException ? error.Message
+                : signIn ? $"Could not open {account} sign-in." : $"Could not check {account} sign-in.";
+            result = new(false, false, message, signIn ? "Sign in" : "Retry");
+        }
+        if (!chatAccounts.TryGetValue(key, out var pendingRequest) || !ReferenceEquals(pendingRequest, request)) return;
+        chatAccounts[key] = result;
+        if (!windowClosed)
+        {
+            // The initial check can complete synchronously while the banner is being drawn.
+            DispatcherQueue.TryEnqueue(UpdateStatusBanner);
+        }
+    }
+
+    private void RefreshChatAccount(Conversation agent)
+    {
+        if (agent == selected && agent.Provider.UsesAccount() && chatAccounts.ContainsKey((agent.Target, agent.Provider)))
+            _ = UpdateChatAccount((agent.Target, agent.Provider));
+    }
+
+    private async Task RequireChatAccount(Conversation agent, CancellationToken token)
+    {
+        var key = (agent.Target, agent.Provider);
+        var state = CheckedChatAccount(agent.Provider, await CheckChatAccount(key, token));
+        if (!chatAccounts.TryGetValue(key, out var current) || !current.Pending) chatAccounts[key] = state;
+        if (!state.SignedIn) throw new PrivateComputerException(state.Text);
+    }
+
     /// <summary>As on macOS: what keeps the selected agent from working right now, with the one action that fixes it.</summary>
     private void UpdateStatusBanner()
     {
         (string Text, string? Action)? banner = null;
+        ChatAccountState? account = null;
         if (selected is { } agent && !(running && runOwner == agent))
         {
             if (agent.Target == ConversationTarget.Private)
@@ -115,15 +195,19 @@ public sealed partial class MainWindow
                 else if (!PrivateComputer.IsConfigured && privateSetupError is { } error) banner = ($"The private computer isn't set up: {error}", "Set up");
                 else if (!PrivateComputer.IsConfigured) banner = ("Set up the private computer to chat.", "Set up");
                 else if (agent.Provider == ModelProvider.OpenRouter && Secrets.ReadOpenRouter() is null) banner = ("Add your OpenRouter key to chat.", "Settings");
+                else if ((account = GetChatAccountState(agent)) is { SignedIn: false }) banner = (account.Text, account.Action);
                 else if (!privateScreenShown) banner = ("The computer is off. It starts with your next message.", "Turn on");
             }
             else if (agent.Target == ConversationTarget.ThisPc && ThisPcRunner.Missing(agent.ThisPcHarness) is { } missing)
                 banner = (missing, null);
+            else if (agent.Target == ConversationTarget.ThisPc && (account = GetChatAccountState(agent)) is { SignedIn: false })
+                banner = (account.Text, account.Action);
             else if (agent.Target == ConversationTarget.Box && Secrets.ReadBox() is null) banner = ("Add your Simular Box key to chat.", "Settings");
             else if (agent.Target == ConversationTarget.Sai && client is null) banner = ("Connect your Sai account to chat.", "Settings");
             else if (agent.Target is ConversationTarget.ThisPc or ConversationTarget.Box && agent.Provider == ModelProvider.OpenRouter && Secrets.ReadOpenRouter() is null)
                 banner = ("Add your OpenRouter key to chat.", "Settings");
         }
+        SendButton.IsEnabled = !busy && storageReady && selected is not null && HasDraft && account is not { SignedIn: false };
         StatusBanner.Visibility = banner is null ? Visibility.Collapsed : Visibility.Visible;
         if (banner is not { } shown) return;
         StatusBannerText.Text = shown.Text;
@@ -139,6 +223,11 @@ public sealed partial class MainWindow
             case "Set up": preferPrivate = true; NewAgent(sender, e); break;
             case "Turn on": if (!panelOpen) TogglePanel(this, e); await StartPrivateScreen(); break;
             case "Settings": Accounts(sender, e); break;
+            case "Sign in":
+            case "Retry":
+                if (selected is { } agent && GetChatAccountState(agent) is { Action: { } action })
+                    await UpdateChatAccount((agent.Target, agent.Provider), signIn: action == "Sign in");
+                break;
         }
     }
 
