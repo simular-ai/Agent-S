@@ -2,6 +2,14 @@ import SwiftUI
 import AgentSCore
 import Virtualization
 
+/// What the computer panel shows while a sandbox is running: its screen, or its files.
+enum PanelMode: String, CaseIterable, Identifiable {
+    case screen
+    case files
+
+    var id: String { rawValue }
+}
+
 /// The computer, opened beside the chat: its state, Turn on/off, and its screen, live. Watching by
 /// default; "Take over" lets your keyboard and mouse reach it, so a press while watching never
 /// lands in the middle of the agent's work.
@@ -14,6 +22,7 @@ struct ComputerPanel: View {
     @State private var showOnePassword = false
     @State private var openingChromePasswords = false
     @State private var chromePasswordError: String?
+    @State private var panelMode: PanelMode = .screen
 
     var body: some View {
         VStack(spacing: 0) {
@@ -49,7 +58,10 @@ struct ComputerPanel: View {
                 }
             } else {
             Group {
-                if model.isSavingSandbox {
+                if panelMode == .files {
+                    FilesPanel()
+                        .frame(maxWidth: .infinity, maxHeight: maximized ? .infinity : 420)
+                } else if model.isSavingSandbox {
                     ProgressView("Saving sandbox…").frame(height: 260)
                 } else if model.phase == .stopping {
                     ProgressView(model.status.label).frame(height: 260)
@@ -114,11 +126,22 @@ struct ComputerPanel: View {
                 Text(model.status.label).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                     .truncationMode(.tail)
             }
+            if model.agent.config.usesLocalComputer {
+                Picker("Show", selection: $panelMode) {
+                    Text("Screen").tag(PanelMode.screen)
+                    Text("Files").tag(PanelMode.files)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 132)
+                .accessibilityLabel("Show the screen or the sandbox’s files")
+                .help("Watch the sandbox, or browse its files")
+            }
             WindowHeaderSpace(minWidth: 8)
             if model.agent.config.usesLocalComputer {
                 ViewThatFits(in: .horizontal) {
-                    sandboxControls(.titleAndIcon)
-                    sandboxControls(.iconOnly)
+                    sandboxControls(.titleAndIcon, showsTakeOver: panelMode == .screen)
+                    sandboxControls(.iconOnly, showsTakeOver: panelMode == .screen)
                 }
             }
             CircleButton(systemImage: maximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
@@ -133,13 +156,16 @@ struct ComputerPanel: View {
         .frame(height: Theme.titleBarHeight)
     }
 
-    private func sandboxControls<Style: LabelStyle>(_ labelStyle: Style) -> some View {
+    private func sandboxControls<Style: LabelStyle>(_ labelStyle: Style,
+                                                    showsTakeOver: Bool = true) -> some View {
         HStack(spacing: 10) {
-            Toggle(isOn: $takeOver) { Label("Take over", systemImage: "hand.raised") }
-                .toggleStyle(.button)
-                .disabled(model.vm.machine == nil || model.isSavingSandbox)
-                .accessibilityLabel("Take over the sandbox")
-                .help(takeOver ? "Release control and return to watching" : "Control the sandbox with your keyboard and mouse")
+            if showsTakeOver {
+                Toggle(isOn: $takeOver) { Label("Take over", systemImage: "hand.raised") }
+                    .toggleStyle(.button)
+                    .disabled(model.vm.machine == nil || model.isSavingSandbox)
+                    .accessibilityLabel("Take over the sandbox")
+                    .help(takeOver ? "Release control and return to watching" : "Control the sandbox with your keyboard and mouse")
+            }
             passwordMenu
             powerButton
         }
