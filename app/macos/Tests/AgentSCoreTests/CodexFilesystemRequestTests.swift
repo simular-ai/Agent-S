@@ -5,6 +5,7 @@ import Testing
 struct CodexFilesystemRequestTests {
     @Test func grantsOnlyDisplayedLiteralPathsAndAccessLevels() throws {
         let file = "/Users/Shared/Project Plan.txt"
+        let fileURI = "file:///Users/Shared/Project%20Plan.txt"
         let folder = "/Users/Shared/Project"
         let params: [String: Any] = [
             "reason": "Read the plan and save the result.",
@@ -13,7 +14,7 @@ struct CodexFilesystemRequestTests {
                 "fileSystem": [
                     "read": ["/Users/Shared/legacy"],
                     "entries": [
-                        ["path": ["type": "path", "path": "file:///Users/Shared/Project%20Plan.txt"], "access": "read"],
+                        ["path": ["type": "path", "path": fileURI], "access": "read"],
                         ["path": ["type": "path", "path": folder], "access": "write"],
                         ["path": ["type": "glob_pattern", "pattern": "/Users/Shared/*"], "access": "write"],
                         ["path": ["type": "path", "path": "/"], "access": "read"],
@@ -33,7 +34,7 @@ struct CodexFilesystemRequestTests {
         let entries = try #require(filesystem["entries"] as? [[String: Any]])
         #expect(result["scope"] as? String == "session")
         #expect(granted["network"] == nil)
-        #expect(entries.compactMap { ($0["path"] as? [String: String])?["path"] } == [file, folder])
+        #expect(entries.compactMap { ($0["path"] as? [String: String])?["path"] } == [fileURI, folder])
         #expect(entries.compactMap { $0["access"] as? String } == ["read", "write"])
     }
 
@@ -61,6 +62,13 @@ struct CodexFilesystemRequestTests {
         try files.createSymbolicLink(at: link, withDestinationURL: original)
         let request = try #require(CodexFilesystemRequest(["permissions": ["fileSystem": ["read": [link.path]]]]))
         #expect(request.pathsStillMatch)
+        let approvedPath = try #require(request.paths.first)
+        #expect(approvedPath.path == original.resolvingSymlinksInPath().standardizedFileURL.path)
+        let response = request.response(scope: .turn)
+        let permissions = try #require(response["permissions"] as? [String: Any])
+        let filesystem = try #require(permissions["fileSystem"] as? [String: Any])
+        let entries = try #require(filesystem["entries"] as? [[String: Any]])
+        #expect(entries.compactMap { ($0["path"] as? [String: String])?["path"] } == [link.path])
         try files.removeItem(at: link)
         try files.createSymbolicLink(at: link, withDestinationURL: replacement)
         #expect(!request.pathsStillMatch)

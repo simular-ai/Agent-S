@@ -67,8 +67,10 @@ public struct CodexFilesystemRequest {
 
     public func response(scope: Scope?) -> [String: Any] {
         guard let scope else { return ["permissions": [:], "scope": Scope.turn.rawValue] }
-        let entries = paths.map { path -> [String: Any] in
-            ["path": ["type": "path", "path": path.path], "access": path.access.rawValue]
+        // Codex matches the grant against the requested path spelling. Keep the resolved path
+        // for display and revalidation, and return the original path after approval.
+        let entries = zip(originalPaths, paths).map { original, path -> [String: Any] in
+            ["path": ["type": "path", "path": original], "access": path.access.rawValue]
         }
         return ["permissions": ["fileSystem": ["entries": entries]], "scope": scope.rawValue]
     }
