@@ -84,6 +84,7 @@ struct TaskChatRoom: Identifiable, Codable {
     fileprivate var pausedReplies: [PausedTaskReply]?
 
     func approvedCodexWorkspace(for memberID: UUID) -> URL? { routes[memberID]?.codexWorkspaceURL }
+    func approvedCodexSandboxMode(for memberID: UUID) -> CodexSandboxMode? { routes[memberID]?.localCodexSandboxMode }
 
     var approvalSelection: Bool? {
         let sandboxAutoApproves = askBeforeSandboxRuns != true
@@ -959,6 +960,7 @@ final class TaskChats: ObservableObject {
         config.avatarImage = nil
         config.autoApproveActions = false
         config.askBeforeSandboxRuns = nil
+        if config.codexSandboxMode == .sandbox { config.codexSandboxMode = nil }
         if let model = config.customModel, model.limits != nil {
             // Token settings affect generation, while membership approves the endpoint and model.
             config.customModel = try? OpenAICompatibleModel(baseURL: model.baseURL.absoluteString, model: model.model)

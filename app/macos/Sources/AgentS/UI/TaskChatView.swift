@@ -956,8 +956,8 @@ struct TaskChatEditor: View {
     }
 
     var body: some View {
-        let workspaceChanges = selectedWorkspaceChanges
-        let saveLabel = if room == nil { "Create" } else if workspaceChanges.isEmpty { "Save" } else { "Save workspace access" }
+        let codexAccessChanges = selectedCodexAccessChanges
+        let saveLabel = if room == nil { "Create" } else if codexAccessChanges.isEmpty { "Save" } else { "Save Codex access" }
         VStack(alignment: .leading, spacing: 0) {
             Text(room == nil ? "New group chat" : "Manage members")
                 .font(.headline).padding(16)
@@ -971,19 +971,12 @@ struct TaskChatEditor: View {
                         ForEach(room.members) { member in
                             let session = model.agents.first { $0.id == member.id }
                             memberToggle(id: member.id, name: member.name, handle: member.handle, session: session,
-                                         needsWorkspaceReview: workspaceChanges.contains(member.id))
+                                         needsCodexAccessReview: codexAccessChanges.contains(member.id))
                                 .disabled(session == nil && !memberIDs.contains(member.id))
                         }
                     }
                 }
-                Section {
-                    TextField("Name", text: $title)
-                    TextField("Group description", text: $groupDescription,
-                              prompt: Text("Purpose and instructions"), axis: .vertical)
-                        .lineLimit(3...6)
-                    Text("All agents in the group read this description and follow its instructions when they respond.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+                if room == nil { groupDetails }
                 if !availableAgents.isEmpty || room == nil {
                     Section(room == nil ? "Members" : "Add members") {
                         ForEach(availableAgents) { session in
@@ -991,6 +984,7 @@ struct TaskChatEditor: View {
                         }
                     }
                 }
+                if room != nil { groupDetails }
                 Section {
                     Text("The group description, messages, and replies are shared with members’ configured models and computers.")
                         .font(.caption).foregroundStyle(.secondary)
@@ -1006,7 +1000,7 @@ struct TaskChatEditor: View {
                 Button("Cancel", role: .cancel) { dismiss() }
                 Button(saveLabel) {
                     let accepted = taskChats.save(id: room?.id, title: title, memberIDs: memberIDs,
-                                                   description: groupDescription, reviewMemberRoutes: !workspaceChanges.isEmpty)
+                                                   description: groupDescription, reviewMemberRoutes: !codexAccessChanges.isEmpty)
                     if accepted { dismiss() }
                     else { showsError = true }
                 }
@@ -1019,12 +1013,24 @@ struct TaskChatEditor: View {
         .modifier(GroupSubscriptionLimits(memberIDs: memberIDs))
     }
 
-    private var selectedWorkspaceChanges: Set<UUID> {
+    private var groupDetails: some View {
+        Section {
+            TextField("Name", text: $title)
+            TextField("Group description", text: $groupDescription,
+                      prompt: Text("Purpose and instructions"), axis: .vertical)
+                .lineLimit(3...6)
+            Text("All agents in the group read this description and follow its instructions when they respond.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var selectedCodexAccessChanges: Set<UUID> {
         guard let room else { return [] }
         let selectedMembers = Set(memberIDs).intersection(room.members.map(\.id))
         return Set(model.agents.compactMap { agent in
             guard selectedMembers.contains(agent.id),
-                  agent.config.codexWorkspaceURL != room.approvedCodexWorkspace(for: agent.id) else { return nil }
+                  agent.config.codexWorkspaceURL != room.approvedCodexWorkspace(for: agent.id)
+                    || agent.config.localCodexSandboxMode != room.approvedCodexSandboxMode(for: agent.id) else { return nil }
             return agent.id
         })
     }
@@ -1041,10 +1047,10 @@ struct TaskChatEditor: View {
     }
 
     private func memberToggle(id: UUID, name: String, handle: String? = nil, session: AgentSession?,
-                              needsWorkspaceReview: Bool = false) -> some View {
+                              needsCodexAccessReview: Bool = false) -> some View {
         Toggle(isOn: membership(id)) {
             TaskChatMemberLine(name: name, handle: handle, session: session,
-                               workspace: session?.config.codexWorkspaceURL, needsWorkspaceReview: needsWorkspaceReview)
+                               workspace: session?.config.codexWorkspaceURL, needsCodexAccessReview: needsCodexAccessReview)
         }
         .toggleStyle(.checkbox)
     }
@@ -1093,7 +1099,7 @@ private struct TaskChatMemberLine: View {
     let handle: String?
     let session: AgentSession?
     var workspace: URL? = nil
-    var needsWorkspaceReview = false
+    var needsCodexAccessReview = false
 
     var body: some View {
         let route = if let session {
@@ -1128,11 +1134,13 @@ private struct TaskChatMemberLine: View {
                 Text(verbatim: handle.map { "@\($0) · \(route)" } ?? route)
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 if let workspace {
-                    TaskChatWorkspaceLabel(folder: workspace, showsFullPath: needsWorkspaceReview)
+                    TaskChatWorkspaceLabel(folder: workspace, showsFullPath: needsCodexAccessReview)
                 }
-                if needsWorkspaceReview {
-                    Text(workspace == nil ? "Save to clear the workspace for this group."
-                         : "Save to use this workspace in the group.")
+                if let mode = session?.config.localCodexSandboxMode {
+                    Text(mode.title).font(.caption).foregroundStyle(.secondary)
+                }
+                if needsCodexAccessReview {
+                    Text("Save to apply this member’s Codex access changes in this group.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }

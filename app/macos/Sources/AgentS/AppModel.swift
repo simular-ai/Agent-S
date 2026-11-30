@@ -234,6 +234,9 @@ final class AppModel: ObservableObject {
         set {
             guard !agent.isRunning, Harness.allowed(in: privacy, computer: computer).contains(newValue) else { return }
             update {
+                if $0.privacy == .thisMac, $0.harness != .codex, newValue == .codex {
+                    $0.codexSandboxMode = .fullAccess
+                }
                 $0.harness = newValue
                 if $0.usesLocalComputer,
                    let provider = ModelProvider.fitting($0.provider, at: .linuxVM, harness: newValue, computer: nil) {
@@ -629,7 +632,7 @@ final class AppModel: ObservableObject {
         session.config.name = trimmed
     }
 
-    func canChangeCodexWorkspace(for session: AgentSession) -> Bool {
+    func canChangeCodexAccess(for session: AgentSession) -> Bool {
         agents.contains(where: { $0 === session }) && session.config.privacy == .thisMac && session.config.harness == .codex
             && !session.isRunning && !session.isStopping && !session.isSendingSteering
             && !taskChats.activeSessions(using: .thisMac).contains(where: { $0.modelCredentialID == session.id })
@@ -637,9 +640,21 @@ final class AppModel: ObservableObject {
     }
 
     func setCodexWorkspace(_ folder: URL?, for session: AgentSession) throws {
-        guard canChangeCodexWorkspace(for: session) else { throw CodexWorkspaceChangeUnavailable() }
+        guard canChangeCodexAccess(for: session) else { throw CodexAccessChangeUnavailable() }
         var config = session.config
         config.codexWorkspacePath = try folder.map { try CodexWorkspace.select($0).path }
+        try saveCodexAccess(config, for: session)
+    }
+
+    func setCodexSandboxMode(_ mode: CodexSandboxMode, for session: AgentSession) throws {
+        guard canChangeCodexAccess(for: session) else { throw CodexAccessChangeUnavailable() }
+        guard mode != session.config.localCodexSandboxMode else { return }
+        var config = session.config
+        config.codexSandboxMode = mode
+        try saveCodexAccess(config, for: session)
+    }
+
+    private func saveCodexAccess(_ config: AgentConfig, for session: AgentSession) throws {
         guard config != session.config else { return }
         let snapshot = agents.map { agent -> SavedAgent in
             var saved = agent.saved
@@ -652,8 +667,8 @@ final class AppModel: ObservableObject {
         invalidateHandoffs(involving: session)
     }
 
-    private struct CodexWorkspaceChangeUnavailable: LocalizedError {
-        var errorDescription: String? { "The workspace can be changed when this agent is idle." }
+    private struct CodexAccessChangeUnavailable: LocalizedError {
+        var errorDescription: String? { "Codex access can be changed when this agent is idle." }
     }
 
     /// Deletes an agent and its context; the last agent stays.
