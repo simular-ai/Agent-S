@@ -269,6 +269,11 @@ final class TaskChats: ObservableObject {
     func clearSelection() { selectedID = nil }
 
     func setAutoApproveActions(_ enabled: Bool, for roomID: UUID) {
+        // A run in progress keeps its own copy of the setting, so update it too. Otherwise the
+        // group's switch only affects later runs and the running one keeps asking for approval.
+        for run in running where run.run.taskID == roomID {
+            run.run.session.setAutoApproveActions(enabled)
+        }
         let askBeforeSandboxRuns = !enabled
         guard let index = rooms.firstIndex(where: { $0.id == roomID }),
               rooms[index].autoApproveActions != enabled
