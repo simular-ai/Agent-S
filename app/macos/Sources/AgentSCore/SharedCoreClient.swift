@@ -1,48 +1,47 @@
 import Foundation
 
-public struct AnySendableJSON: Sendable, Codable {
-    public let value: Any
-
-    public init(_ value: Any) {
-        self.value = value
-    }
+public enum SendableJSONValue: Sendable, Codable, Equatable {
+    case null
+    case bool(Bool)
+    case number(Double)
+    case string(String)
+    case array([SendableJSONValue])
+    case object([String: SendableJSONValue])
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
-        if let bool = try? container.decode(Bool.self) {
-            value = bool
-        } else if let int = try? container.decode(Int.self) {
-            value = int
-        } else if let double = try? container.decode(Double.self) {
-            value = double
-        } else if let string = try? container.decode(String.self) {
-            value = string
-        } else if let array = try? container.decode([AnySendableJSON].self) {
-            value = array.map { $0.value }
-        } else if let dict = try? container.decode([String: AnySendableJSON].self) {
-            value = dict.mapValues { $0.value }
+        if container.decodeNil() {
+            self = .null
+        } else if let b = try? container.decode(Bool.self) {
+            self = .bool(b)
+        } else if let n = try? container.decode(Double.self) {
+            self = .number(n)
+        } else if let s = try? container.decode(String.self) {
+            self = .string(s)
+        } else if let arr = try? container.decode([SendableJSONValue].self) {
+            self = .array(arr)
+        } else if let dict = try? container.decode([String: SendableJSONValue].self) {
+            self = .object(dict)
         } else {
-            value = ()
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unknown JSON value")
         }
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.singleValueContainer()
-        switch value {
-        case let bool as Bool:
-            try container.encode(bool)
-        case let int as Int:
-            try container.encode(int)
-        case let double as Double:
-            try container.encode(double)
-        case let string as String:
-            try container.encode(string)
-        case let array as [Any]:
-            try container.encode(array.map { AnySendableJSON($0) })
-        case let dict as [String: Any]:
-            try container.encode(dict.mapValues { AnySendableJSON($0) })
-        default:
+        switch self {
+        case .null:
             try container.encodeNil()
+        case .bool(let b):
+            try container.encode(b)
+        case .number(let n):
+            try container.encode(n)
+        case .string(let s):
+            try container.encode(s)
+        case .array(let arr):
+            try container.encode(arr)
+        case .object(let dict):
+            try container.encode(dict)
         }
     }
 }
@@ -84,7 +83,7 @@ public actor SharedCoreClient {
     private var stdinPipe: Pipe?
     private var stdoutPipe: Pipe?
     private var readBuffer = Data()
-    private var pendingContinuations: [CheckedContinuation<String, Error>] = []
+    private var pendingContinuations: [UUID: CheckedContinuation<String, Error>] = [:]
 
     public init(binaryPath: String? = nil) {
         let path = binaryPath ?? Bundle.main.path(forResource: "agents-core", ofType: nil) ?? "/usr/local/bin/agents-core"
@@ -96,39 +95,38 @@ public actor SharedCoreClient {
             proc.standardInput = inPipe
             proc.standardOutput = outPipe
             
-            proc.terminationHandler = { [weak self] _ in
-                Task { [weak self] in
-                    await self?.handleTermination()
-                }
-            }
-
-            do {
-                try proc.run()
-                self.process = proc
-                self.stdinPipe = inPipe
-                self.stdoutPipe = outPipe
-                setupReadLoop(pipe: outPipe)
-            } catch {
-                print("Failed to start agents-core: \(error)")
-            }
+            self.process = proc
+            self.stdinPipe = inPipe
+            self.stdoutPipe = outPipe
         }
     }
 
-    private func handleTermination() {
-        while !pendingContinuations.isEmpty {
-            let cont = pendingContinuations.removeFirst()
-            cont.resume(throwing: SharedCoreError.processNotRunning)
+    public func start() throws {
+        guard let proc = process, !proc.isRunning else { return }
+        guard let outPipe = stdoutPipe else { return }
+        
+        proc.terminationHandler = { [weak self] _ in
+            Task { [weak self] in
+                await self?.handleTermination()
+            }
         }
-    }
 
-    private func setupReadLoop(pipe: Pipe) {
-        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+        outPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
             if data.isEmpty { return }
             Task { [weak self] in
                 await self?.appendData(data)
             }
         }
+
+        try proc.run()
+    }
+
+    private func handleTermination() {
+        for (_, cont) in pendingContinuations {
+            cont.resume(throwing: SharedCoreError.processNotRunning)
+        }
+        pendingContinuations.removeAll()
     }
 
     private func appendData(_ data: Data) {
@@ -137,16 +135,18 @@ public actor SharedCoreClient {
             let lineData = readBuffer.subdata(in: 0..<newlineRange.lowerBound)
             readBuffer.removeSubrange(0..<newlineRange.upperBound)
             if let line = String(data: lineData, encoding: .utf8), !line.isEmpty {
-                if !pendingContinuations.isEmpty {
-                    let cont = pendingContinuations.removeFirst()
+                if let firstKey = pendingContinuations.keys.first, let cont = pendingContinuations.removeValue(forKey: firstKey) {
                     cont.resume(returning: line)
                 }
             }
         }
     }
 
-    public func normalizeQuota(provider: String, rawData: [String: AnySendableJSON]) async throws -> NormalizedQuotaResponse {
-        let payload = ["provider": AnySendableJSON(provider), "raw_data": AnySendableJSON(rawData)]
+    public func normalizeQuota(provider: String, rawData: [String: SendableJSONValue]) async throws -> NormalizedQuotaResponse {
+        let payload: [String: SendableJSONValue] = [
+            "provider": .string(provider),
+            "raw_data": .object(rawData)
+        ]
         let rawLine = try await sendRaw(action: "NormalizeQuota", payload: payload)
         
         guard let lineData = rawLine.data(using: .utf8),
@@ -164,13 +164,18 @@ public actor SharedCoreClient {
         throw SharedCoreError.invalidResponse("Unknown status")
     }
 
-    public func sendRaw(action: String, payload: [String: AnySendableJSON]) async throws -> String {
+    public func sendRaw(action: String, payload: [String: SendableJSONValue]) async throws -> String {
+        try start()
+
         guard let stdin = stdinPipe?.fileHandleForWriting,
               let proc = process, proc.isRunning else {
             throw SharedCoreError.processNotRunning
         }
 
-        let request = ["action": AnySendableJSON(action), "payload": AnySendableJSON(payload)]
+        let request: [String: SendableJSONValue] = [
+            "action": .string(action),
+            "payload": .object(payload)
+        ]
         let data = try JSONEncoder().encode(request)
         guard var str = String(data: data, encoding: .utf8) else {
             throw SharedCoreError.encodingError
@@ -180,31 +185,44 @@ public actor SharedCoreClient {
             throw SharedCoreError.encodingError
         }
 
-        return try await withThrowingTaskGroup(of: String.self) { group in
-            group.addTask {
-                try await withCheckedThrowingContinuation { continuation in
-                    Task {
-                        await self.addContinuation(continuation)
-                        do {
-                            try stdin.write(contentsOf: writeData)
-                        } catch {
-                            continuation.resume(throwing: error)
+        let reqId = UUID()
+        return try await withTaskCancellationHandler {
+            try await withThrowingTaskGroup(of: String.self) { group in
+                group.addTask {
+                    try await withCheckedThrowingContinuation { continuation in
+                        Task {
+                            await self.registerContinuation(id: reqId, continuation: continuation)
+                            do {
+                                try stdin.write(contentsOf: writeData)
+                            } catch {
+                                continuation.resume(throwing: error)
+                            }
                         }
                     }
                 }
+                group.addTask {
+                    try await Task.sleep(nanoseconds: 5_000_000_000)
+                    throw SharedCoreError.timeout
+                }
+                let result = try await group.next()!
+                group.cancelAll()
+                return result
             }
-            group.addTask {
-                try await Task.sleep(nanoseconds: 5_000_000_000)
-                throw SharedCoreError.timeout
+        } onCancel: {
+            Task { [weak self] in
+                await self?.cancelRequest(id: reqId)
             }
-            let result = try await group.next()!
-            group.cancelAll()
-            return result
         }
     }
 
-    private func addContinuation(_ cont: CheckedContinuation<String, Error>) {
-        pendingContinuations.append(cont)
+    private func registerContinuation(id: UUID, continuation: CheckedContinuation<String, Error>) {
+        pendingContinuations[id] = continuation
+    }
+
+    private func cancelRequest(id: UUID) {
+        if let cont = pendingContinuations.removeValue(forKey: id) {
+            cont.resume(throwing: SharedCoreError.timeout)
+        }
     }
 
     deinit {
