@@ -228,9 +228,13 @@ that on This Mac it asks before an action such as opening an app.
 
 - With two members whose handles overlap, such as `@reviewer` and `@reviewer-2`,
   end a message with `@reviewer` and press Enter. The message should send as
-  typed and reach `@reviewer`. Try a partial handle and a bare `@` as well.
-  Enter should leave either draft alone until you navigate to a suggestion
-  with the arrow keys or click one. Shift+Enter should insert a newline.
+  typed and reach `@reviewer`. In the same group, type a sentence ending in a
+  partial handle such as `@rev` and attach an image. Press Enter with the
+  default suggestion highlighted. It should replace only the partial handle,
+  add a space, and keep the cursor ready for more typing. The preceding text and
+  attachment should stay in the draft, with no text selected. Repeat with a bare
+  `@`, and use the arrow keys to confirm a different suggestion. Shift+Enter
+  should insert a newline.
 - Start a long reply from one agent and address a new message to an idle
   agent in the same group. Use agents on This Mac or separate computers so
   the second reply can start immediately. Send another request to the first

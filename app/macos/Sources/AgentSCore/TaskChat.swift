@@ -113,11 +113,13 @@ public enum TaskChatRouting {
         case none
     }
 
-    public static func composerAction(highlightedMember: UUID?, hasUnfinishedMention: Bool,
-                                      canSend: Bool) -> ComposerAction {
+    public static func composerAction(highlightedMember: UUID?, suggestedMember: UUID?,
+                                      hasUnfinishedMention: Bool, canSend: Bool) -> ComposerAction {
         if let highlightedMember { return .completeMention(highlightedMember) }
-        if canSend && !hasUnfinishedMention { return .send }
-        return .none
+        if hasUnfinishedMention {
+            return suggestedMember.map(ComposerAction.completeMention) ?? .none
+        }
+        return canSend ? .send : .none
     }
 
     public static func canStartReply(to memberID: UUID, explicitlyAddressed: Bool, activeMembers: Set<UUID>,

@@ -158,6 +158,8 @@ struct TaskChatView: View {
     private func chat(_ room: TaskChatRoom) -> some View {
         let draft = draftBinding(for: room.id)
         let suggestions = mentionSuggestions(in: draft.wrappedValue, members: room.members)
+        let action = composerAction(in: draft.wrappedValue, room: room, suggestions: suggestions)
+        let selectedMember = if case let .completeMention(id) = action { id } else { nil as UUID? }
         return VStack(spacing: 0) {
             header(room)
             Divider()
@@ -167,9 +169,10 @@ struct TaskChatView: View {
                     Text(verbatim: error).font(.caption).foregroundStyle(.red)
                 }
                 if !suggestions.isEmpty {
-                    mentionPicker(suggestions) { chooseMention($0, in: draft) }
+                    mentionPicker(suggestions, selectedMember: selectedMember) { chooseMention($0, in: draft) }
                 }
-                composer(draft: draft, room: room, suggestions: suggestions)
+                composer(draft: draft, room: room, suggestions: suggestions, action: action,
+                         selectedMember: selectedMember)
             }
             .frame(maxWidth: 820, alignment: .leading)
             .padding(.horizontal, 24).padding(.top, 8).padding(.bottom, 16)
@@ -361,14 +364,14 @@ struct TaskChatView: View {
         .id(room.id)
     }
 
-    private func composer(draft: Binding<String>, room: TaskChatRoom, suggestions: [TaskChatMember]) -> some View {
+    private func composer(draft: Binding<String>, room: TaskChatRoom, suggestions: [TaskChatMember],
+                          action: TaskChatRouting.ComposerAction, selectedMember: UUID?) -> some View {
         let text = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachments = attachmentDrafts[room.id] ?? ComposerAttachmentDraft()
         let hasImages = !attachments.files.isEmpty
         let recipients = room.addressedRecipients(in: text, hasAttachments: hasImages)
         let importing = attachments.pendingDrops > 0
         let dropTarget = isImageDropTargeted && !importing
-        let action = composerAction(in: draft.wrappedValue, room: room, suggestions: suggestions)
         let actionEnabled = action != .none
         let actionLabel = if case .completeMention = action { "Select agent mention" } else { "Send message" }
         return VStack(alignment: .leading, spacing: 5) {
@@ -395,15 +398,19 @@ struct TaskChatView: View {
                                 editor.insertNewlineIgnoringFieldEditor(nil)
                                 return .handled
                             }
-                            .onKeyPress(.upArrow) { moveMention(by: -1, in: suggestions) }
-                            .onKeyPress(.downArrow) { moveMention(by: 1, in: suggestions) }
+                            .onKeyPress(.upArrow) { moveMention(by: -1, in: suggestions, from: selectedMember) }
+                            .onKeyPress(.downArrow) { moveMention(by: 1, in: suggestions, from: selectedMember) }
                             .onKeyPress(.escape) {
                                 guard !suggestions.isEmpty else { return .ignored }
                                 hidesSuggestions = true
                                 highlightedMember = nil
                                 return .handled
                             }
-                            .background(ComposerPasteShortcut(isEnabled: composerFocused) { pasteImages(in: room.id) })
+                            .background(ComposerKeyboardShortcuts(
+                                isEnabled: composerFocused,
+                                onReturn: { submit(draft, room: room, suggestions: suggestions) },
+                                paste: { pasteImages(in: room.id) }
+                            ))
                             .padding(.vertical, 9)
                         Button { submit(draft, room: room, suggestions: suggestions) } label: {
                             Image(systemName: "arrow.up").font(.system(size: 14, weight: .bold))
@@ -556,7 +563,7 @@ struct TaskChatView: View {
         }
     }
 
-    private func mentionPicker(_ suggestions: [TaskChatMember],
+    private func mentionPicker(_ suggestions: [TaskChatMember], selectedMember: UUID?,
                                choose: @escaping (TaskChatMember) -> Void) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -572,7 +579,7 @@ struct TaskChatView: View {
                                                detail: .routeOnly)
                                 .padding(.horizontal, 8).padding(.vertical, 4)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(member.id == highlightedMember ? Theme.bubble : .clear,
+                                .background(member.id == selectedMember ? Theme.bubble : .clear,
                                             in: RoundedRectangle(cornerRadius: 6))
                                 .contentShape(Rectangle())
                         }
@@ -599,9 +606,9 @@ struct TaskChatView: View {
         composerFocused = true
     }
 
-    private func moveMention(by offset: Int, in suggestions: [TaskChatMember]) -> KeyPress.Result {
+    private func moveMention(by offset: Int, in suggestions: [TaskChatMember], from selectedMember: UUID?) -> KeyPress.Result {
         guard !suggestions.isEmpty else { return .ignored }
-        let index = suggestions.firstIndex { $0.id == highlightedMember }
+        let index = suggestions.firstIndex { $0.id == selectedMember }
         let next = index.map { min(max($0 + offset, 0), suggestions.count - 1) }
             ?? (offset > 0 ? 0 : suggestions.count - 1)
         highlightedMember = suggestions[next].id
@@ -615,10 +622,12 @@ struct TaskChatView: View {
         let hasImages = !attachments.files.isEmpty
         let canSend = attachments.pendingDrops == 0 && !room.members.isEmpty && (!text.isEmpty || hasImages)
             && room.addressedRecipients(in: text, hasAttachments: hasImages) != nil
-        let unfinishedMention = !suggestions.isEmpty && mentionRange(in: draft).map { draft[$0] == "@" } == true
+        let unfinishedMention = !suggestions.isEmpty && mentionRange(in: draft).map {
+            room.addressedRecipients(in: String(draft[$0]))?.isEmpty != false
+        } == true
         let selection = suggestions.first { $0.id == highlightedMember }
-        return TaskChatRouting.composerAction(highlightedMember: selection?.id, hasUnfinishedMention: unfinishedMention,
-                                              canSend: canSend)
+        return TaskChatRouting.composerAction(highlightedMember: selection?.id, suggestedMember: suggestions.first?.id,
+                                              hasUnfinishedMention: unfinishedMention, canSend: canSend)
     }
 
     private func submit(_ draft: Binding<String>, room: TaskChatRoom, suggestions: [TaskChatMember]) {

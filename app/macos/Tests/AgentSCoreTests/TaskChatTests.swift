@@ -36,17 +36,19 @@ struct TaskChatTests {
         let members = TaskChatRouting.members(for: [(lead, "Team Lead"), (reviewer, "Lead")])
         let recipients = TaskChatRouting.addressedRecipients(in: "Please review this, @lead", members: members)
         #expect(recipients == [reviewer])
-        #expect(TaskChatRouting.composerAction(highlightedMember: nil, hasUnfinishedMention: false,
-                                               canSend: recipients != nil) == .send)
+        #expect(TaskChatRouting.composerAction(highlightedMember: nil, suggestedMember: lead,
+                                               hasUnfinishedMention: false, canSend: recipients != nil) == .send)
     }
 
-    @Test func enterCompletesOnlyAnExplicitlyHighlightedSuggestion() {
-        #expect(TaskChatRouting.composerAction(highlightedMember: nil, hasUnfinishedMention: false,
-                                               canSend: false) == .none)
-        #expect(TaskChatRouting.composerAction(highlightedMember: nil, hasUnfinishedMention: true,
-                                               canSend: true) == .none)
-        #expect(TaskChatRouting.composerAction(highlightedMember: analyst, hasUnfinishedMention: true,
-                                               canSend: false) == .completeMention(analyst))
+    @Test func enterCompletesAnUnfinishedMentionWithTheVisibleSuggestion() {
+        #expect(TaskChatRouting.composerAction(highlightedMember: nil, suggestedMember: lead,
+                                               hasUnfinishedMention: true, canSend: false) == .completeMention(lead))
+        #expect(TaskChatRouting.composerAction(highlightedMember: nil, suggestedMember: lead,
+                                               hasUnfinishedMention: true, canSend: true) == .completeMention(lead))
+        #expect(TaskChatRouting.composerAction(highlightedMember: analyst, suggestedMember: lead,
+                                               hasUnfinishedMention: true, canSend: false) == .completeMention(analyst))
+        #expect(TaskChatRouting.composerAction(highlightedMember: nil, suggestedMember: nil,
+                                               hasUnfinishedMention: true, canSend: false) == .none)
     }
 
     @Test func anAddressedReplyCanPassOtherMembersWithoutPassingItsOwnQueue() {

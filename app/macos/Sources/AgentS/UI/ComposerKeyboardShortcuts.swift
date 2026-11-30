@@ -1,15 +1,17 @@
 import AppKit
 import SwiftUI
 
-/// Lets the active composer handle image paste while AppKit keeps normal text paste.
-struct ComposerPasteShortcut: NSViewRepresentable {
+/// Handles composer shortcuts before AppKit dispatches them to the field editor.
+struct ComposerKeyboardShortcuts: NSViewRepresentable {
     let isEnabled: Bool
+    var onReturn: (() -> Void)? = nil
     let paste: () -> Bool
 
     func makeNSView(context: Context) -> MonitorView { MonitorView() }
 
     func updateNSView(_ view: MonitorView, context: Context) {
         view.isEnabled = isEnabled && context.environment.isEnabled
+        view.onReturn = onReturn
         view.paste = paste
     }
 
@@ -19,6 +21,7 @@ struct ComposerPasteShortcut: NSViewRepresentable {
 
     final class MonitorView: NSView {
         var isEnabled = false
+        var onReturn: (() -> Void)?
         var paste: (() -> Bool)?
         private var monitor: Any?
 
@@ -28,8 +31,7 @@ struct ComposerPasteShortcut: NSViewRepresentable {
             guard window != nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 let handled = MainActor.assumeIsolated {
-                    guard let self, self.isPasteShortcut(event) else { return false }
-                    return self.paste?() == true
+                    self?.handleShortcut(event) == true
                 }
                 return handled ? nil : event
             }
@@ -43,12 +45,21 @@ struct ComposerPasteShortcut: NSViewRepresentable {
             self.monitor = nil
         }
 
-        private func isPasteShortcut(_ event: NSEvent) -> Bool {
-            let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
-            guard isEnabled, modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "v",
-                  let window, event.window === window,
+        private func handleShortcut(_ event: NSEvent) -> Bool {
+            guard isEnabled, let window, event.window === window,
                   let editor = window.firstResponder as? NSTextView, !editor.hasMarkedText() else { return false }
-            return true
+            let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            switch (modifiers, event.charactersIgnoringModifiers?.lowercased()) {
+            case ([], "\r"), ([], "\u{3}"):
+                guard let onReturn else { return false }
+                // Holding Return should neither complete a second mention nor send the draft.
+                if !event.isARepeat { onReturn() }
+                return true
+            case (.command, "v"):
+                return paste?() == true
+            default:
+                return false
+            }
         }
     }
 }
