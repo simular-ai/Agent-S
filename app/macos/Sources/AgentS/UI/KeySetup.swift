@@ -97,7 +97,7 @@ extension KeySetup {
     static func box(_ model: AppModel) -> KeySetup {
         KeySetup(service: "Simular Box", prefix: "cb_", page: URL(string: "https://box.simular.ai/access")!,
                  howTo: "Sign in, click Create key under Keys and devices, then copy it (it's shown once).",
-                 hasKey: model.hasBoxKey, save: { model.saveBoxKey($0) }, remove: { model.removeBoxKey() })
+                 hasKey: BoxAccount.hasLegacyKey, save: { model.saveBoxKey($0) }, remove: { model.removeBoxKey() })
     }
 
     static func openRouter(_ model: AppModel) -> KeySetup {

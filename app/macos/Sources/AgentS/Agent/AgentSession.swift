@@ -882,13 +882,13 @@ final class AgentSession: ObservableObject, Identifiable {
 
     private struct BoxApprovalTarget: Equatable {
         let name: String?
-        let key: String?
+        let connection: String?
         let endpoint: URL?
     }
 
     private var boxApprovalTarget: BoxApprovalTarget? {
         guard config.computer == .box else { return nil }
-        return BoxApprovalTarget(name: config.boxName, key: BoxAccount.key(for: config.boxEndpoint),
+        return BoxApprovalTarget(name: config.boxName, connection: BoxAccount.identity(for: config.boxEndpoint),
                                  endpoint: config.boxEndpoint)
     }
 
@@ -901,7 +901,7 @@ final class AgentSession: ObservableObject, Identifiable {
             guard await requestLocalApproval(turn: expectedTurn, title: "Start task",
                                              text: text, isTaskApproval: true) else { return false }
         }
-        if box.key == nil || boxApprovalTarget != box {
+        if box.connection == nil || boxApprovalTarget != box {
             notice("The Simular Box connection changed. Send the task again to use the current connection.", isError: true)
             return false
         }
@@ -1082,7 +1082,7 @@ final class AgentSession: ObservableObject, Identifiable {
 
     /// Runs one turn of Claude Code on the Mac for a box agent: no built-in tools, box's MCP only,
     /// its own config folder; the box key passes through the environment only.
-    func sendOnBox(_ prompt: String, command: BoxClaudeCommand, claude: URL, boxToken: String, dataFolder: URL,
+    func sendOnBox(_ prompt: String, command: BoxClaudeCommand, claude: URL, dataFolder: URL,
                    memoryRoute: AgentMemoryRoute? = nil,
                    verifyRoute: ((AgentMemoryRoute) async -> AgentMemoryRoute)? = nil,
                    resolveModelLimits: (() async -> ModelTokenLimits?)? = nil) {
@@ -1095,10 +1095,11 @@ final class AgentSession: ObservableObject, Identifiable {
         runClaudeInApp(prompt, claude: claude, folder: folder, provider: command.provider,
                        accountProfile: usesAccount ? ClaudeAccount.profile(in: dataFolder) : nil,
                        memoryRoute: memoryRoute, legacyResume: legacyResume, verifyRoute: verifyRoute,
-                       resolveModelLimits: resolveModelLimits, prepare: { configDir, promptForModel, resume, limits in
+                       resolveModelLimits: resolveModelLimits, prepare: { configDir, promptForModel, resume, limits, boxToken in
             command.prompt = promptForModel
             command.resume = resume
             command.modelLimits = limits
+            guard let boxToken else { throw BoxAccount.connectionRequired }
             try Data(Box.mcpConfig(endpoint: command.boxEndpoint).utf8).write(to: mcp, options: .atomic)
             return (command.arguments(mcpConfigPath: mcp.path),
                     command.environment(home: FileManager.default.homeDirectoryForCurrentUser.path,
@@ -1125,7 +1126,7 @@ final class AgentSession: ObservableObject, Identifiable {
                        accountProfile: usesAccount ? ClaudeAccount.profile(in: dataFolder) : nil,
                        workingDirectory: usesAccount ? nil : FileManager.default.homeDirectoryForCurrentUser,
                        memoryRoute: memoryRoute, legacyResume: legacyResume, verifyRoute: verifyRoute,
-                       resolveModelLimits: resolveModelLimits, prepare: { configDir, promptForModel, resume, limits in
+                       resolveModelLimits: resolveModelLimits, prepare: { configDir, promptForModel, resume, limits, _ in
             command.prompt = promptForModel
             command.resume = resume
             command.modelLimits = limits
@@ -1379,7 +1380,7 @@ final class AgentSession: ObservableObject, Identifiable {
                                 memoryRoute: AgentMemoryRoute?, legacyResume: String?,
                                 verifyRoute: ((AgentMemoryRoute) async -> AgentMemoryRoute)? = nil,
                                 resolveModelLimits: (() async -> ModelTokenLimits?)? = nil,
-                                prepare: @escaping (URL, String, String?, ModelTokenLimits?) throws -> ([String], [String: String]),
+                                prepare: @escaping (URL, String, String?, ModelTokenLimits?, String?) throws -> ([String], [String: String]),
                                 toolsAllowed: @escaping @Sendable ([String]) -> Bool, toolsRule: String) {
         let item = beginTurnMessage(prompt, memoryRoute: memoryRoute)
         isRunning = true
@@ -1388,7 +1389,7 @@ final class AgentSession: ObservableObject, Identifiable {
         turn = UUID().uuidString
         let turnID = turn
         let box = boxApprovalTarget
-        let launch = { [self] (limits: ModelTokenLimits?) in
+        let launch = { [self] (limits: ModelTokenLimits?, boxToken: String?) in
             guard turn == turnID, isRunning, !isStopping, !Task.isCancelled else { return }
             guard handoffMayLaunch() else {
                 completeTurn(success: false, stoppedSafely: true)
@@ -1396,7 +1397,7 @@ final class AgentSession: ObservableObject, Identifiable {
             }
             let resume = resumeOnRoute(activeMemoryRoute, legacy: legacyResume)
             startClaudeInApp(modelPrompt(for: item), resume: resume, claude: claude, folder: folder,
-                             accountProfile: accountProfile, workingDirectory: workingDirectory, modelLimits: limits, prepare: prepare,
+                             accountProfile: accountProfile, workingDirectory: workingDirectory, modelLimits: limits, boxToken: boxToken, prepare: prepare,
                              toolsAllowed: toolsAllowed, toolsRule: toolsRule, turnID: turnID)
         }
         if box != nil || resolveModelLimits != nil || (verifyRoute != nil && memoryRoute != nil) {
@@ -1415,22 +1416,33 @@ final class AgentSession: ObservableObject, Identifiable {
                     return
                 }
                 let limits = await resolveModelLimits?()
-                launch(limits)
+                var boxToken: String?
+                if let box {
+                    let access = await BoxAccount.access(for: box.endpoint)
+                    guard turn == turnID, isRunning, !isStopping, !Task.isCancelled else { return }
+                    guard let access, access.identity == box.connection, boxApprovalTarget == box else {
+                        notice("Check the Simular Box connection and send the task again.", isError: true)
+                        completeTurn(success: false, stoppedSafely: true)
+                        return
+                    }
+                    boxToken = access.token
+                }
+                launch(limits, boxToken)
             }
         } else {
-            launch(nil)
+            launch(nil, nil)
         }
     }
 
     private func startClaudeInApp(_ prompt: String, resume: String?, claude: URL, folder: URL, accountProfile: URL?,
-                                  workingDirectory: URL?, modelLimits: ModelTokenLimits?,
-                                  prepare: (URL, String, String?, ModelTokenLimits?) throws -> ([String], [String: String]),
+                                  workingDirectory: URL?, modelLimits: ModelTokenLimits?, boxToken: String?,
+                                  prepare: (URL, String, String?, ModelTokenLimits?, String?) throws -> ([String], [String: String]),
                                   toolsAllowed: @escaping @Sendable ([String]) -> Bool, toolsRule: String, turnID: String) {
         let configDir = accountProfile ?? folder.appendingPathComponent("claude", isDirectory: true)
         let work = folder.appendingPathComponent("work", isDirectory: true)
         do {
             for dir in [configDir, work] { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
-            let (arguments, environment) = try prepare(configDir, prompt, resume, modelLimits)
+            let (arguments, environment) = try prepare(configDir, prompt, resume, modelLimits, boxToken)
             let process = Process()
             process.executableURL = claude
             process.arguments = arguments

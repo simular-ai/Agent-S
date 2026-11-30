@@ -380,6 +380,7 @@ struct Sidebar: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
                     TaskChatSidebarSection()
+                    BoxSidebarSection { showSettings = true }
                     Divider().padding(.horizontal, 6).padding(.vertical, 4)
                     ForEach(AgentLocation.allCases) { location in
                         AgentSection(location: location, creating: $creating, renaming: $renaming, newName: $newName, agentSettings: $agentSettings)

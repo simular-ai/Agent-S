@@ -976,7 +976,7 @@ struct ChatView: View {
                 }
                 if (!model.hasSelectedBoxKey && agent.config.endpoint == nil) || (model.provider == .openRouter && !model.hasOpenRouterKey) {
                     Form {
-                        if !model.hasSelectedBoxKey, agent.config.endpoint == nil { KeySetup.box(model) }
+                        if !model.hasSelectedBoxKey, agent.config.endpoint == nil { BoxConnectionSettings() }
                         if model.provider == .openRouter, !model.hasOpenRouterKey { KeySetup.openRouter(model) }
                     }
                     .formStyle(.grouped).frame(maxWidth: 480, maxHeight: 260)
