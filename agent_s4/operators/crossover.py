@@ -45,7 +45,11 @@ from agent_s4.tournament import _collect_per_task_records, tournament
 
 from agent_s4.benchmark_spec import ns
 from agent_s4.constants import BUILDER_LOGS_DIR, EVAL_SETS_DIR
-from agent_s4.git_utils import git_archive_variant, git_tag_variant
+from agent_s4.git_utils import (
+    git_archive_variant,
+    git_checkout_variant,
+    git_tag_variant,
+)
 from agent_s4.utils import (
     _load_val_tasks,
     get_next_variant_num,
@@ -143,6 +147,10 @@ class Crossover(Operator):
         scratch_handle = None
 
         try:
+            # Put HEAD on parent_a before staging. Otherwise HEAD stays on
+            # whichever variant was tagged last, and a Builder that reads git
+            # history merges that variant instead of parent_a.
+            git_checkout_variant(clone_dir, parent_a["tag"])
             git_archive_variant(clone_dir, parent_a["tag"], tmp_a)
             git_archive_variant(clone_dir, parent_b["tag"], tmp_b)
             for d in (pa_dir, pb_dir):

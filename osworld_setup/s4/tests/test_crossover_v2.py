@@ -123,6 +123,7 @@ def _common_patches(local_pop):
         "record_builder_cost": MagicMock(),
         "record_eval_costs": MagicMock(),
         "git_archive_variant": MagicMock(),
+        "git_checkout_variant": MagicMock(),
         "git_tag_variant": MagicMock(),
         "get_next_variant_num": MagicMock(return_value=3),
         # Real fn reads eval_cache from disk + the DB; mock it here (the real
@@ -235,6 +236,12 @@ def test_crossover_both_parents_local(tmp_path):
     assert variant_dict["parent_id"] == "haiku-if-001"
     assert variant_dict["parent_b_id"] == "haiku-if-002"
     assert variant_dict["origin"] == "crossover"
+
+    # HEAD must sit on parent_a, not on whichever variant was tagged last,
+    # or the child's commit and the Builder's view of history are wrong.
+    patches["git_checkout_variant"].assert_called_once_with(
+        str(state.clone_dir), "evol/haiku/if-001",
+    )
     assert variant_dict["step"] == 6
     assert variant_dict["island"] == "haiku"
 
