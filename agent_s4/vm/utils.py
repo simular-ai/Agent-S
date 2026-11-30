@@ -22,6 +22,8 @@ import requests
 logger = logging.getLogger("agent_s4.vm.utils")
 
 VM_SHADOW_DIR = "/home/user/shadow_interface"
+# The task agent's own Python (Prime's IPython kernel), when its runtime is on the VM.
+PRIME_KERNEL_PYTHON = "/opt/prime-agent/python/bin/python3"
 # Each block is embedded in a shell command that the VM runs as a single
 # argument to /bin/sh -c, so the *encoded* block has to stay under Linux's
 # MAX_ARG_STRLEN (32 pages = 131072 bytes) -- a per-argument cap that ARG_MAX
@@ -448,21 +450,62 @@ def upload_shadow_interface(controller, shadow_dir):
     return True
 
 
+# How long setup.sh may run on a task VM (it runs detached; see run_setup_script).
+SETUP_DEADLINE_S = 600
+
+
 def run_setup_script(controller, client_password="osworld-public-evaluation"):
     """Run the shadow_interface's setup.sh on the VM. Passes the VM password
     via CLIENT_PASSWORD so setup.sh can apt-install utilities under sudo.
-    Timeout=600s — on a freshly booted VM the first apt update pulls every
-    index from the image's hk.archive.ubuntu.com mirror, which measured 55 s
-    even on a warm VM on 2026-10-07; 180 s left fresh VMs failing setup."""
-    result = _execute_shell_on_vm(
+    Deadline 600s — on a freshly booted VM the first apt update pulls every
+    index from the image's mirror, which can take about a minute.
+
+    PRIME_AGENT_KERNEL_PYTHON names the task agent's own Python when its
+    runtime is already on the VM (empty otherwise), so setup.sh can install
+    packages where the agent and the package run."""
+    # setup.sh runs detached and writes its exit code to a file, which is
+    # polled with short calls. Installing into the VM's system python3 can make
+    # OSWorld's control server (which runs on that python) restart, and a
+    # single long call to it would be cut by that restart.
+    rc_file, log_file = "/tmp/shadow_setup.rc", "/tmp/shadow_setup.log"
+    started = _execute_shell_on_vm(
         controller,
-        f"cd {VM_SHADOW_DIR} && CLIENT_PASSWORD='{client_password}' bash setup.sh",
-        timeout=600,
+        f"rm -f {rc_file} {log_file}; cd {VM_SHADOW_DIR} && "
+        f"PRIME_AGENT_KERNEL_PYTHON=$([ -x {PRIME_KERNEL_PYTHON} ] && echo {PRIME_KERNEL_PYTHON}) "
+        f"CLIENT_PASSWORD='{client_password}' "
+        f"setsid nohup bash -c 'bash setup.sh > {log_file} 2>&1; echo $? > {rc_file}' "
+        f"> /dev/null 2>&1 < /dev/null & echo started",
+        timeout=60,
     )
-    if result is None or result.get("returncode", -1) != 0:
-        logger.warning("Setup script failed (non-fatal): %s", result)
+    if started is None or started.get("returncode", -1) != 0:
+        logger.warning("Setup script could not be started: %s", started)
         return False
-    return True
+    deadline = time.time() + SETUP_DEADLINE_S
+    code = None
+    while time.time() < deadline:
+        time.sleep(5)
+        r = _execute_shell_on_vm(controller, f"cat {rc_file} 2>/dev/null", timeout=30)
+        text = ((r or {}).get("output") or "").strip()
+        if text.lstrip("-").isdigit():
+            code = int(text)
+            break
+    if code is None:
+        logger.warning("Setup script gave no exit code within %ss", SETUP_DEADLINE_S)
+        return False
+    if code != 0:
+        tail = _execute_shell_on_vm(controller, f"tail -c 2000 {log_file} 2>/dev/null", timeout=30)
+        logger.warning("Setup script failed with exit code %s: %s", code,
+                       ((tail or {}).get("output") or "").strip())
+        return False
+    # setup.sh may have made the server restart near its end; wait until it
+    # answers again before the caller's next command.
+    for _ in range(24):
+        r = _execute_shell_on_vm(controller, "echo ok", timeout=15)
+        if r is not None and (r.get("output") or "").strip() == "ok":
+            return True
+        time.sleep(5)
+    logger.warning("Setup script finished but the VM's server did not answer afterwards")
+    return False
 
 
 def _get_agent_exit_marker(controller):
