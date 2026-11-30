@@ -1,7 +1,6 @@
 import Foundation
 
-/// What an agent says about itself. Written once per agent and read by **Manage members**, the
-/// @mention picker and the responder picker, so a request is given to the member that can do it.
+/// What an agent can do, shared by its profile and group responder selection.
 ///
 /// Every field is optional and older agents have none: a field the user never filled in falls back to
 /// what the agent's settings already prove (its harness, its computer, its access), so no agent ever
@@ -13,21 +12,30 @@ public struct AgentProfile: Codable, Equatable, Sendable {
     public var goodAt: String?
     /// What the agent can reach, e.g. "This Mac, ~/Workspace/Agent-S, full access".
     public var canAccess: String?
+    /// User-supplied benchmark results and their sources for this agent's configuration.
+    public var benchmarks: String?
 
-    public init(canDo: String? = nil, goodAt: String? = nil, canAccess: String? = nil) {
+    public init(canDo: String? = nil, goodAt: String? = nil, canAccess: String? = nil, benchmarks: String? = nil) {
         self.canDo = canDo
         self.goodAt = goodAt
         self.canAccess = canAccess
+        self.benchmarks = benchmarks
     }
 
     public var isEmpty: Bool {
         Self.items(canDo).isEmpty && Self.items(goodAt).isEmpty && Self.items(canAccess).isEmpty
+            && Self.trimmed(benchmarks) == nil
     }
 
     /// A profile with nothing written in it is stored as no profile at all, so the derived lines show.
     public var normalized: AgentProfile? {
         isEmpty ? nil : AgentProfile(canDo: Self.joined(canDo), goodAt: Self.joined(goodAt),
-                                     canAccess: Self.joined(canAccess))
+                                     canAccess: Self.joined(canAccess), benchmarks: Self.trimmed(benchmarks))
+    }
+
+    fileprivate static func trimmed(_ text: String?) -> String? {
+        guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+        return text
     }
 
     /// Free text is split the way people write lists: one item per line, or comma/semicolon separated.
@@ -59,13 +67,14 @@ public struct AgentProfileDefaults: Equatable, Sendable {
     }
 }
 
-/// One agent's profile, resolved: what the dialog draws under its name, and what the responder picker
+/// One agent's profile, resolved: what the profile button opens, and what the responder picker
 /// reads before it assigns a request. The user's own words win; anything left blank comes from the
 /// agent's settings; anything that is still blank says so, rather than rendering an empty row.
 public struct AgentProfileSummary: Equatable, Sendable {
     public let canDo: [String]
     public let goodAt: [String]
     public let canAccess: [String]
+    public let benchmarks: String?
     /// This member's job in **this** group chat, as written by the user (or a sensible default).
     public let groupRole: [String]
     /// True when the user wrote the group role themselves rather than getting the default.
@@ -76,6 +85,7 @@ public struct AgentProfileSummary: Equatable, Sendable {
         canDo = Self.resolve(profile?.canDo, defaults.canDo)
         goodAt = Self.resolve(profile?.goodAt, defaults.goodAt)
         canAccess = Self.resolve(profile?.canAccess, defaults.canAccess)
+        benchmarks = AgentProfile.trimmed(profile?.benchmarks)
         let written = AgentProfile.items(groupRole)
         hasWrittenGroupRole = !written.isEmpty
         var mention = "its handle"
@@ -91,24 +101,11 @@ public struct AgentProfileSummary: Equatable, Sendable {
         "general member: takes a request that matches its skills, or a request for \(mention)"
     }
 
-    /// The lines the **Manage members** rows and the @mention picker draw, always non-empty.
-    public var lines: [String] {
-        ["Can do: " + canDo.joined(separator: ", "),
-         "Good at: " + goodAt.joined(separator: ", "),
-         "Can access: " + canAccess.joined(separator: ", "),
-         "In this group: " + groupRole.joined(separator: ", ")]
-    }
-
-    /// One paragraph, for the responder picker and the member's own turn prompt.
+    /// One paragraph for the member's own turn prompt.
     public var promptText: String {
         "can do: \(canDo.joined(separator: ", ")); good at: \(goodAt.joined(separator: ", ")); "
             + "can access: \(canAccess.joined(separator: ", ")); role in this group: "
-            + groupRole.joined(separator: ", ")
-    }
-
-    /// Words the fallback picker matches a request against, so profiles also steer assignment offline.
-    public var capabilityWords: [String] {
-        goodAt + canDo
+            + groupRole.joined(separator: ", ") + (benchmarks.map { "; benchmarks: " + $0 } ?? "")
     }
 
     private static func resolve(_ written: String?, _ fallback: [String]) -> [String] {

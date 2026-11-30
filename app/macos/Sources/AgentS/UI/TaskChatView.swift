@@ -566,10 +566,8 @@ struct TaskChatView: View {
                             TaskChatMemberLine(profile: memberProfile(id: member.id, name: member.name,
                                                                       handle: member.handle,
                                                                       session: model.agents.first { $0.id == member.id },
-                                                                      model: model,
-                                                                      groupRole: member.groupRole),
-                                               session: model.agents.first { $0.id == member.id },
-                                               detail: .routeOnly)
+                                                                      model: model),
+                                               session: model.agents.first { $0.id == member.id })
                                 .padding(.horizontal, 8).padding(.vertical, 4)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(member.id == highlightedMember ? Theme.bubble : .clear,
@@ -969,6 +967,7 @@ struct TaskChatEditor: View {
     @State private var groupDescription: String
     @State private var memberIDs: [UUID]
     @State private var showsError = false
+    @State private var presentedProfileID: UUID?
     @State private var editingMember: TaskChatMember?
 
     init(room: TaskChatRoom?) {
@@ -986,39 +985,22 @@ struct TaskChatEditor: View {
                 .font(.headline).padding(16)
             Divider()
             Form {
-                if let room {
+                if room != nil {
                     Section("Current members") {
                         if sections.currentMembers.isEmpty {
                             Text("No members yet.").foregroundStyle(.secondary)
                         }
                         ForEach(sections.currentMembers) { profile in
-                            let session = model.agents.first { $0.id == profile.id }
-                            HStack(spacing: 6) {
-                                memberToggle(profile, session: session, detail: .full,
-                                             needsCodexAccessReview: codexAccessChanges.contains(profile.id))
-                                    .disabled(session == nil && !memberIDs.contains(profile.id))
-                                if let member = liveRoom?.members.first(where: { $0.id == profile.id }) {
-                                    Button {
-                                        editingMember = member
-                                    } label: {
-                                        Label("Edit profile", systemImage: "square.and.pencil")
-                                            .labelStyle(.iconOnly)
-                                    }
-                                    .buttonStyle(.borderless)
-                                    .help("Edit what @\(member.handle) can do, can access, and does in this group")
-                                }
-                            }
+                            memberRow(profile, member: liveRoom?.members.first { $0.id == profile.id },
+                                      needsCodexAccessReview: codexAccessChanges.contains(profile.id))
                         }
                     }
                 }
                 if room == nil { groupDetails }
-                // Directly under the members, so their profiles stay inside the sheet even when
-                // the members above them have workspace and access lines.
                 if !sections.availableAgents.isEmpty || room == nil {
                     Section(room == nil ? "Members" : "Add members") {
                         ForEach(sections.availableAgents) { profile in
-                            memberToggle(profile, session: model.agents.first { $0.id == profile.id },
-                                         detail: .firstProfileLine)
+                            memberRow(profile)
                         }
                     }
                 }
@@ -1088,14 +1070,34 @@ struct TaskChatEditor: View {
         })
     }
 
-    private func memberToggle(_ profile: GroupMemberProfile, session: AgentSession?,
-                              detail: TaskChatMemberLine.Detail = .full,
-                              needsCodexAccessReview: Bool = false) -> some View {
-        Toggle(isOn: membership(profile.id)) {
-            TaskChatMemberLine(profile: profile, session: session, detail: detail,
-                               needsCodexAccessReview: needsCodexAccessReview)
+    private func memberRow(_ profile: GroupMemberProfile, member: TaskChatMember? = nil,
+                           needsCodexAccessReview: Bool = false) -> some View {
+        let session = model.agents.first { $0.id == profile.id }
+        let isPresented = Binding(get: { presentedProfileID == profile.id }, set: { presented in
+            if presented { presentedProfileID = profile.id }
+            else if presentedProfileID == profile.id { presentedProfileID = nil }
+        })
+        return HStack(alignment: .top, spacing: 12) {
+            Toggle(isOn: membership(profile.id)) {
+                TaskChatMemberLine(profile: profile, session: session,
+                                   needsCodexAccessReview: needsCodexAccessReview)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .toggleStyle(.checkbox)
+            .disabled(session == nil && !memberIDs.contains(profile.id))
+
+            Button("Profile") { isPresented.wrappedValue.toggle() }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .fixedSize()
+                .accessibilityLabel(Text("Profile for \(session?.config.name ?? profile.name)"))
+                .popover(isPresented: isPresented, arrowEdge: .trailing) {
+                    TaskChatProfileDetails(row: profile, config: session?.config, member: member) { member in
+                        presentedProfileID = nil
+                        editingMember = member
+                    }
+                }
         }
-        .toggleStyle(.checkbox)
     }
 
     /// The saved group, not the copy this sheet opened with, so an edited role shows immediately.
@@ -1109,7 +1111,6 @@ struct TaskChatEditor: View {
         let members = (liveRoom?.members ?? []).map { member in
             memberProfile(id: member.id, name: member.name, handle: member.handle,
                           session: model.agents.first { $0.id == member.id }, model: model,
-                          groupRole: member.groupRole,
                           needsCodexAccessReview: selectedCodexAccessChanges.contains(member.id), group: .currentMember)
         }
         let currentMemberIDs = Set(room?.members.map(\.id) ?? [])
@@ -1126,6 +1127,63 @@ struct TaskChatEditor: View {
     }
 }
 
+private struct TaskChatProfileDetails: View {
+    let row: GroupMemberProfile
+    let config: AgentConfig?
+    let member: TaskChatMember?
+    let edit: (TaskChatMember) -> Void
+
+    var body: some View {
+        let summary = config.map {
+            AgentProfiles.summary(for: $0, groupRole: member?.groupRole, handle: member?.handle)
+        }
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(verbatim: config?.name ?? row.name).font(.headline)
+                Spacer()
+                if let member {
+                    Button("Edit profile") { edit(member) }
+                }
+            }
+            .padding(16)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(verbatim: row.routeLine)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let summary {
+                        field("Can do", summary.canDo.joined(separator: ", "))
+                        field("Good at", summary.goodAt.joined(separator: ", "))
+                        field("Can access", summary.canAccess.joined(separator: ", "))
+                    }
+                    if let member {
+                        let role = summary?.groupRole.joined(separator: ", ") ?? member.groupRole
+                        field("In this group", role ?? AgentProfileSummary.defaultRole(mention: "@\(member.handle)"))
+                    }
+                    if let summary {
+                        field("Benchmarks", summary.benchmarks ?? "No benchmark results recorded.")
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
+            }
+        }
+        .frame(width: 420, height: 320)
+    }
+
+    private func field(_ title: LocalizedStringKey, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.subheadline.weight(.semibold))
+            Text(verbatim: value)
+                .font(.callout).foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 /// Edits one member's profile: what it can do, what it is good at, what it can access — and its role
 /// in this group. The general fields belong to the agent (every chat); the role belongs to this group.
 struct TaskChatProfileEditor: View {
@@ -1139,6 +1197,7 @@ struct TaskChatProfileEditor: View {
     @State private var canDo: String
     @State private var goodAt: String
     @State private var canAccess: String
+    @State private var benchmarks: String
     @State private var groupRole: String
 
     init(roomID: UUID?, member: TaskChatMember, config: AgentConfig?) {
@@ -1148,6 +1207,7 @@ struct TaskChatProfileEditor: View {
         _canDo = State(initialValue: config?.profile?.canDo ?? "")
         _goodAt = State(initialValue: config?.profile?.goodAt ?? "")
         _canAccess = State(initialValue: config?.profile?.canAccess ?? "")
+        _benchmarks = State(initialValue: config?.profile?.benchmarks ?? "")
         _groupRole = State(initialValue: member.groupRole ?? "")
     }
 
@@ -1158,18 +1218,24 @@ struct TaskChatProfileEditor: View {
                 .font(.headline).padding(16)
             Divider()
             Form {
-                Section("About the agent, in every chat") {
-                    profileField("Can do", text: $canDo, fallback: defaults.canDo)
-                    profileField("Good at", text: $goodAt, fallback: defaults.goodAt)
-                    profileField("Can access", text: $canAccess, fallback: defaults.canAccess)
+                if config != nil {
+                    Section("About the agent, in every chat") {
+                        profileField("Can do", text: $canDo, fallback: defaults.canDo)
+                        profileField("Good at", text: $goodAt, fallback: defaults.goodAt)
+                        profileField("Can access", text: $canAccess, fallback: defaults.canAccess)
+                    }
+                    Section("Benchmarks") {
+                        TextField("Results", text: $benchmarks,
+                                  prompt: Text("Benchmark, result, tested setup, and source"), axis: .vertical)
+                            .lineLimit(3...6)
+                    }
                 }
                 Section("In this group") {
                     TextField("Role in this group", text: $groupRole,
                               prompt: Text(verbatim: AgentProfileSummary.defaultRole(mention: "@\(member.handle)")),
                               axis: .vertical)
                         .lineLimit(3...6)
-                    Text("Leave a field empty and it follows the agent's settings. The responder picker and every"
-                         + " member read these lines, so they decide who is asked to do what.")
+                    Text("Group assignment uses the agent’s skills, access, and role. Empty capability fields use the agent’s settings.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -1194,7 +1260,8 @@ struct TaskChatProfileEditor: View {
 
     private func save() {
         if let session = model.agents.first(where: { $0.id == member.id }) {
-            session.config.profile = AgentProfile(canDo: canDo, goodAt: goodAt, canAccess: canAccess).normalized
+            session.config.profile = AgentProfile(canDo: canDo, goodAt: goodAt, canAccess: canAccess,
+                                                  benchmarks: benchmarks).normalized
             model.saveAgents()
         }
         if let roomID {
@@ -1240,7 +1307,7 @@ private struct GroupSubscriptionLimits: ViewModifier {
 /// its Codex access. A member whose agent is gone still gets a row, marked unavailable.
 @MainActor
 private func memberProfile(id: UUID, name: String, handle: String?, session: AgentSession?,
-                           model: AppModel, groupRole: String? = nil,
+                           model: AppModel,
                            needsCodexAccessReview: Bool = false,
                            group: GroupMemberProfile.Group = .currentMember) -> GroupMemberProfile {
     var details: [String] = []
@@ -1249,26 +1316,14 @@ private func memberProfile(id: UUID, name: String, handle: String?, session: Age
         details.append("Save to apply this member\u{2019}s Codex access changes in this group.")
     }
     let route = session.map { model.memoryRoute(for: $0).displayName } ?? "Agent unavailable"
-    // What the agent can do, is good at, can reach, and does in this group. Derived from its settings
-    // unless the user wrote something better, so a member never renders without a profile.
-    let profile = session.map {
-        AgentProfiles.summary(for: $0.config, groupRole: groupRole, handle: handle)
-    }
     return GroupMemberProfile(id: id, name: name, handle: handle, route: route,
-                              workspace: session?.config.codexWorkspaceURL,
-                              details: details, profileLines: profile?.lines ?? [],
-                              group: group)
+                              workspace: session?.config.codexWorkspaceURL, details: details, group: group)
 }
 
 private struct TaskChatMemberLine: View {
-    /// How much of the agent's profile the row draws: all of it for a member, the first line for an
-    /// agent that can be added, and none in the compact @mention picker.
-    enum Detail { case full, firstProfileLine, routeOnly }
-
     @EnvironmentObject private var model: AppModel
     let profile: GroupMemberProfile
     let session: AgentSession?
-    var detail: Detail = .full
     var needsCodexAccessReview = false
 
     var body: some View {
@@ -1296,14 +1351,8 @@ private struct TaskChatMemberLine: View {
                         .layoutPriority(1)
                     }
                 }
-                Text(verbatim: profile.profileLine)
+                Text(verbatim: profile.routeLine)
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                ForEach(shownProfileLines, id: \.self) { line in
-                    Text(verbatim: line)
-                        .font(.caption).foregroundStyle(.secondary)
-                        // The sheet is sized from these lines, so they wrap rather than elide.
-                        .fixedSize(horizontal: false, vertical: true)
-                }
                 if let workspace = profile.workspace {
                     TaskChatWorkspaceLabel(folder: workspace, showsFullPath: needsCodexAccessReview)
                 }
@@ -1311,14 +1360,6 @@ private struct TaskChatMemberLine: View {
                     Text(verbatim: detail).font(.caption).foregroundStyle(.secondary)
                 }
             }
-        }
-    }
-
-    private var shownProfileLines: [String] {
-        switch detail {
-        case .full: profile.profileLines
-        case .firstProfileLine: Array(profile.profileLines.prefix(1))
-        case .routeOnly: []
         }
     }
 }
