@@ -1,3 +1,4 @@
+#nullable enable
 using System;
 using System.Diagnostics;
 using System.IO;
@@ -10,12 +11,12 @@ namespace AgentS.Core
 {
     public class SharedCoreClient : IDisposable
     {
-        private Process _process;
-        private StreamWriter _stdin;
-        private StreamReader _stdout;
+        private Process? _process;
+        private StreamWriter? _stdin;
+        private StreamReader? _stdout;
         private readonly SemaphoreSlim _lock = new SemaphoreSlim(1, 1);
 
-        public SharedCoreClient(string coreBinaryPath = null)
+        public SharedCoreClient(string? coreBinaryPath = null)
         {
             var binaryPath = coreBinaryPath ?? Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "agents-core.exe");
             if (File.Exists(binaryPath))
@@ -30,14 +31,17 @@ namespace AgentS.Core
                     CreateNoWindow = true
                 };
                 _process = Process.Start(psi);
-                _stdin = _process.StandardInput;
-                _stdout = _process.StandardOutput;
+                if (_process != null)
+                {
+                    _stdin = _process.StandardInput;
+                    _stdout = _process.StandardOutput;
+                }
             }
         }
 
-        public async Task<string> SendRequestAsync(string action, object payload)
+        public async Task<string?> SendRequestAsync(string action, object payload)
         {
-            if (_process == null || _process.HasExited)
+            if (_process == null || _process.HasExited || _stdin == null || _stdout == null)
             {
                 return null;
             }
@@ -45,7 +49,7 @@ namespace AgentS.Core
             await _lock.WaitAsync();
             try
             {
-                var req = new { action = action, payload = payload };
+                var req = new { action, payload };
                 var json = JsonSerializer.Serialize(req);
                 await _stdin.WriteLineAsync(json);
                 await _stdin.FlushAsync();
