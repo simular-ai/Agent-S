@@ -33,14 +33,9 @@ struct ChatMarkdown: View {
                 }
             }
         }
-        // This path renders an AttributedString, which also leaves a bare address as plain text.
-        for address in ChatURLDetector.ranges(in: String(content.characters)) {
-            guard let range = Range(address, in: content),
-                  let url = URL(string: ChatURLDetector.destination(for: String(content[range].characters)))
-            else { continue }
-            content[range].link = url
-        }
-        return content
+        // This path renders an AttributedString; the helper links the bare addresses in its prose
+        // and leaves an existing link's destination and any inline code alone.
+        return ChatURLDetector.addingLinks(to: content)
     }
 
     private func formattedReply(_ blocks: [MarkdownBlock]) -> some View {
@@ -163,21 +158,28 @@ private extension MarkdownBlock {
 }
 
 private extension MarkdownInline {
-    func forChat(mentionRanges: ((String) -> [Range<String.Index>])?) -> [Self] {
+    /// `linkifying` is false for the text inside a markdown link: the link already has its own
+    /// destination, and a bare address shown as its label must not replace it.
+    func forChat(mentionRanges: ((String) -> [Range<String.Index>])?, linkifying: Bool = true) -> [Self] {
         switch self {
         case .softBreak:
             return [.hardBreak]
         case let .image(_, alt, _):
             return [.text(alt.isEmpty ? "[Image]" : "[Image: \(alt)]")]
         case let .emphasis(inlines):
-            return [.emphasis(inlines.flatMap { $0.forChat(mentionRanges: mentionRanges) })]
+            return [.emphasis(inlines.flatMap { $0.forChat(mentionRanges: mentionRanges, linkifying: linkifying) })]
         case let .strong(inlines):
-            return [.strong(inlines.flatMap { $0.forChat(mentionRanges: nil) })]
+            return [.strong(inlines.flatMap { $0.forChat(mentionRanges: nil, linkifying: linkifying) })]
         case let .strikethrough(inlines):
-            return [.strikethrough(inlines.flatMap { $0.forChat(mentionRanges: mentionRanges) })]
+            return [.strikethrough(inlines.flatMap { $0.forChat(mentionRanges: mentionRanges, linkifying: linkifying) })]
         case let .link(destination, title, inlines):
-            return [.link(destination: destination, title: title, content: inlines.flatMap { $0.forChat(mentionRanges: nil) })]
+            return [.link(
+                destination: destination,
+                title: title,
+                content: inlines.flatMap { $0.forChat(mentionRanges: nil, linkifying: false) }
+            )]
         case let .text(text):
+            guard linkifying else { return [.text(text)] }
             // A model writes most of its links as a bare address, which markdown keeps as text.
             let mentions = mentionRanges.flatMap { text.contains("@") ? $0(text) : [] } ?? []
             var inlines: [Self] = []

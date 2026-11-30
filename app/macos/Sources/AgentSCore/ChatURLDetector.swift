@@ -35,6 +35,33 @@ public enum ChatURLDetector {
         return results
     }
 
+    // MARK: - Parsed text
+
+    /// `content` with each bare address in its prose turned into a link.
+    ///
+    /// Only a plain address in prose is linkified. Text the markdown already made a link keeps its
+    /// own destination, and text inside an inline code span stays literal, so `[https://a.example](https://b.example)`
+    /// still opens `b.example` and `` `https://a.example` `` stays code.
+    public static func addingLinks(to content: AttributedString) -> AttributedString {
+        var content = content
+        for address in ranges(in: String(content.characters)) {
+            guard let range = Range(address, in: content),
+                  !carriesLinkOrCode(range, in: content),
+                  let url = URL(string: destination(for: String(content[range].characters)))
+            else { continue }
+            content[range].link = url
+        }
+        return content
+    }
+
+    /// Whether any run overlapping `range` already carries a link or is inline code. Either way the
+    /// address is not ours to rewrite, so the whole address is left alone.
+    private static func carriesLinkOrCode(_ range: Range<AttributedString.Index>, in content: AttributedString) -> Bool {
+        content.runs.contains { run in
+            run.range.overlaps(range) && (run.link != nil || run.inlinePresentationIntent?.contains(.code) == true)
+        }
+    }
+
     // MARK: - Scanning
 
     /// The index where an address may begin, at or after `cursor`, that also starts a word.
