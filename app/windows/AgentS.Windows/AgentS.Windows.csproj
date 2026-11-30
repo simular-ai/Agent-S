@@ -62,9 +62,16 @@
   </ItemGroup>
   <!-- Publishing must run the SDK resource target, not just managed compilation. -->
   <Target Name="BuildXamlResourceIndex" BeforeTargets="ComputeResolvedFilesToPublishList" DependsOnTargets="GenerateProjectPriFile" />
-  <!-- Build shared Rust core and bundle into output -->
-  <Target Name="BuildSharedRustCore" BeforeTargets="BeforeBuild">
+    <!-- Build shared Rust core and stage into build output and publish output -->
+  <Target Name="BuildSharedRustCore" BeforeTargets="BeforeBuild;BeforePublish">
     <Exec Command="cargo build --manifest-path ..\..\shared\Cargo.toml --release" />
-    <Copy SourceFiles="..\..\shared\target\release\agents-core.exe" DestinationFolder="$(OutputPath)" SkipUnchangedFiles="true" />
   </Target>
+
+  <ItemGroup>
+    <None Include="..\..\shared\target\release\agents-core.exe">
+      <Link>agents-core.exe</Link>
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+      <CopyToPublishDirectory>Always</CopyToPublishDirectory>
+    </None>
+  </ItemGroup>
 </Project>
