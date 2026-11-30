@@ -239,11 +239,13 @@ final class OpenRouterProxy: @unchecked Sendable {
         upstream.timeoutInterval = 600
         let dropped: Set<String> = ["host", "authorization", "x-api-key", "content-length", "connection",
                                     "accept-encoding", "transfer-encoding", "keep-alive"]
-        for (name, value) in request.headers where !dropped.contains(name.lowercased()) {
-            upstream.addValue(value, forHTTPHeaderField: name)
+        // Attribution headers are reserved: the guest's copies are dropped and the app's own are
+        // appended, so a request from inside the sandbox cannot relabel the account's spend.
+        for header in OpenRouterAttribution.forwarded(from: request.headers)
+        where !dropped.contains(header.name.lowercased()) {
+            upstream.addValue(header.value, forHTTPHeaderField: header.name)
         }
         upstream.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-        upstream.setValue("Agent S", forHTTPHeaderField: "X-Title")
         if !body.isEmpty {
             if enforceZDR { upstream.setValue("application/json", forHTTPHeaderField: "Content-Type") }
             upstream.httpBody = body
