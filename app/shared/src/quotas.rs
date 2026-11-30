@@ -22,13 +22,18 @@ pub fn normalize(req: QuotaRequest) -> Result<NormalizedQuota, String> {
     }
 }
 
-fn make_normalized(used_percent: f64, resets_at_secs: f64, is_shared: bool) -> Result<NormalizedQuota, String> {
-    if !(0.0..=100.0).contains(&used_percent) || !resets_at_secs.is_finite() || resets_at_secs <= 0.0 {
+fn make_normalized(used_percent: f64, resets_at_raw: f64, is_shared: bool) -> Result<NormalizedQuota, String> {
+    if !(0.0..=100.0).contains(&used_percent) || !resets_at_raw.is_finite() || resets_at_raw <= 0.0 {
         return Err("Quota values out of bounds".to_string());
     }
     let remaining = (100.0 - used_percent).round() as u32;
     let label = format!("Weekly limit · {}% left", remaining);
-    let reset_time = Some(format!("{:.0}", resets_at_secs));
+    // Format timestamp preserving fractional seconds if present, matching raw floating-point precision
+    let reset_time = Some(if resets_at_raw.fract() == 0.0 {
+        format!("{:.0}", resets_at_raw)
+    } else {
+        format!("{}", resets_at_raw)
+    });
     Ok(NormalizedQuota {
         percent_left: remaining,
         reset_time,
@@ -161,7 +166,7 @@ mod tests {
     }
 
     #[test]
-    fn test_claude_unified_windows() {
+    fn test_claude_unified_windows_fractional() {
         let req = QuotaRequest {
             provider: "claude".to_string(),
             raw_data: json!({
@@ -169,15 +174,16 @@ mod tests {
                 "rate_limit_info": {
                     "rateLimitType": "five_hour",
                     "utilization": 0.45,
-                    "resetsAt": 1999999000,
+                    "resetsAt": 1999999000.125,
                     "unifiedWindows": {
-                        "seven_day": { "utilization": 0.97, "resetsAt": 2000000000 }
+                        "seven_day": { "utilization": 0.97, "resetsAt": 1733000000.75 }
                     }
                 }
             }),
         };
         let res = normalize(req).unwrap();
         assert_eq!(res.percent_left, 3);
+        assert_eq!(res.reset_time, Some("1733000000.75".to_string()));
         assert_eq!(res.label, "Weekly limit · 3% left");
     }
 
