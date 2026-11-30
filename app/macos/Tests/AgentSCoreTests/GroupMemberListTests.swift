@@ -9,26 +9,50 @@ struct GroupMemberListTests {
     private let sai = UUID(uuidString: "00000000-0000-0000-0000-0000000000A3")!
     private let spare = UUID(uuidString: "00000000-0000-0000-0000-0000000000A4")!
 
+    private func profile(_ canDo: [String], _ goodAt: [String], _ canAccess: [String],
+                         role: String?, handle: String) -> [String] {
+        AgentProfileSummary(profile: nil, defaults: .init(canDo: canDo, goodAt: goodAt, canAccess: canAccess),
+                            groupRole: role, handle: handle).lines
+    }
+
     /// The group in the report: three members on the Mac and a cloud computer.
     private func reportedMembers() -> [GroupMemberProfile] {
         [
             GroupMemberProfile(id: zdr, name: "DeepSeek ZDR", handle: "deepseek-zdr",
-                               route: "This Mac · DeepSeek · OpenRouter (cloud)",
+                               route: "This Mac · DeepSeek · OpenRouter (cloud) · deepseek/deepseek-v4.1-flash-1017",
+                               profileLines: profile(["DeepSeek", "runs on This Mac"], ["analysis", "reasoning"],
+                                                     ["apps, files and the screen on This Mac",
+                                                      "a hosted model, so requests leave the Mac"],
+                                                     role: "drafts long answers and reviews proposals",
+                                                     handle: "deepseek-zdr"),
                                group: .currentMember),
             GroupMemberProfile(id: codex, name: "codex local", handle: "codex-local",
                                route: "This Mac · Codex · Use Codex account",
                                details: ["Full access",
                                          "Save to apply this member’s Codex access changes in this group."],
+                               profileLines: profile(["Codex", "runs on This Mac", "edits files and runs shell commands"],
+                                                     ["code", "repositories", "debugging"],
+                                                     ["apps, files and the screen on This Mac", "full access to This Mac"],
+                                                     role: "owns the macOS build and fixes the app",
+                                                     handle: "codex-local"),
                                group: .currentMember),
             GroupMemberProfile(id: sai, name: "product internal win sai", handle: "product-internal-win-sai",
                                route: "Sai computer · https://staging.api.simular.cloud",
+                               profileLines: profile(["Sai", "runs on this Sai computer"], ["websites", "browsing"],
+                                                     ["a private cloud computer (Sai)"],
+                                                     role: "checks the web app on a Windows desktop",
+                                                     handle: "product-internal-win-sai"),
                                group: .currentMember),
         ]
     }
 
     private func spareAgent() -> GroupMemberProfile {
         GroupMemberProfile(id: spare, name: "AGI", handle: "agi",
-                           route: "Private Cloud Computer · Sai", group: .available)
+                           route: "Private Cloud Computer · Sai",
+                           profileLines: profile(["Codex", "runs on a Simular Box"], ["code"],
+                                                 ["a private cloud computer (Simular Box)"],
+                                                 role: nil, handle: "agi"),
+                           group: .available)
     }
 
     @Test func profileLineCarriesHandleAndRoute() {
@@ -60,11 +84,14 @@ struct GroupMemberListTests {
         let withCandidate = GroupMemberSections(currentMembers: reportedMembers(), available: [spareAgent()])
         let membersOnly = GroupMemberSections(currentMembers: reportedMembers(), available: [])
 
-        let height = GroupMemberSheetLayout.sheetHeight(for: withCandidate)
-        #expect(height >= GroupMemberSheetLayout.requiredHeight(for: withCandidate))
-        // The extra height is at least the candidate's section and row, so its profile is inside.
-        #expect(height - GroupMemberSheetLayout.requiredHeight(for: membersOnly)
+        // The sheet asks for the room the candidate's section needs, and clamps only past the maximum,
+        // where the form scrolls instead.
+        #expect(GroupMemberSheetLayout.requiredHeight(for: withCandidate)
+                - GroupMemberSheetLayout.requiredHeight(for: membersOnly)
                 > GroupMemberSheetLayout.rowHeight(spareAgent()))
+        #expect(GroupMemberSheetLayout.sheetHeight(for: withCandidate)
+                == min(GroupMemberSheetLayout.requiredHeight(for: withCandidate),
+                       GroupMemberSheetLayout.maximumHeight))
     }
 
     @Test func everyRowIsTallEnoughForItsOwnProfile() {
@@ -105,5 +132,73 @@ struct GroupMemberListTests {
         #expect(GroupMemberSheetLayout.rowHeight(detailed) > GroupMemberSheetLayout.rowHeight(plain))
         #expect(GroupMemberSheetLayout.rowHeight(detailed) - GroupMemberSheetLayout.rowHeight(plain)
                 == 2 * GroupMemberSheetLayout.detailLineHeight)
+    }
+
+    // MARK: - The profile the user asked for
+
+    @Test func everyMemberRowCarriesItsWholeProfile() {
+        for member in reportedMembers() {
+            let lines = member.profileLines
+            #expect(lines.count == 4)
+            #expect(lines[0].hasPrefix("Can do: "))
+            #expect(lines[1].hasPrefix("Good at: "))
+            #expect(lines[2].hasPrefix("Can access: "))
+            #expect(lines[3].hasPrefix("In this group: "))
+            #expect(lines.allSatisfy { $0.count > $0.prefix(while: { $0 != ":" }).count + 2 })
+        }
+        #expect(reportedMembers()[1].profileLines[3].contains("owns the macOS build"))
+    }
+
+    @Test func theProfileLinesCountTowardTheRowHeight() {
+        let plain = GroupMemberProfile(id: codex, name: "codex local", route: "This Mac", group: .currentMember)
+        let profiled = GroupMemberProfile(id: codex, name: "codex local", route: "This Mac",
+                                          profileLines: reportedMembers()[1].profileLines, group: .currentMember)
+        let expected = reportedMembers()[1].profileLines.reduce(0) { $0 + GroupMemberSheetLayout.lineHeight($1) }
+        #expect(GroupMemberSheetLayout.rowHeight(profiled) - GroupMemberSheetLayout.rowHeight(plain) == expected)
+    }
+
+    /// The reported bug behind "I can't see the profile": the row is wider than before, and a line too
+    /// long for it wraps and adds height instead of being elided.
+    @Test func aLongProfileLineWrapsInsteadOfEliding() {
+        let model = "deepseek/deepseek-v4.1-flash-1017"
+        #expect(model.count < GroupMemberSheetLayout.charactersPerLine)
+        #expect(GroupMemberSheetLayout.width >= 560)
+
+        let long = "Can do: " + String(repeating: "runs shell commands and reviews diffs in the workspace, ", count: 8)
+        #expect(GroupMemberSheetLayout.wrappedLineCount(long) >= 4)
+        #expect(GroupMemberSheetLayout.lineHeight(long)
+                > GroupMemberSheetLayout.detailLineHeight * Double(GroupMemberSheetLayout.wrappedLineCount(long)) * 0.99)
+
+        let tall = GroupMemberProfile(id: zdr, name: "DeepSeek ZDR", route: "This Mac",
+                                      profileLines: [long], group: .currentMember)
+        #expect(GroupMemberSheetLayout.rowHeight(tall)
+                >= GroupMemberSheetLayout.rowHeight(GroupMemberProfile(id: zdr, name: "DeepSeek ZDR",
+                                                                       route: "This Mac", group: .currentMember))
+                    + 4 * GroupMemberSheetLayout.detailLineHeight)
+    }
+
+    @Test func theSheetIsTallEnoughForFourProfileLinesPerMember() {
+        let sections = GroupMemberSections(currentMembers: reportedMembers(), available: [spareAgent()])
+        let height = GroupMemberSheetLayout.sheetHeight(for: sections)
+        let rows = sections.currentMembers.reduce(0) { $0 + GroupMemberSheetLayout.rowHeight($1) }
+        #expect(rows > GroupMemberSheetLayout.sectionHeaderHeight + GroupMemberSheetLayout.sectionSpacing)
+        // The members come first and every one of their rows fits above the fold: their profiles are
+        // what the user opens this sheet to read.
+        #expect(height > rows)
+        #expect(height == min(GroupMemberSheetLayout.requiredHeight(for: sections),
+                              GroupMemberSheetLayout.maximumHeight))
+        // A group this detailed scrolls rather than being clipped silently, and the clamp never hides
+        // the members: their rows alone are inside the visible height.
+        #expect(sections.currentMembers.reduce(0) { $0 + GroupMemberSheetLayout.rowHeight($1) }
+                < height - GroupMemberSheetLayout.footerHeight - GroupMemberSheetLayout.headerHeight)
+    }
+
+    @Test func aProfileOnlyGroupStillFitsWithoutScrolling() {
+        // Three members with profiles and no spare agents is the reported group before it grew.
+        let sections = GroupMemberSections(currentMembers: reportedMembers(), available: [])
+        #expect(GroupMemberSheetLayout.requiredHeight(for: sections)
+                < GroupMemberSheetLayout.maximumHeight)
+        #expect(GroupMemberSheetLayout.sheetHeight(for: sections)
+                == GroupMemberSheetLayout.requiredHeight(for: sections))
     }
 }

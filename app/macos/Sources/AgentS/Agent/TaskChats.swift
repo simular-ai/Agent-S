@@ -284,6 +284,20 @@ final class TaskChats: ObservableObject {
         _ = persist(updated)
     }
 
+    /// Give one member its job in this group: the requests it takes, what it owns, who it hands to.
+    /// Fed to the responder picker and to the member's own turn, so assignment follows the profiles.
+    @discardableResult
+    func setGroupRole(_ text: String?, for memberID: UUID, in roomID: UUID) -> Bool {
+        let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let role = (trimmed?.isEmpty ?? true) ? nil : trimmed
+        guard let index = rooms.firstIndex(where: { $0.id == roomID }),
+              let memberIndex = rooms[index].members.firstIndex(where: { $0.id == memberID }),
+              rooms[index].members[memberIndex].groupRole != role else { return true }
+        var updated = rooms
+        updated[index].members[memberIndex].groupRole = role
+        return persist(updated)
+    }
+
     func resetCloudApprovals(for computer: CloudComputer, endpoint: String?) {
         var updated = rooms
         let affected = rooms.indices.filter { index in
@@ -731,8 +745,11 @@ final class TaskChats: ObservableObject {
             case .deepSeek: ["analysis", "reasoning", "research"]
             case .sai: ["browser", "websites", "computer"]
             }
+            // The member's profile decides who gets the request, so it goes into the choice itself.
+            let profile = AgentProfiles.summary(for: config, groupRole: member.groupRole, handle: member.handle)
             return .init(id: member.id, name: member.name, handle: member.handle,
                          capabilities: [config.harness.displayName, config.taskComputerName] + specialties,
+                         profile: profile.promptText, searchTerms: profile.capabilityWords,
                          isAvailable: !bot.isRunning && !bot.isSendingSteering && model.chatBlocker(for: bot) == nil)
         }
         // Earlier runs can finish after the user queued this message. Include their replies,
@@ -929,7 +946,18 @@ final class TaskChats: ObservableObject {
         let triggers = request.triggerIDs.compactMap { id in room.messages.first { $0.id == id } }
         guard triggers.count == request.triggerIDs.count else { return nil }
         let members = room.members.filter { rounds[request.rootID]?.routes[$0.id] != nil }
-        let roster = members.map { "@\($0.handle) (\(String(reflecting: $0.name)))" }.joined(separator: ", ")
+        // Each member is listed with the part of its profile that decides who can help with what.
+        let roster = members.map { member -> String in
+            var line = "@\(member.handle) (\(String(reflecting: member.name)))"
+            if let config = model?.agents.first(where: { $0.id == member.id })?.config {
+                let profile = AgentProfiles.summary(for: config, groupRole: member.groupRole, handle: member.handle)
+                line += " — good at \(profile.goodAt.joined(separator: ", ")); can access \(profile.canAccess.joined(separator: ", "))"
+                if profile.hasWrittenGroupRole, !member.handle.isEmpty {
+                    line += "; role here: \(profile.groupRole.joined(separator: ", "))"
+                }
+            }
+            return line
+        }.joined(separator: "; ")
         let context = request.cloneNumber == nil ? room.messages[...] : room.messages[...rootIndex]
         let history = context.suffix(24).compactMap { message -> String? in
             let speaker: String
@@ -956,7 +984,12 @@ final class TaskChats: ObservableObject {
         let imageContext = original.attachmentNames != nil && !request.includesImages
             ? "\nThe original message included images. Use the group's written context if you need details from them."
             : ""
-        let groupInstructions = TaskChatResponder.replyInstructions(forGroupDescription: room.description)
+        var profile: AgentProfileSummary?
+        if let config = model?.agents.first(where: { $0.id == member.id })?.config {
+            profile = AgentProfiles.summary(for: config, groupRole: member.groupRole, handle: member.handle)
+        }
+        let groupInstructions = TaskChatResponder.replyInstructions(forGroupDescription: room.description,
+                                                                   profile: profile)
         return """
             You are @\(member.handle), replying in the group chat \(String(reflecting: room.title)).
             Group members: \(roster).\(groupInstructions)
@@ -977,6 +1010,8 @@ final class TaskChats: ObservableObject {
         config.avatarImage = nil
         config.autoApproveActions = false
         config.askBeforeSandboxRuns = nil
+        // A profile is text about the agent, not a route: editing it must not invalidate approvals.
+        config.profile = nil
         if config.codexSandboxMode == .sandbox { config.codexSandboxMode = nil }
         if let model = config.customModel, model.limits != nil {
             // Token settings affect generation, while membership approves the endpoint and model.

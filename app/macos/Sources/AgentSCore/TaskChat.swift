@@ -4,11 +4,15 @@ public struct TaskChatMember: Identifiable, Equatable, Codable, Sendable {
     public let id: UUID
     public let name: String
     public let handle: String
+    /// What this agent does in **this** group chat, written by the user: the task it takes by default,
+    /// what it owns, who it hands work to. Fed to the responder picker and to the member's own turn.
+    public var groupRole: String?
 
-    public init(id: UUID, name: String, handle: String) {
+    public init(id: UUID, name: String, handle: String, groupRole: String? = nil) {
         self.id = id
         self.name = name
         self.handle = handle
+        self.groupRole = groupRole
     }
 }
 
@@ -84,7 +88,9 @@ public enum TaskChatRouting {
         var members: [TaskChatMember] = []
         for bot in bots where ids.insert(bot.id).inserted {
             if let match = existing.first(where: { $0.id == bot.id }) {
-                members.append(TaskChatMember(id: bot.id, name: bot.name, handle: match.handle))
+                // The handle and the member's role in this group survive a re-save of the members.
+                members.append(TaskChatMember(id: bot.id, name: bot.name, handle: match.handle,
+                                              groupRole: match.groupRole))
                 continue
             }
             let words = bot.name.folding(options: [.diacriticInsensitive, .widthInsensitive], locale: locale)
