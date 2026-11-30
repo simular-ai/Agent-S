@@ -188,73 +188,81 @@ internal static class ParityTests
     [Fact]
     public void Arm64HelperPeArchitectureAndPackagePayloadVerification()
     {
-        // Path resolution from test execution folder to repo root
         var projectRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", ".."));
         var windowsProj = Path.Combine(projectRoot, "AgentS.Windows", "AgentS.Windows.csproj");
         var packageScript = Path.Combine(projectRoot, "scripts", "package-installer.ps1");
 
-        // 1. Ensure aarch64 rust target installed
-        using var rustup = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+        using (var rustup = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
         {
             FileName = "rustup",
             Arguments = "target add aarch64-pc-windows-msvc",
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false
-        });
-        rustup?.WaitForExit();
+        }))
+        {
+            rustup?.WaitForExit();
+        }
 
-        // 2. Publish win-arm64
         var armPublish = Path.Combine(Path.GetTempPath(), "agent-s-arm64-test-publish");
-        if (Directory.Exists(armPublish)) Directory.Delete(armPublish, true);
+        if (Directory.Exists(armPublish))
+        {
+            Directory.Delete(armPublish, true);
+        }
 
-        using var pub = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+        using (var pub = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
         {
             FileName = "dotnet",
-            Arguments = $"publish "{windowsProj}" -c Release -p:Platform=ARM64 -r win-arm64 -o "{armPublish}"",
+            Arguments = "publish \"" + windowsProj + "\" -c Release -p:Platform=ARM64 -r win-arm64 -o \"" + armPublish + "\"",
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false
-        });
-        pub?.WaitForExit();
-        Assert.Equal(0, pub?.ExitCode ?? -1);
+        }))
+        {
+            pub?.WaitForExit();
+            Assert.Equal(0, pub?.ExitCode ?? -1);
+        }
 
-        // 3. Verify PE header of published helper
         var armCore = Path.Combine(armPublish, "agents-core.exe");
-        Assert.True(File.Exists(armCore), $"agents-core.exe missing from ARM64 publish at {armCore}");
+        Assert.True(File.Exists(armCore), "agents-core.exe missing from ARM64 publish at " + armCore);
 
         var bytes = File.ReadAllBytes(armCore);
         var peOffset = BitConverter.ToInt32(bytes, 0x3C);
         var machine = BitConverter.ToUInt16(bytes, peOffset + 4);
-        Assert.Equal((ushort)0xAA64, machine); // 0xAA64 = IMAGE_FILE_MACHINE_ARM64
+        Assert.Equal((ushort)0xAA64, machine);
 
-        // 4. Package ARM64 installer using package-installer.ps1 with -Runtime win-arm64
         var armOut = Path.Combine(Path.GetTempPath(), "agent-s-arm64-test-pkg");
-        if (Directory.Exists(armOut)) Directory.Delete(armOut, true);
+        if (Directory.Exists(armOut))
+        {
+            Directory.Delete(armOut, true);
+        }
 
-        using var ps = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+        using (var ps = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
         {
             FileName = "powershell.exe",
-            Arguments = $"-NoProfile -ExecutionPolicy Bypass -File "{packageScript}" -PublishDirectory "{armPublish}" -OutputDirectory "{armOut}" -Version 0.0.1 -Runtime win-arm64 -Development",
+            Arguments = "-NoProfile -ExecutionPolicy Bypass -File \"" + packageScript + "\" -PublishDirectory \"" + armPublish + "\" -OutputDirectory \"" + armOut + "\" -Version 0.0.1 -Runtime win-arm64 -Development",
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false
-        });
-        ps?.WaitForExit();
-        Assert.Equal(0, ps?.ExitCode ?? -1);
+        }))
+        {
+            ps?.WaitForExit();
+            Assert.Equal(0, ps?.ExitCode ?? -1);
+        }
 
-        // 5. Inspect nupkg contents and verify extracted binary PE header
         var nupkg = Directory.GetFiles(armOut, "*-full.nupkg").Single();
-        using var zip = System.IO.Compression.ZipFile.OpenRead(nupkg);
-        var entry = zip.Entries.FirstOrDefault(e => e.FullName.EndsWith("agents-core.exe", StringComparison.OrdinalIgnoreCase));
-        Assert.NotNull(entry);
+        using (var zip = System.IO.Compression.ZipFile.OpenRead(nupkg))
+        {
+            var entry = zip.Entries.FirstOrDefault(e => e.FullName.EndsWith("agents-core.exe", StringComparison.OrdinalIgnoreCase));
+            Assert.NotNull(entry);
 
-        var extractedPath = Path.Combine(armOut, "extracted-agents-core.exe");
-        entry.ExtractToFile(extractedPath);
-        var extractedBytes = File.ReadAllBytes(extractedPath);
-        var extPeOffset = BitConverter.ToInt32(extractedBytes, 0x3C);
-        var extMachine = BitConverter.ToUInt16(extractedBytes, extPeOffset + 4);
-        Assert.Equal((ushort)0xAA64, extMachine);
+            var extractedPath = Path.Combine(armOut, "extracted-agents-core.exe");
+            entry.ExtractToFile(extractedPath);
+            var extractedBytes = File.ReadAllBytes(extractedPath);
+            var extPeOffset = BitConverter.ToInt32(extractedBytes, 0x3C);
+            var extMachine = BitConverter.ToUInt16(extractedBytes, extPeOffset + 4);
+            Assert.Equal((ushort)0xAA64, extMachine);
+        }
     }
 
 }
