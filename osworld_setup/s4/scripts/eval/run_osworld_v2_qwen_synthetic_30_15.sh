@@ -38,7 +38,14 @@ SYNTHETIC_ROOT="${OSWORLD_SYNTHETIC_ROOT:-$ROOT/data/osworld_synthetic_30}"
 if [[ ! -e "$SYNTHETIC_ROOT" && -f "$SYNTHETIC_ROOT.tar.xz" ]]; then
     tar -xJf "$SYNTHETIC_ROOT.tar.xz" -C "$(dirname "$SYNTHETIC_ROOT")"
 fi
-PROMPT_TEMPLATE="$ROOT/prompts/synthetic_trajectories.md"
+# A run may name its own Builder instructions (defaults unchanged). The
+# paper's run used the prompts/*_v4_qwen.* files; see README.md.
+PROMPT_TEMPLATE="${SHADOW_EVOL_PROMPT_TEMPLATE:-$ROOT/prompts/synthetic_trajectories.md}"
+# Optional: the run's own scratch VM section, Builder system prompt and
+# crossover section (read by the orchestrator).
+SCRATCH_ADDENDUM="${SHADOW_EVOL_SCRATCH_ADDENDUM:-}"
+BUILDER_SYSTEM_PROMPT_FILE="${SHADOW_EVOL_BUILDER_SYSTEM_PROMPT_FILE:-}"
+CROSSOVER_PROMPT="${SHADOW_EVOL_CROSSOVER_PROMPT:-}"
 VAL_SET="${SHADOW_EVOL_VAL_SET:-osworld_v2_val_15.json}"
 RUN_NAMESPACE="${SHADOW_EVOL_RUN_NAMESPACE:-qwen_synthetic30v15}"
 ISLAND_NAME="$RUN_NAMESPACE"
@@ -161,7 +168,10 @@ for required_file in \
     "$ROOT/eval_sets/osworld_v2_train_50.json" \
     "$ROOT/eval_sets/osworld_v2_val_25.json" \
     "$ROOT/eval_sets/osworld_v2_test.json" \
-    "$PROMPT_TEMPLATE"; do
+    "$PROMPT_TEMPLATE" \
+    ${SCRATCH_ADDENDUM:+"$SCRATCH_ADDENDUM"} \
+    ${BUILDER_SYSTEM_PROMPT_FILE:+"$BUILDER_SYSTEM_PROMPT_FILE"} \
+    ${CROSSOVER_PROMPT:+"$CROSSOVER_PROMPT"}; do
     if [[ ! -f "$required_file" ]]; then
         printf 'ERROR: required file not found: %s\n' "$required_file" >&2
         exit 1
@@ -622,7 +632,7 @@ current = {
         Path("$SYNTHETIC_ROOT/evaluation_examples/synthetic_assets/PACKAGE_MANIFEST.json"),
         Path("$PROMPT_TEMPLATE"), Path("$ROOT/eval_sets/$TRAIN_SET"), Path("$ROOT/eval_sets/$VAL_SET"),
         Path("$ROOT/../../agent_s4/synthetic_tasks.py")
-    ]},
+    ] + [Path(p) for p in ["$SCRATCH_ADDENDUM", "$BUILDER_SYSTEM_PROMPT_FILE", "$CROSSOVER_PROMPT"] if p]},
     "builder_harness": "$BUILDER_HARNESS",
     "builder_model": "$BUILDER_MODEL",
     "builder_timeout": $BUILDER_TIMEOUT,

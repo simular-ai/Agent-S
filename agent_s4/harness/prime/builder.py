@@ -73,6 +73,12 @@ clean only that directory. Leave runtime cleanup to the orchestrator.
 """
 
 
+def builder_system_prompt() -> str:
+    """BUILDER_SYSTEM_PROMPT, or the file named by SHADOW_EVOL_BUILDER_SYSTEM_PROMPT_FILE."""
+    path = os.environ.get("SHADOW_EVOL_BUILDER_SYSTEM_PROMPT_FILE", "").strip()
+    return Path(path).read_text() if path else BUILDER_SYSTEM_PROMPT
+
+
 def resolve_prime_agent_binary() -> Path:
     """Resolve the explicitly pinned binary or ``prime-agent`` on PATH."""
     configured = os.environ.get("SHADOW_PRIME_AGENT_BIN")
@@ -287,7 +293,7 @@ class PrimeAgentBuilder(BuilderHarness):
             "--task",
             prompt,
             "--system-prompt",
-            BUILDER_SYSTEM_PROMPT,
+            builder_system_prompt(),
             "--model",
             prime_model,
             "--cwd",
