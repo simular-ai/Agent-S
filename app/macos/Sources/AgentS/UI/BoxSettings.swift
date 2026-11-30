@@ -39,7 +39,7 @@ struct BoxConnectionSettings: View {
             Button(model.boxNeedsReconnect ? "Reconnect Simular Box" : "Sign in to Simular Box") {
                 showsSignIn = true
             }
-            .sheet(isPresented: $showsSignIn) { BoxSignInSheet(claim: false) }
+            .sheet(isPresented: $showsSignIn) { BoxSignInSheet() }
         }
         if BoxAccount.hasLegacyKey {
             KeySetup.box(model)
@@ -50,167 +50,114 @@ struct BoxConnectionSettings: View {
 struct BoxSignInSheet: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
-    let claim: Bool
+    var claimsComputer = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(claim ? "Claim your free Box computer" : "Sign in to Simular Box")
-                .font(.headline)
-            Text("Sign in at box.simular.ai to connect a private cloud computer for your agents.")
+            Text("Sign in to Simular Box").font(.headline)
+            Text(claimsComputer
+                 ? "Your Box is a private cloud computer you own. Sign in at box.simular.ai to claim it."
+                 : "Sign in at box.simular.ai to connect a private cloud computer for your agents.")
                 .foregroundStyle(.secondary)
-            if model.isSigningIntoBox {
-                HStack {
-                    ProgressView().controlSize(.small)
-                    Text("Continue in your browser")
-                }
-            } else {
-                Button("Sign in to Simular Box") { model.signIntoBox(claim: claim) }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-                if let error = model.boxSignInError {
-                    Text(error).font(.caption).foregroundStyle(.red)
-                }
-                Link("Open box.simular.ai", destination: Box.portal).font(.callout)
-                DisclosureGroup("Paste a key instead") { KeySetup.box(model) }
-            }
-            HStack {
-                Spacer()
-                Button("Cancel") {
-                    model.cancelBoxSignIn()
-                    dismiss()
-                }
+            BoxSignInActions(claimsComputer: claimsComputer)
+            Button("Close") { dismiss() }
                 .keyboardShortcut(.cancelAction)
-            }
+                .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .padding(20)
         .frame(width: 410)
         .onChange(of: model.hasBoxAccount) { _, connected in if connected { dismiss() } }
-        .onChange(of: model.hasBoxKey) { _, connected in
-            if connected {
-                if claim { model.continueBoxSetup() }
-                dismiss()
-            }
-        }
+        .onChange(of: model.hasBoxKey) { _, connected in if connected { dismiss() } }
         .onDisappear { if !model.hasBoxAccount { model.cancelBoxSignIn() } }
     }
 }
 
-struct BoxSidebarSection: View {
+struct BoxSignInActions: View {
     @EnvironmentObject private var model: AppModel
-    let openSettings: () -> Void
-    @AppStorage("BoxOfferDismissed") private var dismissed = false
-    @State private var showsSignIn = false
-    @State private var installed: [Harness] = []
-    @State private var setupError: String?
+    var claimsComputer = false
 
     var body: some View {
-        Group {
+        if model.isSigningIntoBox {
+            HStack {
+                ProgressView().controlSize(.small)
+                Text("Continue in your browser")
+                Button("Cancel") { model.cancelBoxSignIn() }
+            }
+        } else {
+            Button(title) { model.signIntoBox() }
+                .buttonStyle(.borderedProminent)
+            if let error = model.boxSignInError {
+                Text(error).font(.caption).foregroundStyle(.red)
+            }
+            Link("Open box.simular.ai", destination: Box.portal).font(.callout)
+            DisclosureGroup("Paste a key instead") { KeySetup.box(model) }
+        }
+    }
+
+    private var title: String {
+        if model.boxNeedsReconnect { return "Reconnect Simular Box" }
+        return claimsComputer ? "Sign in to claim your cloud computer" : "Sign in to Simular Box"
+    }
+}
+
+struct BoxAgentSetupRow: View {
+    @EnvironmentObject private var model: AppModel
+    let selected: Bool
+
+    var body: some View {
+        Button { model.selectBoxAgentSetup() } label: {
+            HStack(spacing: 12) {
+                AgentAvatar(name: "Box Agent", avatarImage: nil, avatarColor: nil, size: 36)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Box Agent").font(.body.weight(.medium)).lineLimit(1)
+                    Text(model.hasBoxKey ? "Connect a harness and model" : "Claim your cloud computer")
+                        .font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .background(selected ? Theme.bubble.opacity(1.6) : Color.clear, in: RoundedRectangle(cornerRadius: 12))
+            .contentShape(RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+struct BoxAgentSetupView: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                WindowHeaderSpace()
+                Text("Box Agent").font(.headline)
+                WindowHeaderSpace()
+            }
+            .frame(height: Theme.titleBarHeight)
+
             if model.hasBoxKey {
-                VStack(alignment: .leading, spacing: 5) {
-                    if let computer = model.boxComputer {
-                        Link(destination: computer.url ?? Box.portal) {
-                            HStack {
-                                Image(systemName: "desktopcomputer")
-                                Text(computer.name).lineLimit(1)
-                                Spacer(minLength: 6)
-                                if let status = computer.status {
-                                    Text(status).font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        if let credits = computer.creditsRemaining {
-                            Text("\(credits.formatted()) credits left").font(.caption).foregroundStyle(.secondary)
-                        }
-                        if model.boxSetupPending {
-                            if installed.isEmpty {
-                                Link("Install Claude Code", destination: URL(string: "https://code.claude.com/docs/en/setup")!)
-                            } else if installed.count == 1, let harness = installed.first {
-                                if harness == .deepSeek, !model.hasOpenRouterKey {
-                                    Button("Connect OpenRouter", action: openSettings)
-                                } else {
-                                    Button("Open Box chat") { openAgent(harness) }
-                                }
-                            } else {
-                                Menu("Open Box chat") {
-                                    ForEach(installed, id: \.self) { harness in
-                                        Button(harness.displayName) { openAgent(harness) }
-                                    }
-                                }
-                            }
-                        }
-                    } else if model.boxStatusChecked {
-                        Link("Open Simular Box", destination: Box.portal)
-                    } else {
-                        Label("Checking Simular Box…", systemImage: "desktopcomputer").foregroundStyle(.secondary)
+                NewAgentSheet(.boxAgent)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        CloudHandoffLogo(computer: .box)
+                        Text("Your private cloud computer").font(.title3.weight(.semibold))
+                        Text("Your Box is privately owned by you. Sign in to claim it, then connect a harness and model to start chatting with Box Agent.")
+                            .foregroundStyle(.secondary)
+                        CloudTrialCreditsNote("5,000 free Box credits, valid for 90 days")
+                        BoxSignInActions(claimsComputer: true)
                     }
-                    if let setupError {
-                        Text(setupError).font(.caption).foregroundStyle(.secondary)
-                    }
+                    .frame(maxWidth: 460, alignment: .leading)
+                    .padding(24)
+                    .background(Theme.bubble, in: RoundedRectangle(cornerRadius: 14))
+                    .padding(.horizontal, 24)
+                    .padding(.top, 32)
                 }
-                .font(.callout)
-                .padding(.horizontal, 8).padding(.vertical, 4)
-            }
-            if model.boxNeedsReconnect || (!model.hasBoxKey && !dismissed) {
-                VStack(alignment: .leading, spacing: 7) {
-                    HStack(alignment: .top) {
-                        Label(model.boxNeedsReconnect ? "Reconnect Simular Box" : "Your free Box computer",
-                              systemImage: model.boxNeedsReconnect ? "desktopcomputer" : "gift")
-                            .font(.callout.weight(.semibold))
-                        Spacer(minLength: 4)
-                        Button {
-                            if model.boxNeedsReconnect { model.dismissBoxReconnect() }
-                            else { dismissed = true }
-                        } label: {
-                            Image(systemName: "xmark").font(.caption)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Dismiss Box offer")
-                    }
-                    if !model.boxNeedsReconnect {
-                        Text("A private cloud computer for your agents. Claim 5,000 credits valid for 90 days on a 4 vCPU, 8 GB Box.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Button(model.boxNeedsReconnect ? "Reconnect" : "Claim") { showsSignIn = true }
-                        .controlSize(.small)
-                }
-                .padding(10)
-                .background(Color.indigo.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-                .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .sheet(isPresented: $showsSignIn) { BoxSignInSheet(claim: !model.boxNeedsReconnect) }
         .task(id: model.boxKeyRevision(for: nil)) { await model.watchBoxComputer() }
-        .onAppear { installed = BoxAccount.installedHarnesses }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            installed = BoxAccount.installedHarnesses
-        }
-        .onChange(of: model.boxComputer) { _, computer in
-            if computer != nil { openSingleHarnessIfReady() }
-        }
-        .onChange(of: model.hasOpenRouterKey) { _, connected in
-            if connected { openSingleHarnessIfReady() }
-        }
-    }
-
-    private func openSingleHarnessIfReady() {
-        guard model.boxComputer != nil, model.boxSetupPending, installed.count == 1, let harness = installed.first,
-              harness != .deepSeek || model.hasOpenRouterKey else { return }
-        openAgent(harness)
-    }
-
-    private func openAgent(_ harness: Harness) {
-        if harness == .deepSeek, !model.hasOpenRouterKey {
-            openSettings()
-            return
-        }
-        do {
-            try model.openBoxAgent(using: harness)
-            setupError = nil
-        } catch {
-            setupError = error.localizedDescription
-        }
     }
 }

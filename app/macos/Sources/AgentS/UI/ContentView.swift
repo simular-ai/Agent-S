@@ -58,7 +58,9 @@ private struct ConversationWorkspace: View {
     @State private var maximized = false
 
     private var showsTask: Bool { taskChats.selectedID != nil }
-    private var showsAgentComputer: Bool { !showsTask && agentComputerPanels[model.selectedAgentID] }
+    private var showsBoxSetup: Bool { !showsTask && model.showsBoxAgentSetup }
+    private var showsAgentChat: Bool { !showsTask && !showsBoxSetup }
+    private var showsAgentComputer: Bool { showsAgentChat && agentComputerPanels[model.selectedAgentID] }
     private var agentComputerVisibility: Binding<Bool> {
         let id = model.selectedAgentID
         return Binding(get: { agentComputerPanels[id] }, set: { agentComputerPanels[id] = $0 })
@@ -113,7 +115,8 @@ private struct ConversationWorkspace: View {
                 model.reconcileGroupComputerControl(taskComputerRoom?.computers.map(\.id).filter { $0 != .sandbox } ?? [])
             }
         }
-        .onChange(of: taskChats.selectedID) { previous, _ in
+        .onChange(of: taskChats.selectedID) { previous, selected in
+            if selected != nil { model.closeBoxAgentSetup() }
             if let previous { model.releaseGroupComputerControl(in: previous) }
             expandedTaskComputer = nil
         }
@@ -127,7 +130,7 @@ private struct ConversationWorkspace: View {
             if let roomID = taskChats.selectedID { model.releaseGroupComputerControl(in: roomID) }
         }
         .onChange(of: model.sandboxSignInRequest) {
-            if !showsTask { agentComputerPanels[model.selectedAgentID] = true }
+            if showsAgentChat { agentComputerPanels[model.selectedAgentID] = true }
         }
         .sheet(isPresented: $showSettings) {
             VStack(spacing: 0) {
@@ -158,10 +161,13 @@ private struct ConversationWorkspace: View {
                 // Split panes host their own views and reapply the window's title bar inset.
                 ZStack {
                     ChatView(showComputer: agentComputerVisibility)
-                        .opacity(showsTask ? 0 : 1)
-                        .disabled(showsTask)
-                        .allowsHitTesting(!showsTask)
-                        .accessibilityHidden(showsTask)
+                        .opacity(showsAgentChat ? 1 : 0)
+                        .disabled(!showsAgentChat)
+                        .allowsHitTesting(showsAgentChat)
+                        .accessibilityHidden(!showsAgentChat)
+                    if showsBoxSetup {
+                        BoxAgentSetupView()
+                    }
                     TaskChatView(showsComputer: taskComputerVisibility)
                         .opacity(showsTask ? 1 : 0)
                         .disabled(!showsTask)
@@ -380,7 +386,6 @@ struct Sidebar: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
                     TaskChatSidebarSection()
-                    BoxSidebarSection { showSettings = true }
                     Divider().padding(.horizontal, 6).padding(.vertical, 4)
                     ForEach(AgentLocation.allCases) { location in
                         AgentSection(location: location, creating: $creating, renaming: $renaming, newName: $newName, agentSettings: $agentSettings)
@@ -509,13 +514,16 @@ struct AgentSection: View {
         SideHeader(title: location.displayName, symbol: location.symbol)
             .padding(.top, location == .linuxVM ? 0 : 14)
         let list = model.agents(at: location)
+        if location == .cloud, model.defaultBoxAgent == nil {
+            BoxAgentSetupRow(selected: taskChats.selectedID == nil && model.showsBoxAgentSetup)
+        }
         if list.isEmpty {
             Button(newAgentLabel) { creating = location }
                 .buttonStyle(.plain).font(.callout).foregroundStyle(.secondary)
                 .padding(.horizontal, 14).padding(.vertical, 6)
         }
         ForEach(list) { session in
-            ConversationRow(session: session, selected: taskChats.selectedID == nil && session.id == model.selectedAgentID) {
+            ConversationRow(session: session, selected: taskChats.selectedID == nil && !model.showsBoxAgentSetup && session.id == model.selectedAgentID) {
                 model.select(session)
             }
                 .contextMenu { menu(for: session) }

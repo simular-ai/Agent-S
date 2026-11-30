@@ -261,9 +261,23 @@ final class AppModel: ObservableObject {
     @Published private(set) var boxNeedsReconnect = false
     @Published private(set) var boxComputer: BoxAccount.Computer?
     @Published private(set) var boxStatusChecked = false
-    @Published private(set) var boxSetupPending = UserDefaults.standard.bool(forKey: "BoxFirstChatPending") {
-        didSet { UserDefaults.standard.set(boxSetupPending, forKey: "BoxFirstChatPending") }
+    @Published private(set) var showsBoxAgentSetup = false
+
+    var defaultBoxAgent: AgentSession? {
+        agents.first { session in
+            let config = session.config
+            return config.computer == .box && config.endpoint == nil && config.boxName == nil
+                && (config.isDefaultBoxAgent == true || config.name == "Box Agent")
+        }
     }
+
+    func selectBoxAgentSetup() {
+        taskChats.clearSelection()
+        showsBoxAgentSetup = true
+    }
+
+    func closeBoxAgentSetup() { showsBoxAgentSetup = false }
+
     private var boxSignIn: Task<Void, Never>?
     private var boxReconnectObserver: AnyCancellable?
     @Published private var boxKeyRevisions: [URL: Int] = [:]
@@ -306,7 +320,7 @@ final class AppModel: ObservableObject {
         if BoxAccount.delete() { boxConnectionChanged() }
     }
 
-    func signIntoBox(claim: Bool) {
+    func signIntoBox() {
         guard boxSignIn == nil, !hasBoxAccount else { return }
         isSigningIntoBox = true
         boxSignInError = nil
@@ -322,7 +336,6 @@ final class AppModel: ObservableObject {
                     try Task.checkCancellation()
                     throw BoxAccount.Failure(message: "Couldn’t save your Simular Box sign-in in Keychain.")
                 }
-                if claim { boxSetupPending = true }
                 boxNeedsReconnect = false
                 boxConnectionChanged()
             } catch {
@@ -340,15 +353,10 @@ final class AppModel: ObservableObject {
             boxSignInError = "Couldn’t remove the Simular Box sign-in from Keychain."
             return
         }
-        boxSetupPending = false
         boxSignInError = nil
         boxNeedsReconnect = false
         boxConnectionChanged()
     }
-
-    func dismissBoxReconnect() { boxNeedsReconnect = false }
-
-    func continueBoxSetup() { boxSetupPending = true }
 
     private func boxConnectionChanged() {
         hasBoxAccount = BoxAccount.hasAccount
@@ -372,31 +380,6 @@ final class AppModel: ObservableObject {
             boxStatusChecked = true
             try? await Task.sleep(for: .seconds(15))
         }
-    }
-
-    func openBoxAgent(using harness: Harness) throws {
-        guard boxComputer != nil, BoxAccount.installedHarnesses.contains(harness) else { return }
-        if let existing = agents.first(where: {
-            $0.config.computer == .box && $0.config.endpoint == nil && $0.config.boxName == nil && $0.config.harness == harness
-        }) {
-            select(existing)
-        } else {
-            let provider: ModelProvider
-            switch harness {
-            case .claudeCode: provider = .claudeAccount
-            case .codex: provider = .codexAccount
-            case .deepSeek:
-                guard hasOpenRouterKey else {
-                    throw BoxAccount.Failure(message: "Connect OpenRouter in Settings to use DeepSeek on your Box.")
-                }
-                provider = .openRouter
-            case .sai: return
-            }
-            try createAgent(AgentConfig(name: "Box Agent", privacy: .remote, harness: harness,
-                                        provider: provider, ollamaModel: Self.defaultAgentModel,
-                                        openRouterModel: OpenRouter.suggested[0], cloudComputer: .box))
-        }
-        boxSetupPending = false
     }
 
     /// Manage credentials for a custom endpoint from the selected agent's settings.
@@ -730,7 +713,10 @@ final class AppModel: ObservableObject {
     func rename(_ session: AgentSession, to name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        session.config.name = trimmed
+        var config = session.config
+        if defaultBoxAgent === session { config.isDefaultBoxAgent = true }
+        config.name = trimmed
+        session.config = config
     }
 
     func canChangeCodexAccess(for session: AgentSession) -> Bool {
@@ -796,6 +782,7 @@ final class AppModel: ObservableObject {
     }
 
     func select(_ session: AgentSession) {
+        closeBoxAgentSetup()
         taskChats.clearSelection()
         selectedAgentID = session.id
     }
