@@ -151,6 +151,20 @@ mod tests {
     }
 
     #[test]
+    fn test_codex_rejects_floating_point_resets_at() {
+        let req = QuotaRequest {
+            provider: "codex".to_string(),
+            raw_data: json!({
+                "rateLimits": {
+                    "limitId": "codex",
+                    "primary": { "windowDurationMins": 10080, "usedPercent": 50, "resetsAt": 2000000000.5 }
+                }
+            }),
+        };
+        assert!(normalize(req).is_err());
+    }
+
+    #[test]
     fn test_codex_rejects_floating_point() {
         let req = QuotaRequest {
             provider: "codex".to_string(),
