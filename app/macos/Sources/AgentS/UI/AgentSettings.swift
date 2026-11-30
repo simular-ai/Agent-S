@@ -68,6 +68,7 @@ struct AgentSettings: View {
 
                 if model.privacy == .thisMac, model.harness == .codex {
                     CodexWorkspaceSettings(agent: model.agent).id(model.agent.id)
+                    CodexFilesystemAccessSettings(agentID: model.agent.id)
                 }
 
                 if model.computer == .box { BoxSettings() }
@@ -130,7 +131,7 @@ private struct CodexWorkspaceSettings: View {
                 }
             }
             .disabled(isChoosingFolder || !canChange)
-            Text("Codex can edit and test in the selected folder. Commands that need extra access ask for approval.")
+            Text("A workspace is optional. Codex can ask for access to specific paths in chat.")
                 .font(.caption).foregroundStyle(.secondary)
             if !canChange {
                 Text("You can change the folder after this agent finishes working.")
@@ -166,6 +167,30 @@ private struct CodexWorkspaceSettings: View {
             error = nil
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+}
+
+private struct CodexFilesystemAccessSettings: View {
+    @ObservedObject private var access = CodexFilesystemAccess.shared
+    let agentID: UUID
+
+    var body: some View {
+        let grants = access.grants.filter { $0.ownerID == agentID }
+        Section("Filesystem Access") {
+            if grants.isEmpty {
+                Text("No active chat grants").foregroundStyle(.secondary)
+            }
+            ForEach(grants) { grant in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: grant.path.path).textSelection(.enabled)
+                    Text("\(grant.path.access.label) · \(grant.scope.expiryLabel)")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if let label = grant.sessionLabel {
+                        Text(verbatim: label).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
         }
     }
 }
