@@ -102,7 +102,6 @@ struct TaskChatView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var taskChats: TaskChats
     @Binding var showsComputer: Bool
-    @State private var drafts: [UUID: String] = [:]
     @State private var attachmentDrafts: [UUID: ComposerAttachmentDraft] = [:]
     @State private var attachmentPickerRoom: UUID?
     @State private var showsAttachmentPicker = false
@@ -116,6 +115,7 @@ struct TaskChatView: View {
     fileprivate enum ScrollAnchor: Hashable {
         case message(UUID)
         case activity(UUID)
+        case busy(UUID)
         case approval(String)
         case queued
         case continuation
@@ -130,6 +130,7 @@ struct TaskChatView: View {
         let lastMessage: UUID?
         let target: ScrollAnchor?
         let queued: Int
+        let busy: [UUID]
         let continuations: [ContinuationRevision]
     }
 
@@ -262,23 +263,26 @@ struct TaskChatView: View {
     }
 
     private func transcript(_ room: TaskChatRoom) -> some View {
-        let active = taskChats.active(for: room.id)
-        let queued = taskChats.pendingCount(for: room.id)
-        let waitingReason = active == nil ? taskChats.waitingReason(for: room.id) : nil
+        let activeRuns = taskChats.activeRuns(for: room.id)
+        let busyOffers = taskChats.busyOffers(in: room.id)
+        let queued = taskChats.pendingCount(for: room.id) - busyOffers.count
+        let waitingReason = taskChats.waitingReason(for: room.id)
         let showsQueue = queued > 0 || waitingReason != nil
         let continuations = room.continuationOffers
         let target: ScrollAnchor?
         if !continuations.isEmpty {
             target = .continuation
+        } else if let offer = busyOffers.last {
+            target = .busy(offer.id)
         } else if showsQueue {
             target = .queued
-        } else if let active {
+        } else if let active = activeRuns.last {
             target = .activity(active.session.id)
         } else {
             target = room.messages.last.map { .message($0.id) }
         }
         let revision = TranscriptRevision(lastMessage: room.messages.last?.id, target: target, queued: queued,
-                                          continuations: continuations.map {
+                                          busy: busyOffers.map(\.id), continuations: continuations.map {
                                               ContinuationRevision(member: $0.member, requestedWork: $0.requestedWork)
                                           })
         return ScrollViewReader { proxy in
@@ -301,10 +305,10 @@ struct TaskChatView: View {
                         TaskChatMessageRow(message: $0, mentionRanges: room.mentionRanges(in:))
                             .id(ScrollAnchor.message($0.id))
                     }
-                    if let active {
-                        TaskChatLiveRun(member: active.member, session: active.session,
+                    ForEach(activeRuns, id: \.session.id) { active in
+                        TaskChatLiveRun(name: active.displayName, session: active.session,
                                         mentionRanges: room.mentionRanges(in:),
-                                        stop: { taskChats.stop(room.id) },
+                                        stop: { taskChats.stopRun(active.session) },
                                         revealApproval: { proxy.scrollTo(ScrollAnchor.approval($0), anchor: .top) },
                                         revealActivity: { proxy.scrollTo(ScrollAnchor.activity(active.session.id), anchor: .top) },
                                         revealReply: { proxy.scrollTo(ScrollAnchor.activity(active.session.id), anchor: .bottom) })
@@ -321,18 +325,22 @@ struct TaskChatView: View {
                                     Image(systemName: "clock")
                                 }
                                 .font(.caption).foregroundStyle(.secondary)
-                                if active == nil {
-                                    Spacer()
-                                    Button("Cancel queued replies", role: .destructive) { taskChats.stop(room.id) }
-                                        .controlSize(.small)
-                                        .fixedSize()
-                                }
+                                Spacer()
+                                Button("Cancel queued replies", role: .destructive) { taskChats.cancelPending(in: room.id) }
+                                    .controlSize(.small)
+                                    .fixedSize()
                             }
                             if waitingReason != nil, queued > 1 {
                                 Text(queueSummary).font(.caption).foregroundStyle(.secondary)
                             }
                         }
                         .id(ScrollAnchor.queued)
+                    }
+                    ForEach(busyOffers) { offer in
+                        TaskChatBusyCard(offer: offer, session: offer.run.session) { choice in
+                            taskChats.resolveBusyOffer(offer.id, for: offer.run.session.id, choice: choice)
+                        }
+                        .id(ScrollAnchor.busy(offer.id))
                     }
                     if !continuations.isEmpty {
                         TaskContinuationCard(roomID: room.id, offers: continuations)
@@ -527,8 +535,8 @@ struct TaskChatView: View {
     }
 
     private func draftBinding(for id: UUID) -> Binding<String> {
-        Binding(get: { drafts[id, default: ""] }, set: { text in
-            drafts[id] = text
+        Binding(get: { taskChats.drafts[id, default: ""] }, set: { text in
+            taskChats.drafts[id] = text
             highlightedMember = nil
             hidesSuggestions = false
         })
@@ -705,9 +713,40 @@ private struct TaskChatMessageRow: View {
     }
 }
 
+private struct TaskChatBusyCard: View {
+    let offer: TaskChatBusyOffer
+    @ObservedObject var session: AgentSession
+    let choose: (TaskChatBusyChoice) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(verbatim: "\(offer.run.displayName) is busy")
+                .font(.callout.weight(.medium))
+            Text(verbatim: offer.text.isEmpty ? "Image request" : offer.text)
+                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            HStack {
+                Button("Wait") { choose(.wait) }
+                    .help("Keep this request in the group’s queue")
+                Button("Steer current work") { choose(.steer) }
+                    .disabled(!offer.canSteer || !session.canSteer || session.isSendingSteering)
+                    .help(offer.canSteer ? "Send this message into the active turn when it is ready"
+                                         : "Steering is unavailable for this request")
+                if offer.canClone {
+                    Button("Run a clone") { choose(.clone) }
+                        .help("Start this request in a separate local session")
+                }
+            }
+            .controlSize(.small)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
 private struct TaskChatLiveRun: View {
     @EnvironmentObject private var model: AppModel
-    let member: TaskChatMember
+    let name: String
     @ObservedObject var session: AgentSession
     let mentionRanges: (String) -> [Range<String.Index>]
     let stop: () -> Void
@@ -729,15 +768,15 @@ private struct TaskChatLiveRun: View {
         let status = statusTitle(steps: steps, needsApproval: !approvals.isEmpty)
         let workspace = session.config.codexWorkspaceURL
         let platform = model.computerPlatform(for: session.config)
-        let activityLabel = "\(member.name), \(platform.label), \(status)"
+        let activityLabel = "\(name), \(platform.label), \(status)"
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Button { showsActivity.toggle() } label: {
                     HStack(spacing: 8) {
                         AgentAvatar(config: session.config, size: 22).accessibilityHidden(true)
                         HStack(spacing: 5) {
-                            Text(verbatim: member.name).font(.callout.weight(.medium)).lineLimit(1)
-                                .help(member.name)
+                            Text(verbatim: name).font(.callout.weight(.medium)).lineLimit(1)
+                                .help(name)
                             AgentComputerBadge(platform: platform)
                         }
                         .frame(maxWidth: 111, alignment: .leading)

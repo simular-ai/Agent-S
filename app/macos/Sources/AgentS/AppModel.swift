@@ -2712,6 +2712,14 @@ final class AppModel: ObservableObject {
         return .unavailable("Couldn’t start the reply on this computer.")
     }
 
+    func finishTaskClone(_ session: AgentSession, in roomID: UUID) {
+        if let draft = macTurnPanel.draft(for: session), !draft.isEmpty {
+            let current = taskChats.drafts[roomID, default: ""]
+            taskChats.drafts[roomID] = current.isEmpty ? draft : current + "\n\n" + draft
+        }
+        macTurnPanel.remove(session)
+    }
+
     func releaseTaskRunResources(_ session: AgentSession) {
         openRouterProxy.revokeToken(for: session.id)
         customModelProxy.revokeToken(for: session.id)
@@ -2875,8 +2883,8 @@ final class AppModel: ObservableObject {
         }, stop: { [weak self, weak session] in
             guard let session else { return }
             if let group {
-                guard let self, self.taskChats.active(for: group.id)?.session === session else { return }
-                self.taskChats.stop(group.id)
+                guard let self, self.taskChats.activeRun(for: session)?.taskID == group.id else { return }
+                self.taskChats.stopRun(session)
             } else {
                 session.stop()
             }

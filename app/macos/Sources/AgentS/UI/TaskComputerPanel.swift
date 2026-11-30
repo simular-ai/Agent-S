@@ -12,7 +12,7 @@ struct TaskComputerPanel: View {
     var body: some View {
         let computers = room.computers
         let selected = computers.first { $0.id == expandedComputer }
-        let activeMemberID = taskChats.active(for: room.id)?.member.id
+        let activeMemberIDs = Set(taskChats.activeRuns(for: room.id).map(\.member.id))
         VStack(spacing: 0) {
             header(isExpanded: selected != nil)
             Divider()
@@ -26,7 +26,7 @@ struct TaskComputerPanel: View {
                                        description: Text("Use the members button to add agents and see their computers here."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                previews(selected.map { [$0] } ?? computers, isExpanded: selected != nil, activeMemberID: activeMemberID)
+                previews(selected.map { [$0] } ?? computers, isExpanded: selected != nil, activeMemberIDs: activeMemberIDs)
             }
         }
         .background(Theme.sidebar)
@@ -54,7 +54,7 @@ struct TaskComputerPanel: View {
         .frame(height: Theme.titleBarHeight)
     }
 
-    private func previews(_ computers: [TaskComputer], isExpanded: Bool, activeMemberID: UUID?) -> some View {
+    private func previews(_ computers: [TaskComputer], isExpanded: Bool, activeMemberIDs: Set<UUID>) -> some View {
         GeometryReader { viewport in
             ScrollViewReader { proxy in
                 // Keep the selected card in the same list so its live connection survives resizing.
@@ -63,7 +63,7 @@ struct TaskComputerPanel: View {
                         ForEach(computers) { computer in
                             TaskComputerCard(computer: computer,
                                              roomID: room.id,
-                                             hasActiveGroupMember: computer.members.contains { $0.id == activeMemberID },
+                                             hasActiveGroupMember: computer.members.contains { activeMemberIDs.contains($0.id) },
                                              expandedHeight: isExpanded ? max(0, viewport.size.height - 24) : nil,
                                              expand: { expandedComputer = computer.id })
                         }

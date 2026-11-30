@@ -763,23 +763,40 @@ final class AgentSession: ObservableObject, Identifiable {
         _ = steer(followUp)
     }
 
+    enum TaskSteeringResult {
+        case delivered
+        case notDelivered
+        case unconfirmed
+    }
+
+    func steerTaskRun(_ text: String, completion: @escaping (TaskSteeringResult) -> Void) -> Bool {
+        guard isTaskRun, supportsSteering, !text.isEmpty, let route = activeMemoryRoute else { return false }
+        return steer(QueuedFollowUp(text: text, route: route), taskCompletion: completion)
+    }
+
     @discardableResult
-    private func steer(_ followUp: QueuedFollowUp) -> Bool {
+    private func steer(_ followUp: QueuedFollowUp, taskCompletion: ((TaskSteeringResult) -> Void)? = nil) -> Bool {
         guard canSteerFollowUp(followUp), let submitSteering else { return false }
         let turnID = turn
         steeringFollowUpID = followUp.id
         Task { @MainActor [weak self] in
-            guard let self, self.turn == turnID else { return }
+            guard let self, self.turn == turnID else {
+                taskCompletion?(.notDelivered)
+                return
+            }
+            var taskResult = TaskSteeringResult.notDelivered
             defer {
                 if self.turn == turnID {
                     self.steeringFollowUpID = nil
                     self.tryNextSteering()
                     self.notifyReadyFollowUps()
                 }
+                taskCompletion?(taskResult)
             }
             guard self.canSteer, !self.isStopping else { return }
             do {
                 try await submitSteering(followUp.text)
+                taskResult = .delivered
                 guard self.turn == turnID else { return }
                 self.items.append(ChatItem(id: UUID().uuidString, kind: .user, text: followUp.text, isSteering: true))
                 self.queuedFollowUps.removeAll { $0.id == followUp.id }
@@ -791,6 +808,7 @@ final class AgentSession: ObservableObject, Identifiable {
                       let index = self.queuedFollowUps.firstIndex(where: { $0.id == followUp.id }) else { return }
                 self.queuedFollowUps[index].declinedSteeringTurn = turnID
             } catch {
+                taskResult = .unconfirmed
                 guard self.turn == turnID else { return }
                 // An unacknowledged message might have arrived. Keep it queued for an explicit retry.
                 self.pauseQueuedFollowUps()

@@ -154,6 +154,25 @@ struct TaskChatRun {
     let taskID: UUID
     let member: TaskChatMember
     let session: AgentSession
+    let cloneNumber: Int?
+
+    @MainActor var displayName: String {
+        cloneNumber == nil ? member.name : session.config.name
+    }
+}
+
+struct TaskChatBusyOffer: Identifiable {
+    let id: UUID
+    let run: TaskChatRun
+    let text: String
+    let canSteer: Bool
+    let canClone: Bool
+}
+
+enum TaskChatBusyChoice {
+    case wait
+    case steer
+    case clone
 }
 
 /// Owns task transcripts and dispatches work using fresh, separate agent sessions.
@@ -161,7 +180,8 @@ struct TaskChatRun {
 final class TaskChats: ObservableObject {
     @Published private(set) var rooms: [TaskChatRoom] = []
     @Published private(set) var selectedID: UUID?
-    @Published private var running: [UUID: RunningRequest] = [:]
+    @Published var drafts: [UUID: String] = [:]
+    @Published private var running: [RunningRequest] = []
     @Published private var waitingReasons: [UUID: String] = [:]
     @Published private(set) var error: String?
     @Published private var sendErrors: [UUID: String] = [:]
@@ -174,6 +194,9 @@ final class TaskChats: ObservableObject {
         var botID: UUID?
         let includesImages: Bool
         var previousResponderID: UUID? = nil
+        var choseToWait = false
+        var steering = false
+        var cloneNumber: Int?
 
         var isUserRequest: Bool { triggerIDs == [rootID] }
     }
@@ -210,6 +233,7 @@ final class TaskChats: ObservableObject {
     @Published private var queue: [Request] = []
     private var rounds: [UUID: Round] = [:]
     private var responderSelections: [UUID: ResponderSelection] = [:]
+    private var nextCloneNumber: [UUID: Int] = [:]
 
     init(files: GuestFiles) {
         self.files = files
@@ -309,8 +333,8 @@ final class TaskChats: ObservableObject {
             cancelQueued { request in
                 request.taskID == id && request.botID.map { !selected.contains($0) } == true
             }
-            if let active = active(for: id), !selected.contains(active.member.id) {
-                stopActive(in: id)
+            for run in activeRuns(for: id) where !selected.contains(run.member.id) {
+                stopRun(run.session)
             }
             advance()
         } else {
@@ -392,9 +416,81 @@ final class TaskChats: ObservableObject {
 
     func sendError(for id: UUID) -> String? { sendErrors[id] }
 
-    func pendingCount(for id: UUID) -> Int { queue.count { $0.taskID == id } }
+    func pendingCount(for id: UUID) -> Int { queue.count { $0.taskID == id && !$0.steering } }
 
-    func active(for roomID: UUID) -> TaskChatRun? { running[roomID]?.run }
+    func active(for roomID: UUID) -> TaskChatRun? { activeRuns(for: roomID).first }
+
+    func activeRuns(for roomID: UUID) -> [TaskChatRun] {
+        running.filter { $0.run.taskID == roomID }.map(\.run)
+    }
+
+    func busyOffers(in roomID: UUID) -> [TaskChatBusyOffer] {
+        guard let room = rooms.first(where: { $0.id == roomID }) else { return [] }
+        return queue.compactMap { request in
+            guard request.taskID == roomID, let run = busyRun(for: request, in: room),
+                  let message = room.messages.first(where: { $0.id == request.rootID }) else { return nil }
+            return TaskChatBusyOffer(id: request.id, run: run, text: message.text,
+                                     canSteer: !request.includesImages && run.session.supportsSteering,
+                                     canClone: run.session.config.privacy == .thisMac)
+        }
+    }
+
+    private func busyRun(for request: Request, in room: TaskChatRoom) -> TaskChatRun? {
+        guard request.isUserRequest, !request.choseToWait, !request.steering, request.cloneNumber == nil,
+              let botID = request.botID, let route = rounds[request.rootID]?.routes[botID],
+              let bot = model?.agents.first(where: { $0.id == botID }),
+              route == room.routes[botID], route == Self.routingConfig(bot.config) else { return nil }
+        return running.first {
+            !$0.stopRequested && $0.run.taskID == room.id && $0.run.member.id == botID
+                && $0.run.session.isRunning && !$0.run.session.isStopping
+                && rounds[$0.request.rootID]?.routes[botID] == route
+        }?.run
+    }
+
+    func resolveBusyOffer(_ requestID: UUID, for sessionID: UUID, choice: TaskChatBusyChoice) {
+        guard let index = queue.firstIndex(where: { $0.id == requestID }) else { return }
+        let request = queue[index]
+        guard let offer = busyOffers(in: request.taskID).first(where: { $0.id == requestID }),
+              offer.run.session.id == sessionID else { return }
+        switch choice {
+        case .wait:
+            queue[index].choseToWait = true
+        case .clone:
+            guard offer.canClone else { return }
+            let number = nextCloneNumber[request.taskID, default: 1]
+            nextCloneNumber[request.taskID] = number + 1
+            queue[index].cloneNumber = number
+        case .steer:
+            guard offer.canSteer else { return }
+            let sent = offer.run.session.steerTaskRun(offer.text) { [weak self] result in
+                self?.finishSteering(requestID, result: result)
+            }
+            guard sent else { return }
+            queue[index].steering = true
+        }
+        advance()
+    }
+
+    private func finishSteering(_ requestID: UUID, result: AgentSession.TaskSteeringResult) {
+        guard let index = queue.firstIndex(where: { $0.id == requestID }) else { return }
+        let request = queue[index]
+        switch result {
+        case .delivered:
+            queue.remove(at: index)
+            if let roomIndex = rooms.firstIndex(where: { $0.id == request.taskID }) {
+                var updated = rooms
+                updated[roomIndex].unfinishedRuns = max(0, updated[roomIndex].unfinishedRuns - 1)
+                persistResult(updated)
+            }
+            closeRoundIfFinished(request.rootID)
+        case .notDelivered:
+            queue[index].steering = false
+            queue[index].choseToWait = true
+        case .unconfirmed:
+            skip(request, note: "Couldn’t confirm steering. Review the agent’s reply before sending the request again.")
+        }
+        advance()
+    }
 
     func activeRun(for session: AgentSession) -> TaskChatRun? {
         guard let current = currentRun(for: session), !current.stopRequested else { return nil }
@@ -406,19 +502,27 @@ final class TaskChats: ObservableObject {
     var hasActiveRuns: Bool { !running.isEmpty || !responderSelections.isEmpty }
 
     var activeRunSessions: AnyPublisher<[AgentSession], Never> {
-        $running.map { $0.values.map(\.run.session) }.eraseToAnyPublisher()
+        $running.map { $0.map(\.run.session) }.eraseToAnyPublisher()
     }
 
     func activeSessions(using computer: TaskComputerID) -> [AgentSession] {
-        running.values.map(\.run.session).filter { $0.config.taskComputerID.sharesDesktop(with: computer) }
+        running.map(\.run.session).filter { $0.config.taskComputerID.sharesDesktop(with: computer) }
     }
 
     func activeSession(id: UUID) -> AgentSession? {
-        running.values.first { $0.run.session.id == id }?.run.session
+        running.first { $0.run.session.id == id }?.run.session
     }
 
     func blockingRun(for session: AgentSession) -> TaskChatRun? {
-        running.values.first { session.conflictsWithGroupRun($0.run.session) }?.run
+        let current = currentRun(for: session)?.run
+        return running.first { other in
+            if let current, current.taskID == other.run.taskID, current.member.id == other.run.member.id,
+               current.cloneNumber != nil || other.run.cloneNumber != nil,
+               session.config.privacy == .thisMac, other.run.session.config.privacy == .thisMac {
+                return false
+            }
+            return session.conflictsWithGroupRun(other.run.session)
+        }?.run
     }
 
     @discardableResult
@@ -434,17 +538,16 @@ final class TaskChats: ObservableObject {
         _ = persist(updated)
     }
 
-    func stop(_ id: UUID) {
+    func cancelPending(in id: UUID) {
         dismissPausedReplies(in: id)
-        cancelQueued { $0.taskID == id }
-        stopActive(in: id)
+        cancelQueued { $0.taskID == id && !$0.steering }
         advance()
     }
 
     func stopAll() {
         cancelQueued { _ in true }
         waitingReasons.removeAll()
-        for id in Array(running.keys) { stopActive(in: id) }
+        for current in running { stopRun(current.run.session) }
     }
 
     func stopSandboxRuns() {
@@ -454,8 +557,8 @@ final class TaskChats: ObservableObject {
             // Unassigned replies could still choose a sandbox agent while the VM is shutting down.
             return routes.values.contains(where: \.usesLocalComputer)
         }
-        for id in running.compactMap({ $0.value.run.session.config.usesLocalComputer ? $0.key : nil }) {
-            stopActive(in: id)
+        for current in running where current.run.session.config.usesLocalComputer {
+            stopRun(current.run.session)
         }
         advance()
     }
@@ -474,16 +577,17 @@ final class TaskChats: ObservableObject {
         }
         if changed { persistResult(updated) }
         cancelQueued { $0.botID == id }
-        for roomID in running.compactMap({ $0.value.run.member.id == id ? $0.key : nil }) {
-            stopActive(in: roomID)
+        for current in running where current.run.member.id == id {
+            stopRun(current.run.session)
         }
         advance()
     }
 
-    private func stopActive(in roomID: UUID) {
-        guard let current = running[roomID], !current.stopRequested else { return }
-        running[roomID]?.stopRequested = true
-        current.run.session.stop()
+    func stopRun(_ session: AgentSession) {
+        guard let index = running.firstIndex(where: { $0.run.session === session }),
+              !running[index].stopRequested else { return }
+        running[index].stopRequested = true
+        session.stop()
     }
 
     private func cancelQueued(where shouldCancel: (Request) -> Bool) {
@@ -507,16 +611,23 @@ final class TaskChats: ObservableObject {
     func advance() {
         guard let model else { return }
         var waiting: [UUID: String] = [:]
-        // Keep replies within a task ordered. A waiting computer must not block another task.
+        var blockedRooms = Set<UUID>()
+        var choosingResponders = Set<UUID>()
+        // Normal replies stay ordered per room. Explicit clones can pass its queue.
         for queued in queue {
             var request = queued
-            guard running[request.taskID] == nil, waiting[request.taskID] == nil else { continue }
+            if request.steering { continue }
             guard let room = rooms.first(where: { $0.id == request.taskID }) else {
                 skip(request, note: "This group is no longer available.")
                 continue
             }
+            let roomIsRunning = running.contains { $0.run.taskID == room.id }
+            let isFirst = !blockedRooms.contains(room.id)
             if request.botID == nil {
-                guard responderSelections[request.id] == nil else {
+                guard isFirst || roomIsRunning, !choosingResponders.contains(room.id) else { continue }
+                if responderSelections[request.id] != nil {
+                    choosingResponders.insert(room.id)
+                    blockedRooms.insert(room.id)
                     waiting[room.id] = "Choosing a responder…"
                     continue
                 }
@@ -528,6 +639,8 @@ final class TaskChats: ObservableObject {
                 let continuing = TaskChatRouting.isContinuationRequest(context.text)
                 if !continuing, context.candidates.count > 1, HandoffDraftService.onDeviceAvailable {
                     chooseResponder(for: request, context: context)
+                    choosingResponders.insert(room.id)
+                    blockedRooms.insert(room.id)
                     waiting[room.id] = "Choosing a responder…"
                     continue
                 }
@@ -548,6 +661,12 @@ final class TaskChats: ObservableObject {
                 skip(request, note: "\(member.name)’s route changed. Review the group’s members before asking it to reply again.")
                 continue
             }
+            if request.cloneNumber == nil {
+                guard isFirst, !roomIsRunning else { continue }
+            } else if bot.config.privacy != .thisMac {
+                skip(request, note: "\(member.name) can’t run a parallel reply on this computer.")
+                continue
+            }
             guard let prompt = prompt(for: request, in: room, member: member) else {
                 skip(request, note: "Couldn’t find the request for \(member.name).")
                 continue
@@ -555,11 +674,12 @@ final class TaskChats: ObservableObject {
 
             var config = bot.config.enforcingPrivacy
             config.id = UUID()
+            if let cloneNumber = request.cloneNumber { config.name = "\(member.name) · Clone \(cloneNumber)" }
             config.autoApproveActions = room.autoApproveActions
             config.askBeforeSandboxRuns = room.askBeforeSandboxRuns
             let session = AgentSession(config: config, isTaskRun: true, modelCredentialOwner: bot.id)
-            let run = TaskChatRun(taskID: room.id, member: member, session: session)
-            running[room.id] = RunningRequest(run: run, request: request)
+            let run = TaskChatRun(taskID: room.id, member: member, session: session, cloneNumber: request.cloneNumber)
+            running.append(RunningRequest(run: run, request: request))
             session.onTurnEnded = { [weak self] session, success in self?.complete(session, success: success) }
             if config.privacy == .thisMac { model.observeMacUIActivity(for: session) }
             let imageURLs = request.includesImages ? rounds[request.rootID]?.images?.files ?? [] : []
@@ -567,12 +687,13 @@ final class TaskChats: ObservableObject {
             case .started:
                 queue.removeAll { $0.id == request.id }
             case let .wait(reason):
-                running.removeValue(forKey: room.id)
+                running.removeAll { $0.run.session === session }
+                if request.cloneNumber == nil { blockedRooms.insert(room.id) }
                 waiting[room.id] = reason
             case let .unavailable(message):
                 model.releaseTaskRunResources(session)
-                running.removeValue(forKey: room.id)
-                skip(request, note: "\(member.name) couldn’t start. \(message)")
+                running.removeAll { $0.run.session === session }
+                skip(request, note: "\(run.displayName) couldn’t start. \(message)")
             }
         }
         if waitingReasons != waiting { waitingReasons = waiting }
@@ -667,8 +788,9 @@ final class TaskChats: ObservableObject {
         let request = current.request
         let active = current.run
         let canceled = current.stopRequested
+        if active.cloneNumber != nil { model?.finishTaskClone(session, in: request.taskID) }
         model?.releaseTaskRunResources(session)
-        running.removeValue(forKey: request.taskID)
+        running.removeAll { $0.run.session === session }
         if let index = rooms.firstIndex(where: { $0.id == request.taskID }) {
             var updated = rooms
             updated[index].unfinishedRuns = max(0, updated[index].unfinishedRuns - 1)
@@ -677,7 +799,7 @@ final class TaskChats: ObservableObject {
                     avatarColor: session.config.avatarColor, avatarImage: session.config.avatarImage), text: text)
                 updated[index].messages.append(reply)
                 let members = updated[index].members.filter { rounds[request.rootID]?.routes[$0.id] != nil }
-                let queued = queue.filter { $0.rootID == request.rootID && $0.isUserRequest }
+                let queued = queue.filter { $0.rootID == request.rootID && $0.isUserRequest && !$0.steering }
                 let plan = TaskChatRouting.followUps(in: text, from: active.member.id, members: members,
                     queuedUserReplies: Set(queued.compactMap(\.botID)), scheduledReplies: rounds[request.rootID]?.scheduledReplies ?? [:])
                 updated[index].unfinishedRuns += plan.enqueue.count
@@ -699,7 +821,8 @@ final class TaskChats: ObservableObject {
                     for id in plan.enqueue { rounds[request.rootID]?.scheduledReplies[id, default: 0] += 1 }
                     // A pending bot request keeps its original trigger.
                     for queued in queue.indices where queue[queued].rootID == request.rootID
-                        && queue[queued].isUserRequest && queue[queued].botID.map(plan.redirect.contains) == true {
+                        && queue[queued].isUserRequest && !queue[queued].steering
+                        && queue[queued].botID.map(plan.redirect.contains) == true {
                         queue[queued].triggerIDs = [reply.id]
                     }
                     queue += plan.enqueue.map { Request(taskID: request.taskID, rootID: request.rootID,
@@ -714,7 +837,7 @@ final class TaskChats: ObservableObject {
                     else if success { "finished without a reply." }
                     else { "couldn’t finish. \(session.taskFailure ?? "")" }
                 updated[index].messages.append(.init(author: .notice,
-                                                     text: "\(active.member.name) \(reason)".trimmingCharacters(in: .whitespaces)))
+                                                     text: "\(active.displayName) \(reason)".trimmingCharacters(in: .whitespaces)))
                 persistResult(updated)
             }
         }
@@ -724,11 +847,11 @@ final class TaskChats: ObservableObject {
     }
 
     private func currentRun(for session: AgentSession) -> RunningRequest? {
-        running.values.first { $0.run.session === session }
+        running.first { $0.run.session === session }
     }
 
     private func closeRoundIfFinished(_ id: UUID) {
-        guard !running.values.contains(where: { $0.request.rootID == id }),
+        guard !running.contains(where: { $0.request.rootID == id }),
               !queue.contains(where: { $0.rootID == id }) else { return }
         rounds.removeValue(forKey: id)?.images?.discard()
     }
@@ -781,14 +904,16 @@ final class TaskChats: ObservableObject {
     }
 
     private func prompt(for request: Request, in room: TaskChatRoom, member: TaskChatMember) -> String? {
-        guard let root = room.messages.first(where: { $0.id == request.rootID }),
+        guard let rootIndex = room.messages.firstIndex(where: { $0.id == request.rootID }),
               let round = rounds[request.rootID],
               let original = room.messages.first(where: { $0.id == round.originalUserMessageID }) else { return nil }
+        let root = room.messages[rootIndex]
         let triggers = request.triggerIDs.compactMap { id in room.messages.first { $0.id == id } }
         guard triggers.count == request.triggerIDs.count else { return nil }
         let members = room.members.filter { rounds[request.rootID]?.routes[$0.id] != nil }
         let roster = members.map { "@\($0.handle) (\(String(reflecting: $0.name)))" }.joined(separator: ", ")
-        let history = room.messages.suffix(24).compactMap { message -> String? in
+        let context = request.cloneNumber == nil ? room.messages[...] : room.messages[...rootIndex]
+        let history = context.suffix(24).compactMap { message -> String? in
             let speaker: String
             switch message.author {
             case .user: speaker = "User"
