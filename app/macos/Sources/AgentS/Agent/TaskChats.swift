@@ -749,7 +749,7 @@ final class TaskChats: ObservableObject {
             let profile = AgentProfiles.summary(for: config, groupRole: member.groupRole, handle: member.handle)
             return .init(id: member.id, name: member.name, handle: member.handle,
                          capabilities: [config.harness.displayName, config.taskComputerName] + specialties,
-                         profile: profile.promptText, searchTerms: profile.capabilityWords,
+                         profile: profile,
                          isAvailable: !bot.isRunning && !bot.isSendingSteering && model.chatBlocker(for: bot) == nil)
         }
         // Earlier runs can finish after the user queued this message. Include their replies,
@@ -951,10 +951,7 @@ final class TaskChats: ObservableObject {
             var line = "@\(member.handle) (\(String(reflecting: member.name)))"
             if let config = model?.agents.first(where: { $0.id == member.id })?.config {
                 let profile = AgentProfiles.summary(for: config, groupRole: member.groupRole, handle: member.handle)
-                line += " — good at \(profile.goodAt.joined(separator: ", ")); can access \(profile.canAccess.joined(separator: ", "))"
-                if profile.hasWrittenGroupRole, !member.handle.isEmpty {
-                    line += "; role here: \(profile.groupRole.joined(separator: ", "))"
-                }
+                line += " — \(String(reflecting: profile.promptText))"
             }
             return line
         }.joined(separator: "; ")

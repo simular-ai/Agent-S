@@ -14,20 +14,14 @@ struct AgentProfileTests {
         #expect(summary.canDo == codexDefaults.canDo)
         #expect(summary.goodAt == codexDefaults.goodAt)
         #expect(summary.canAccess == codexDefaults.canAccess)
-        #expect(summary.lines.count == 4)
-        #expect(summary.lines.allSatisfy { !$0.trimmingCharacters(in: .whitespaces).isEmpty })
-        #expect(summary.lines[0].hasPrefix("Can do: "))
-        #expect(summary.lines[1].hasPrefix("Good at: "))
-        #expect(summary.lines[2].hasPrefix("Can access: "))
-        #expect(summary.lines[3].hasPrefix("In this group: "))
-        #expect(summary.lines[0].contains("Codex"))
     }
 
-    @Test func nothingAtAllStillNeverRendersABlankLine() {
-        let summary = AgentProfileSummary(profile: nil, defaults: .init())
-        #expect(summary.lines.count == 4)
-        #expect(summary.lines.allSatisfy { !$0.trimmingCharacters(in: .whitespaces).isEmpty })
-        #expect(!summary.promptText.isEmpty)
+    @Test func missingSettingsStillYieldReadableProfileFields() {
+        let summary = AgentProfileSummary()
+        #expect(summary.canDo == ["not described yet"])
+        #expect(summary.goodAt == ["not described yet"])
+        #expect(summary.canAccess == ["not described yet"])
+        #expect(summary.benchmarks == nil)
     }
 
     @Test func theUsersOwnWordsWinOverTheSettings() {
@@ -73,20 +67,22 @@ struct AgentProfileTests {
         #expect(summary.promptText.contains("can do: "))
         #expect(summary.promptText.contains("can access: "))
         #expect(summary.promptText.contains("role in this group: "))
-        // The offline picker matches a request against the same words the profile shows.
-        #expect(summary.capabilityWords.contains("Swift concurrency"))
-        #expect(summary.capabilityWords.contains("reviews diffs"))
+
     }
 
     @Test func aProfileSurvivesSavingAndOlderAgentsHaveNone() throws {
-        let profile = AgentProfile(canDo: "code", goodAt: "debugging", canAccess: "This Mac")
+        let result = "OSWorld: 40% on test setup\nSource: https://example.com/report"
+        let profile = try #require(AgentProfile(canDo: "code", goodAt: "debugging", canAccess: "This Mac",
+                                                  benchmarks: "  \(result)  ").normalized)
+        #expect(profile.benchmarks == result)
+        #expect(AgentProfile(benchmarks: result).normalized?.benchmarks == result)
+        #expect(AgentProfile(benchmarks: "  ").normalized == nil)
         let data = try JSONEncoder().encode(profile)
         #expect(try JSONDecoder().decode(AgentProfile.self, from: data) == profile)
 
-        // An agent saved before profiles existed still loads: the field is simply absent.
-        struct Old: Codable { var name: String; var profile: AgentProfile? }
-        let old = try JSONDecoder().decode(Old.self, from: Data(#"{"name":"codex local"}"#.utf8))
-        #expect(old.profile == nil)
+        let old = try JSONDecoder().decode(AgentProfile.self, from: Data(#"{"canDo":"code"}"#.utf8))
+        #expect(old.canDo == "code")
+        #expect(old.benchmarks == nil)
     }
 
     @Test func aGroupRoleOlderGroupsNeverWroteStillLoads() throws {
@@ -114,14 +110,19 @@ struct AgentProfileAssignmentTests {
 
     private var roster: [TaskChatResponder.Candidate] {
         [.init(id: codex, name: "codex local", handle: "codex-local",
-               capabilities: ["Codex", "This Mac"], profile: "can do: edits files; can access: This Mac",
-               searchTerms: ["code", "repositories", "debugging"], isAvailable: true),
+               capabilities: ["Codex", "This Mac"], profile: AgentProfileSummary(
+                profile: .init(canDo: "edits files", goodAt: "code, debugging", canAccess: "This Mac"),
+                groupRole: "owns release triage"), isAvailable: true),
          .init(id: sai, name: "product internal win sai", handle: "product-internal-win-sai",
-               capabilities: ["Sai", "this Sai computer"], profile: "can do: uses websites; can access: a private Sai computer",
-               searchTerms: ["websites", "browsing"], isAvailable: true),
+               capabilities: ["Sai", "this Sai computer"], profile: AgentProfileSummary(
+                profile: .init(canDo: String(repeating: "uses websites ", count: 50),
+                               goodAt: "websites, browsing", canAccess: "a private Sai computer, staging portal",
+                               benchmarks: "OSWorld: recorded score on the test configuration"),
+                groupRole: "handles browser validation"), isAvailable: false),
          .init(id: zdr, name: "DeepSeek ZDR", handle: "deepseek-zdr",
-               capabilities: ["DeepSeek", "This Mac"], profile: "can do: analysis; can access: This Mac",
-               searchTerms: ["analysis", "reasoning", "research"], isAvailable: true)]
+               capabilities: ["DeepSeek", "This Mac"], profile: AgentProfileSummary(
+                profile: .init(canDo: "analysis", goodAt: "reasoning, research",
+                               canAccess: "This Mac, cannot reach the staging portal")), isAvailable: true)]
     }
 
     private func context(_ text: String, previous: UUID? = nil) -> TaskChatResponder.Context {
@@ -129,10 +130,25 @@ struct AgentProfileAssignmentTests {
     }
 
     @Test func theProfileWordsSteerTheOfflineChoice() {
-        // "browsing" is only in sai's profile, not in the harness capabilities alone.
         #expect(TaskChatResponder.fallback(for: context("Please do some browsing.")) == sai)
         #expect(TaskChatResponder.fallback(for: context("Do the reasoning pass.")) == zdr)
         #expect(TaskChatResponder.fallback(for: context("Debugging needed on this.")) == codex)
+        #expect(TaskChatResponder.fallback(for: context("Can you handle release triage?", previous: zdr)) == codex)
+        #expect(TaskChatResponder.fallback(for: context("Check the staging portal.", previous: zdr)) == sai)
+        #expect(TaskChatResponder.fallback(for: context("Run browser validation.", previous: codex)) == sai)
+        #expect(TaskChatResponder.fallback(for: context("Can you help with this?", previous: sai)) == codex)
+    }
+
+    @Test func anUnrelatedPreviousResponderCannotBreakATieBetweenProfileMatches() {
+        let sharedProfile = AgentProfileSummary(profile: .init(goodAt: "release triage"))
+        let sharedCandidates = roster.prefix(2).map {
+            TaskChatResponder.Candidate(id: $0.id, name: $0.name, handle: $0.handle, capabilities: [],
+                                        profile: sharedProfile, isAvailable: true)
+        }
+        let request = TaskChatResponder.Context(text: "Do release triage.", history: [],
+                                               candidates: sharedCandidates + roster.suffix(1),
+                                               previousResponderID: zdr, hasAttachments: false)
+        #expect(TaskChatResponder.fallback(for: request) == codex)
     }
 
     @Test func thePickerIsGivenEveryCandidatesProfile() throws {
@@ -140,10 +156,13 @@ struct AgentProfileAssignmentTests {
         let payload = try #require(try JSONSerialization.jsonObject(with: Data(prompt.utf8)) as? [String: Any])
         let candidates = try #require(payload["candidates"] as? [[String: Any]])
         #expect(candidates.count == 3)
-        let profiles = candidates.compactMap { $0["profile"] as? String }
+        let profiles = candidates.compactMap { $0["profile"] as? [String: String] }
         #expect(profiles.count == 3)
-        #expect(profiles.contains { $0.contains("edits files") })
-        #expect(profiles.contains { $0.contains("private Sai computer") })
+        let browser = try #require(profiles.first { $0["goodAt"] == "websites, browsing" })
+        #expect(browser["canDo"]?.count == 200)
+        #expect(browser["canAccess"]?.contains("staging portal") == true)
+        #expect(browser["groupRole"] == "handles browser validation")
+        #expect(browser["benchmarks"] == "OSWorld: recorded score on the test configuration")
         #expect(TaskChatResponder.instructions.contains("profile"))
     }
 
