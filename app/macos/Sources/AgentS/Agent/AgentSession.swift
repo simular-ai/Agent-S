@@ -242,10 +242,12 @@ final class AgentSession: ObservableObject, Identifiable {
         return "box/\(config.harness.rawValue)/\(config.provider.rawValue)/\(config.boxName ?? "")"
     }
 
-    /// The last thing said, for the sidebar.
+    /// The last thing said, for the sidebar: one line of plain text, without markdown syntax.
     var lastLine: String? {
         let item = items.last { $0.kind == .user || ($0.kind == .agent && !$0.isBlankAssistantMessage) }
-        return item?.text.replacingOccurrences(of: "\n", with: " ")
+        guard let text = item?.text else { return nil }
+        let plain = PlainTextPreview.line(text)
+        return plain.isEmpty ? nil : plain
     }
 
     func contextForHandoffDraft(route: AgentMemoryRoute, onDevice: Bool,
