@@ -194,20 +194,35 @@ public sealed partial class MainWindow : Window
             {
                 owner.Provider = provider; owner.ModelId = id;
                 Row(owner).Refresh(); UpdateBadges(); Controls(); await Persist();
-            }, () => owner.Provider, () => owner.ModelId);
+            }, () => owner.Provider.UsesAccount() ? ModelProvider.Ollama : owner.Provider, () => owner.ModelId);
             menu.Items.Insert(0, browse);
             menu.Items.Insert(1, new MenuFlyoutSeparator());
+        }
+        void AddAccountChoice(PrivateHarness harness)
+        {
+            var provider = ModelProviders.Choices(harness).FirstOrDefault(provider => provider.UsesAccount());
+            if (!provider.UsesAccount()) return;
+            menu.Items.Add(new MenuFlyoutSeparator());
+            var item = new ToggleMenuFlyoutItem { Text = provider.DisplayName(), IsChecked = owner.Provider == provider };
+            item.Click += async (_, _) =>
+            {
+                if (owner == runOwner) return;
+                owner.Provider = provider;
+                owner.ModelId = null;
+                Row(owner).Refresh(); UpdateBadges(); Controls(); await Persist();
+                await AgentSettings(owner);
+            };
+            menu.Items.Add(item);
         }
         IEnumerable<(string Id, string Label)> choices;
         if (owner.Target is ConversationTarget.ThisPc or ConversationTarget.Box)
         {
-            // This PC and Box can use Ollama, or OpenRouter with the saved key.
             string[] installed = [];
             try { using var agent = new LocalAgent(); installed = await agent.Models(); } catch { }
             void AddChoice(ModelProvider provider, string id)
             {
                 var item = new ToggleMenuFlyoutItem { Text = id, IsChecked = owner.Provider == provider && owner.ModelId == id };
-                item.Click += async (_, _) => { owner.Provider = provider; owner.ModelId = id; Controls(); await Persist(); };
+                item.Click += async (_, _) => { owner.Provider = provider; owner.ModelId = id; Row(owner).Refresh(); UpdateBadges(); Controls(); await Persist(); };
                 menu.Items.Add(item);
             }
             menu.Items.Add(new MenuFlyoutItem { Text = "Ollama on this PC", IsEnabled = false });
@@ -220,6 +235,7 @@ public sealed partial class MainWindow : Window
             if (Secrets.ReadOpenRouter() is not null) foreach (var id in openRouterChoices) AddChoice(ModelProvider.OpenRouter, id);
             if (owner.Target == ConversationTarget.ThisPc)
             {
+                AddAccountChoice(owner.ThisPcHarness);
                 var harnessMenu = new MenuFlyoutSubItem { Text = "Harness", IsEnabled = owner != runOwner };
                 foreach (var harness in Harnesses.ThisPc)
                 {
@@ -228,7 +244,8 @@ public sealed partial class MainWindow : Window
                     {
                         if (owner == runOwner) return;
                         owner.Harness = harness;
-                        Row(owner).Refresh(); Controls(); await Persist();
+                        if (!ModelProviders.Choices(harness).Contains(owner.Provider)) owner.Provider = ModelProvider.Ollama;
+                        Row(owner).Refresh(); UpdateBadges(); Controls(); await Persist();
                     };
                     harnessMenu.Items.Add(item);
                 }
@@ -276,6 +293,7 @@ public sealed partial class MainWindow : Window
         }
         if (isPrivate && HarnessRunner.Supported)
         {
+            AddAccountChoice(owner.Harness ?? PrivateHarness.AgentS);
             menu.Items.Add(new MenuFlyoutSeparator());
             menu.Items.Add(new MenuFlyoutItem { Text = "Harness", IsEnabled = false });
             foreach (var harness in Harnesses.All)
@@ -284,7 +302,8 @@ public sealed partial class MainWindow : Window
                 item.Click += async (_, _) =>
                 {
                     owner.Harness = harness;
-                    Controls(); await Persist();
+                    if (!ModelProviders.Choices(harness).Contains(owner.Provider)) owner.Provider = ModelProvider.Ollama;
+                    Row(owner).Refresh(); UpdateBadges(); Controls(); await Persist();
                 };
                 menu.Items.Add(item);
             }
@@ -555,7 +574,11 @@ public sealed partial class MainWindow : Window
             await computer.Reset();
             PrivateScreen.Source = null; privateScreenShown = false;
             // Harness sessions lived in the guest that was just erased.
-            foreach (var conversation in conversations.Where(c => c.Target == ConversationTarget.Private)) conversation.HarnessSessions.Clear();
+            foreach (var conversation in conversations.Where(c => c.Target == ConversationTarget.Private))
+            {
+                conversation.HarnessSessions.Clear();
+                conversation.AccountSessions.Clear();
+            }
             await Persist();
         });
     }
@@ -671,30 +694,33 @@ public sealed partial class MainWindow : Window
         {
             Header = "Harness", HorizontalAlignment = HorizontalAlignment.Stretch, Visibility = Visibility.Collapsed,
             ItemsSource = harnessChoices.Select(h => h.DisplayName()).ToArray(), SelectedIndex = 0,
+            IsEnabled = harnessChoices.Length > 1,
             Description = "Runs inside the Private computer. Installed on first use.",
         };
         Id(localHarness, "PrivateHarness");
-        // Private harnesses can also use OpenRouter (through the app's key-holding proxy); the built-in loop is Ollama only.
+        PrivateHarness SelectedPrivateHarness() => harnessChoices[Math.Max(0, localHarness.SelectedIndex)];
         var privateProvider = new ComboBox
         {
             Header = "Model provider", HorizontalAlignment = HorizontalAlignment.Stretch, Visibility = Visibility.Collapsed,
-            ItemsSource = new[] { ModelProvider.Ollama.DisplayName(), ModelProvider.OpenRouter.DisplayName() }, SelectedIndex = 0,
         };
         Id(privateProvider, "PrivateProvider");
+        SetProviderChoices(privateProvider, SelectedPrivateHarness(), ModelProvider.Ollama);
+        var privateAccount = new HarnessAccountPanel(sandbox: true);
         var privateOpenRouterModel = new ComboBox
         {
-            Header = "Model", HorizontalAlignment = HorizontalAlignment.Stretch, Visibility = Visibility.Collapsed, IsEditable = true,
+            Header = "Model", HorizontalAlignment = HorizontalAlignment.Stretch, IsEditable = true,
             ItemsSource = ThisPcAgent.SuggestedOpenRouterModels, SelectedIndex = 0,
             Description = "Any id from openrouter.ai/models. Prompts go to OpenRouter.",
         };
         var privateOpenRouterField = WithBrowser(privateOpenRouterModel, [ModelProvider.OpenRouter]);
+        privateOpenRouterField.Visibility = Visibility.Collapsed;
         var privateKey = new PasswordBox { Header = "OpenRouter API key", PlaceholderText = "Paste your key", Description = "Saved in Windows Credential Locker. The Private computer never sees it." };
         var privateSaveKey = new Button { Content = "Save key" };
         var privateKeyPanel = new StackPanel { Spacing = 8, Visibility = Visibility.Collapsed };
         privateKeyPanel.Children.Add(privateKey); privateKeyPanel.Children.Add(privateSaveKey);
         // Every Private harness, the built-in loop included, can use OpenRouter; then Ollama and a local model aren't needed.
-        bool PrivateOpenRouter() => privateProvider.SelectedIndex == 1;
-        bool PrivateNeedsOllama() => !PrivateOpenRouter();
+        bool PrivateOpenRouter() => SelectedProvider(privateProvider) == ModelProvider.OpenRouter;
+        bool PrivateNeedsOllama() => SelectedProvider(privateProvider) == ModelProvider.Ollama;
         string PrivateOpenRouterModel() => (privateOpenRouterModel.SelectedItem as string ?? privateOpenRouterModel.Text ?? "").Trim();
         // As on macOS: the suggested models are always offered; one that isn't downloaded yet shows Download with progress.
         string[] installedLocal = [];
@@ -710,7 +736,7 @@ public sealed partial class MainWindow : Window
         localModel.Visibility = Visibility.Visible;
         var local = new StackPanel { Spacing = 12 };
         local.Children.Add(localHarness); local.Children.Add(privateProvider); local.Children.Add(setupCard);
-        local.Children.Add(localModelPart); local.Children.Add(privateOpenRouterField); local.Children.Add(privateKeyPanel);
+        local.Children.Add(localModelPart); local.Children.Add(privateOpenRouterField); local.Children.Add(privateKeyPanel); local.Children.Add(privateAccount);
 
         // ---- Cloud ----
         var key = new PasswordBox { Header = "Sai API key", PlaceholderText = "Paste your key", Description = "Saved securely in Windows Credential Locker." };
@@ -748,15 +774,16 @@ public sealed partial class MainWindow : Window
         var pcProvider = new ComboBox
         {
             Header = "Model provider", HorizontalAlignment = HorizontalAlignment.Stretch,
-            ItemsSource = new[] { ModelProvider.Ollama.DisplayName(), ModelProvider.OpenRouter.DisplayName() }, SelectedIndex = 0,
         };
         Id(pcProvider, "PcProvider");
+        SetProviderChoices(pcProvider, target.SelectedIndex == PcMode ? SelectedPcHarness() : null, ModelProvider.Ollama);
+        var pcAccount = new HarnessAccountPanel();
         var pcModel = new ComboBox { Header = "Model", HorizontalAlignment = HorizontalAlignment.Stretch, IsEditable = true };
         Id(pcModel, "PcModel");
         // Either list: choosing an OpenRouter model switches the provider too.
         var pcModelField = WithBrowser(pcModel, [ModelProvider.Ollama, ModelProvider.OpenRouter],
-            provider => pcProvider.SelectedIndex = provider == ModelProvider.OpenRouter ? 1 : 0,
-            () => pcProvider.SelectedIndex == 1 ? ModelProvider.OpenRouter : ModelProvider.Ollama);
+            provider => pcProvider.SelectedItem = provider.DisplayName(),
+            () => UseOpenRouter() ? ModelProvider.OpenRouter : ModelProvider.Ollama);
         var openRouterKey = new PasswordBox { Header = "OpenRouter API key", PlaceholderText = "Paste your key", Description = "Saved in Windows Credential Locker. Agents never see it." };
         var saveOpenRouter = new Button { Content = "Save key" };
         var getOpenRouter = new HyperlinkButton { Content = "Get a key", NavigateUri = ThisPcRunner.OpenRouterKeys };
@@ -769,11 +796,14 @@ public sealed partial class MainWindow : Window
         const string boxNote = "Harness: Claude Code, installed on this PC, with no tools on this PC: it works only through your Box's tools (browser, desktop, shell and files on the Box).";
         var desktopNote = Note(pcNote);
         desktop.Children.Add(desktopNote);
-        desktop.Children.Add(pcHarness); desktop.Children.Add(pcNotice); desktop.Children.Add(pcProvider); desktop.Children.Add(openRouterPanel); desktop.Children.Add(pcModelField);
-        bool UseOpenRouter() => pcProvider.SelectedIndex == 1;
+        desktop.Children.Add(pcHarness); desktop.Children.Add(pcNotice); desktop.Children.Add(pcProvider);
+        desktop.Children.Add(pcAccount); desktop.Children.Add(openRouterPanel); desktop.Children.Add(pcModelField);
+        bool UseOpenRouter() => SelectedProvider(pcProvider) == ModelProvider.OpenRouter;
+        bool UseAccount() => SelectedProvider(pcProvider).UsesAccount();
         string PcModelText() => (pcModel.SelectedItem as string ?? pcModel.Text ?? "").Trim();
         void ShowPcModels()
         {
+            if (UseAccount()) return;
             var keep = PcModelText();
             var items = UseOpenRouter() ? openRouterModels : installedLocal;
             pcModel.ItemsSource = items;
@@ -834,6 +864,9 @@ public sealed partial class MainWindow : Window
             loading.Visibility = loadingCloud ? Visibility.Visible : Visibility.Collapsed;
             bool hasOpenRouterKey = Secrets.ReadOpenRouter() is not null;
             openRouterPanel.Visibility = UseOpenRouter() && !hasOpenRouterKey ? Visibility.Visible : Visibility.Collapsed;
+            pcModelField.Visibility = UseAccount() ? Visibility.Collapsed : Visibility.Visible;
+            pcAccount.ShowProvider(mode == PcMode ? SelectedProvider(pcProvider) : ModelProvider.Ollama);
+            privateAccount.ShowProvider(mode == PrivateMode ? SelectedProvider(privateProvider) : ModelProvider.Ollama);
             string? blocker = name.Text.Trim().Length == 0 ? "Give the agent a name." : mode switch
             {
                 CloudMode => client is null ? "Connect your Sai account to continue."
@@ -841,6 +874,7 @@ public sealed partial class MainWindow : Window
                     : computer.SelectedItem is not Computer ? "Choose a computer to continue." : null,
                 PcMode or BoxMode => missing is not null ? missing
                     : mode == BoxMode && !hasBoxKey ? "Add your Simular Box key to continue."
+                    : UseAccount() ? null
                     : UseOpenRouter() && !hasOpenRouterKey ? "Add your OpenRouter key to continue."
                     : !UseOpenRouter() && !checkedPc ? "Checking Ollama…"
                     : !UseOpenRouter() && !ollamaReady ? "Start Ollama on this PC, or choose OpenRouter."
@@ -850,8 +884,8 @@ public sealed partial class MainWindow : Window
                 _ => !checkedPc ? "Checking this PC…"
                     : PrivateOpenRouter() && !hasOpenRouterKey ? "Add your OpenRouter key to continue."
                     : PrivateOpenRouter() && PrivateOpenRouterModel().Length == 0 ? "Choose a model to continue."
-                    : !PrivateOpenRouter() && PrivateAllReady() && localModel.SelectedItem is not string ? "Choose a model to continue."
-                    : !PrivateOpenRouter() && PrivateAllReady() && !localPanel.IsReady ? $"Download {OllamaModels.DisplayName(localPanel.Model)} to continue." : null,
+                    : PrivateNeedsOllama() && PrivateAllReady() && localModel.SelectedItem is not string ? "Choose a model to continue."
+                    : PrivateNeedsOllama() && PrivateAllReady() && !localPanel.IsReady ? $"Download {OllamaModels.DisplayName(localPanel.Model)} to continue." : null,
             };
             hint.Text = blocker ?? "";
             // The setup checklist already explains itself; don't repeat it underneath.
@@ -890,13 +924,13 @@ public sealed partial class MainWindow : Window
         void ShowReadiness()
         {
             bool allReady = PrivateAllReady();
-            // With OpenRouter, setup only needs the Private computer.
+            // Hosted providers only need the Private computer to be provisioned.
             ((FrameworkElement)ollamaStep.Icon.Parent).Visibility = ((FrameworkElement)modelStep.Icon.Parent).Visibility = PrivateNeedsOllama() ? Visibility.Visible : Visibility.Collapsed;
             setupCard.Visibility = allReady ? Visibility.Collapsed : Visibility.Visible;
             localHarness.Visibility = Visibility.Visible;
             privateProvider.Visibility = Visibility.Visible;
-            localModelPart.Visibility = allReady && !PrivateOpenRouter() ? Visibility.Visible : Visibility.Collapsed;
-            privateOpenRouterModel.Visibility = PrivateOpenRouter() ? Visibility.Visible : Visibility.Collapsed;
+            localModelPart.Visibility = allReady && PrivateNeedsOllama() ? Visibility.Visible : Visibility.Collapsed;
+            privateOpenRouterField.Visibility = PrivateOpenRouter() ? Visibility.Visible : Visibility.Collapsed;
             privateKeyPanel.Visibility = PrivateOpenRouter() && Secrets.ReadOpenRouter() is null ? Visibility.Visible : Visibility.Collapsed;
             SetMode();
         }
@@ -1032,6 +1066,7 @@ public sealed partial class MainWindow : Window
 
         target.SelectionChanged += async (_, _) =>
         {
+            SetProviderChoices(pcProvider, Mode() == PcMode ? SelectedPcHarness() : null, SelectedProvider(pcProvider));
             if (name.Text.Trim() is "" or "Private agent" or "PC agent" or "Cloud agent" or "Box agent") name.Text = Suggested(Mode());
             if (Mode() is PcMode or BoxMode) ShowPcModels();
             SetMode();
@@ -1041,7 +1076,11 @@ public sealed partial class MainWindow : Window
         localModel.SelectionChanged += async (_, _) => { SetMode(); if (localModel.SelectedItem is string chosenModel) await localPanel.Use(chosenModel); };
         localPanel.Changed += () => SetMode();
         name.TextChanged += (_, _) => SetMode();
-        pcHarness.SelectionChanged += (_, _) => SetMode();
+        pcHarness.SelectionChanged += (_, _) =>
+        {
+            SetProviderChoices(pcProvider, Mode() == PcMode ? SelectedPcHarness() : null, SelectedProvider(pcProvider));
+            SetMode();
+        };
         pcProvider.SelectionChanged += async (_, _) =>
         {
             ShowPcModels(); SetMode(); RefreshModelField(pcModelField);
@@ -1052,7 +1091,11 @@ public sealed partial class MainWindow : Window
                 if (all.Length > 0) { openRouterModels = ThisPcAgent.SuggestedOpenRouterModels.Concat(all.Except(ThisPcAgent.SuggestedOpenRouterModels)).ToArray(); if (UseOpenRouter()) ShowPcModels(); }
             }
         };
-        localHarness.SelectionChanged += (_, _) => ShowReadiness();
+        localHarness.SelectionChanged += (_, _) =>
+        {
+            SetProviderChoices(privateProvider, SelectedPrivateHarness(), SelectedProvider(privateProvider));
+            ShowReadiness();
+        };
         privateProvider.SelectionChanged += (_, _) => ShowReadiness();
         privateOpenRouterModel.SelectionChanged += (_, _) => SetMode();
         privateOpenRouterModel.TextSubmitted += (_, _) => SetMode();
@@ -1122,11 +1165,12 @@ public sealed partial class MainWindow : Window
         var conversation = new Conversation { Name = name.Text.Trim() };
         if (Mode() is PcMode or BoxMode)
         {
-            if (PcModelText() is not { Length: > 0 } pcChoice) return;
+            var pcChoice = UseAccount() ? null : PcModelText();
+            if (pcChoice == "") return;
             conversation.Target = Mode() == BoxMode ? ConversationTarget.Box : ConversationTarget.ThisPc;
             if (Mode() == BoxMode && boxName.Text.Trim() is { Length: > 0 } chosenBox) conversation.BoxName = chosenBox;
             conversation.Harness = Mode() == PcMode ? SelectedPcHarness() : PrivateHarness.ClaudeCode;
-            conversation.Provider = UseOpenRouter() ? ModelProvider.OpenRouter : ModelProvider.Ollama;
+            conversation.Provider = SelectedProvider(pcProvider);
             conversation.ModelId = pcChoice;
         }
         else if (!UseCloud())
@@ -1134,14 +1178,9 @@ public sealed partial class MainWindow : Window
             // Before setup has downloaded a model, the agent uses the one setup downloads.
             var localChoice = PrivateAllReady() ? localModel.SelectedItem as string ?? OllamaSetup.DefaultModel : OllamaSetup.DefaultModel;
             conversation.Target = ConversationTarget.Private;
-            conversation.ModelId = localChoice;
-            var harness = harnessChoices[Math.Max(0, localHarness.SelectedIndex)];
-            conversation.Harness = harness.RunsInComputer() && !HarnessRunner.Supported ? PrivateHarness.AgentS : harness;
-            if (PrivateOpenRouter())
-            {
-                conversation.Provider = ModelProvider.OpenRouter;
-                conversation.ModelId = PrivateOpenRouterModel();
-            }
+            conversation.Harness = SelectedPrivateHarness();
+            conversation.Provider = SelectedProvider(privateProvider);
+            conversation.ModelId = PrivateNeedsOllama() ? localChoice : PrivateOpenRouter() ? PrivateOpenRouterModel() : null;
         }
         else
         {
@@ -1553,15 +1592,22 @@ public sealed partial class MainWindow : Window
         return succeeded;
     }
 
-    /// <summary>One Claude Code turn on this PC itself, every action approved by the person, like "This Mac".</summary>
+    /// <summary>One turn on this PC through the selected harness and the app's approval gate.</summary>
     private async Task RunThisPc(Conversation owner, string message, CancellationToken token)
     {
         var harness = owner.ThisPcHarness;
         pcTurnOwner = owner; approveRestOfTurn = false;
+        if (owner.Provider.UsesAccount())
+        {
+            if (ThisPcRunner.Missing(harness) is { } missing) throw new PrivateComputerException(missing);
+            if (!await ThisPcAccount.IsSignedIn(owner.Provider, token))
+                throw new PrivateComputerException($"Sign in to your {owner.Provider.AccountName()} in Agent Settings, then send again.");
+        }
         var model = owner.ModelId ?? "gemma4";
-        Add(owner, new ChatEntry { Role = "Activity", Text = $"{harness.DisplayName()} · {(owner.Provider == ModelProvider.OpenRouter ? "OpenRouter · " : "")}{model}" });
+        Add(owner, new ChatEntry { Role = "Activity", Text = owner.Provider.UsesAccount() ? $"{harness.DisplayName()} · Account"
+            : $"{harness.DisplayName()} · {(owner.Provider == ModelProvider.OpenRouter ? "OpenRouter · " : "")}{model}" });
         var calls = new Dictionary<string, (ChatEntry Entry, bool Screenshot)>();
-        var resume = owner.HarnessSessions.GetValueOrDefault(harness);
+        var resume = owner.HarnessSession(harness);
         bool started = false, reportedError = false, finished = false;
         var memory = BeginMemory(owner, message, currentUserEntryId);
         try
@@ -1573,7 +1619,7 @@ public sealed partial class MainWindow : Window
                 switch (item)
                 {
                     case HarnessStarted begun:
-                        started = true; owner.HarnessSessions[harness] = begun.SessionId; UpdateContext(); break;
+                        started = true; owner.SetHarnessSession(harness, begun.SessionId); UpdateContext(); break;
                     case HarnessText or HarnessTextDelta or HarnessTextSnapshot:
                         RenderText(owner, item); break;
                     case HarnessToolCall call:
@@ -1600,7 +1646,7 @@ public sealed partial class MainWindow : Window
         }
         catch (PrivateComputerException) when (!started && resume is not null)
         {
-            owner.HarnessSessions.Remove(harness);
+            owner.SetHarnessSession(harness, null);
             throw new PrivateComputerException($"{harness.DisplayName()} could not continue its earlier session. Send the message again to start a new one.");
         }
         finally { FinishMemory(owner, memory, finished && !reportedError && !token.IsCancellationRequested); }
@@ -1731,15 +1777,23 @@ public sealed partial class MainWindow : Window
             if (string.IsNullOrWhiteSpace(line) || line.StartsWith("Harnesses are installed", StringComparison.Ordinal)) return;
             status.Text = $"First use: {line.Trim()} (this takes a few minutes)"; Change(status);
         }), token);
-        await HarnessRunner.EnsureRelay(token);
         var provider = owner.Provider;
-        var runModel = provider == ModelProvider.OpenRouter ? model : await HarnessRunner.ContextModel(model, token);
-        status.Text = $"{harness.DisplayName()} · {(provider == ModelProvider.OpenRouter ? "OpenRouter · " : "")}{model}"; Change(status);
+        if (provider.UsesAccount())
+        {
+            if (provider.AccountHarness() != harness)
+                throw new PrivateComputerException("Choose the harness that matches your account in Agent Settings.");
+            if (!await HarnessRunner.IsAccountSignedIn(provider, token))
+                throw new PrivateComputerException($"Sign in to your {provider.AccountName()} in Agent Settings, then send again.");
+        }
+        else await HarnessRunner.EnsureRelay(token);
+        var runModel = provider == ModelProvider.Ollama ? await HarnessRunner.ContextModel(model, token) : model;
+        status.Text = provider.UsesAccount() ? $"{harness.DisplayName()} · Account"
+            : $"{harness.DisplayName()} · {(provider == ModelProvider.OpenRouter ? "OpenRouter · " : "")}{model}"; Change(status);
 
         using var screens = CancellationTokenSource.CreateLinkedTokenSource(token);
         var watching = WatchScreen(computer, screens.Token);
         var calls = new Dictionary<string, ChatEntry>();
-        var resume = owner.HarnessSessions.GetValueOrDefault(harness);
+        var resume = owner.HarnessSession(harness);
         bool started = false, reportedError = false, finished = false;
         var memory = BeginMemory(owner, message, currentUserEntryId);
         try
@@ -1751,7 +1805,7 @@ public sealed partial class MainWindow : Window
                 switch (item)
                 {
                     case HarnessStarted begun:
-                        started = true; owner.HarnessSessions[harness] = begun.SessionId; UpdateContext(); break;
+                        started = true; owner.SetHarnessSession(harness, begun.SessionId); UpdateContext(); break;
                     case HarnessText or HarnessTextDelta or HarnessTextSnapshot:
                         RenderText(owner, item); break;
                     case HarnessToolCall call:
@@ -1773,7 +1827,7 @@ public sealed partial class MainWindow : Window
         catch (PrivateComputerException) when (!started && resume is not null)
         {
             // A session from before Reset computer (or another install) can't be resumed; start fresh next time.
-            owner.HarnessSessions.Remove(harness);
+            owner.SetHarnessSession(harness, null);
             throw new PrivateComputerException($"{harness.DisplayName()} couldn't continue its earlier session, so the next message starts a new one. Send it again.");
         }
         finally

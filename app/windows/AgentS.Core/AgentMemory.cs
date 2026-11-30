@@ -79,6 +79,7 @@ public sealed record AgentMemoryRoute
         {
             ConversationTarget.Sai => null,
             ConversationTarget.Private => harness ?? PrivateHarness.AgentS,
+            ConversationTarget.ThisPc when provider?.AccountHarness() is { } accountHarness => accountHarness,
             _ => PrivateHarness.ClaudeCode,
         };
         Provider = target == ConversationTarget.Sai ? null : provider;

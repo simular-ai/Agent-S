@@ -11,12 +11,18 @@ public sealed partial class MainWindow
     private string PillText(Conversation agent) => agent.Target switch
     {
         ConversationTarget.Sai => $"Sai · {(agent.ModelId is null or "auto" ? "auto" : models.FirstOrDefault(m => m.Id == agent.ModelId)?.Name ?? agent.ModelId)}",
-        ConversationTarget.ThisPc or ConversationTarget.Box => $"Claude Code · {ModelName(agent)}",
+        _ when agent.Provider.UsesAccount() => agent.Provider.AccountName(),
+        ConversationTarget.ThisPc => $"{agent.ThisPcHarness.DisplayName()} · {ModelName(agent)}",
+        ConversationTarget.Box => $"Claude Code · {ModelName(agent)}",
         _ => $"{(agent.Harness is { } h && h.RunsInComputer() ? h.DisplayName() : "Agent S")} · {ModelName(agent)}",
     };
 
-    private static string ModelName(Conversation agent) => agent.Provider == ModelProvider.OpenRouter
-        ? agent.ModelId ?? "OpenRouter" : OllamaModels.DisplayName(agent.ModelId ?? OllamaModels.Default);
+    private static string ModelName(Conversation agent) => agent.Provider switch
+    {
+        ModelProvider.ClaudeAccount or ModelProvider.CodexAccount => agent.ModelId ?? "Automatic",
+        ModelProvider.OpenRouter => agent.ModelId ?? "OpenRouter",
+        _ => OllamaModels.DisplayName(agent.ModelId ?? OllamaModels.Default),
+    };
 
     private static readonly string[] StarterPrompts =
     [
@@ -44,6 +50,7 @@ public sealed partial class MainWindow
             ConversationTarget.Box => ("Working on your Simular Box", "The agent runs in this app and uses only your box's tools."),
             _ => ("Private computer on this PC", openRouter
                 ? "The private computer runs on this PC. OpenRouter processes model requests."
+                : agent.Provider.UsesAccount() ? $"The private computer runs on this PC. {agent.Provider.AccountHarness()!.Value.DisplayName()} processes model requests online."
                 : "The agent works in a Linux computer on this PC. Open the computer to watch or take over."),
         };
         if (agent.Target != ConversationTarget.Private || !PrivateComputer.IsConfigured) return;

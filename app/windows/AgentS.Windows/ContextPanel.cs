@@ -111,7 +111,7 @@ public sealed partial class MainWindow
         var owner = selected;
         var shown = owner is null ? "" : string.Join('|',
             owner.Id, owner.Name, owner.Target, owner.Harness, owner.Provider, owner.ModelId, owner.ComputerId, owner.BoxName, owner.SessionId,
-            string.Join(',', owner.HarnessSessions.Select(s => s.Value)),
+            string.Join(',', owner.HarnessSessions.Select(s => s.Value)), owner.AccountSessions.GetValueOrDefault(owner.Provider),
             string.Join(',', owner.Entries.Where(e => e.Role == "Needs you" && !e.Answered && (e.LocalAnswer is not null || e.ApprovalId is not null)).Select(e => e.Id)),
             MemoryOf(owner)?.Notes.Revision, usage, computers.Length, ollamaInstalled?.Length, PrivateComputer.IsConfigured);
         if (shown == contextShown && ContextSections.Children.Count > 0) return;
@@ -341,7 +341,7 @@ public sealed partial class MainWindow
         };
         Pair("Harness", harness is null ? "Sai" : harness.Value == PrivateHarness.AgentS ? "Agent S (built-in)" : harness.Value.DisplayName());
         Pair("Model", owner.Target == ConversationTarget.Sai ? $"{(owner.ModelId is null or "auto" ? "auto" : owner.ModelId)} · Sai API"
-            : $"{ModelName(owner)} · {(owner.Provider == ModelProvider.OpenRouter ? "OpenRouter" : "Ollama on this PC")}");
+            : $"{ModelName(owner)} · {(owner.Provider.UsesAccount() ? owner.Provider.AccountName() : owner.Provider.DisplayName())}");
         Pair("Computer", owner.Target switch
         {
             ConversationTarget.Sai => computers.FirstOrDefault(c => c.Id == owner.ComputerId)?.Name ?? "Unknown",
@@ -350,7 +350,7 @@ public sealed partial class MainWindow
             _ => PrivateComputer.UsesWsl || !PrivateComputer.IsConfigured ? "Private Linux (WSL)" : "Private Linux (Hyper-V)",
         });
         var session = owner.Target == ConversationTarget.Sai ? owner.SessionId
-            : harness is { } h && h.RunsInComputer() ? owner.HarnessSessions.GetValueOrDefault(h) : null;
+            : harness is { } h && h.RunsInComputer() ? owner.HarnessSession(h) : null;
         if (owner.Target == ConversationTarget.Sai || harness is { } running && running.RunsInComputer())
             Pair("Session", session ?? "New (starts with the next message)", mono: true);
         if (owner == selected && usage is { } used) Pair("Last turn", $"{used.Input:N0} tokens in · {used.Output:N0} out");

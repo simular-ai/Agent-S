@@ -37,9 +37,28 @@ public sealed class Conversation
     public PrivateHarness? Harness { get; set; }
     /// <summary>The harness's own session to resume, per harness, so switching back continues where it was.</summary>
     public Dictionary<PrivateHarness, string> HarnessSessions { get; set; } = [];
+    /// <summary>Account sessions use separate CLI profiles from Ollama and OpenRouter.</summary>
+    public Dictionary<ModelProvider, string> AccountSessions { get; set; } = [];
+
     [JsonIgnore]
-    public PrivateHarness ThisPcHarness => Harness is PrivateHarness.Codex or PrivateHarness.DeepSeek ? Harness.Value : PrivateHarness.ClaudeCode;
-    /// <summary>How the model is reached: Ollama on this PC, or OpenRouter through the app's proxy.</summary>
+    public PrivateHarness ThisPcHarness => Provider.AccountHarness()
+        ?? (Harness is PrivateHarness.Codex or PrivateHarness.DeepSeek ? Harness.Value : PrivateHarness.ClaudeCode);
+
+    public string? HarnessSession(PrivateHarness harness) => Provider.UsesAccount()
+        ? AccountSessions.GetValueOrDefault(Provider) : HarnessSessions.GetValueOrDefault(harness);
+
+    public void SetHarnessSession(PrivateHarness harness, string? session)
+    {
+        if (Provider.UsesAccount())
+        {
+            if (session is null) AccountSessions.Remove(Provider);
+            else AccountSessions[Provider] = session;
+        }
+        else if (session is null) HarnessSessions.Remove(harness);
+        else HarnessSessions[harness] = session;
+    }
+
+    /// <summary>How the harness reaches its model.</summary>
     public ModelProvider Provider { get; set; } = ModelProvider.Ollama;
     /// <summary>Simular Box agents: the box to work on, by name; null is the account's default box.</summary>
     public string? BoxName { get; set; }
@@ -52,6 +71,7 @@ public sealed class Conversation
     public string Summary() => Target switch
     {
         ConversationTarget.Sai => $"Sai · {(ModelId is null or "auto" ? "auto" : ModelId)}",
+        _ when Provider.UsesAccount() => Provider.AccountName(),
         ConversationTarget.ThisPc => $"{ThisPcHarness.DisplayName()} · {ModelId ?? OllamaModels.Default}",
         ConversationTarget.Box => $"Claude Code · {ModelId ?? OllamaModels.Default}",
         _ => $"{(Harness is { } h && h.RunsInComputer() ? h.DisplayName() : "Agent S")} · {ModelId ?? OllamaModels.Default}",

@@ -3,17 +3,41 @@ using System.Text.Json.Serialization;
 
 namespace AgentS.Core;
 
-/// <summary>How an agent reaches its model, as on macOS. Private agents always use Ollama.</summary>
+/// <summary>How an agent reaches its model.</summary>
 [JsonConverter(typeof(JsonStringEnumConverter<ModelProvider>))]
-public enum ModelProvider { Ollama, OpenRouter }
+public enum ModelProvider { Ollama, OpenRouter, ClaudeAccount, CodexAccount }
 
 public static class ModelProviders
 {
+    private static readonly ModelProvider[] proxyChoices = [ModelProvider.Ollama, ModelProvider.OpenRouter];
+    private static readonly ModelProvider[] claudeChoices = [.. proxyChoices, ModelProvider.ClaudeAccount];
+    private static readonly ModelProvider[] codexChoices = [.. proxyChoices, ModelProvider.CodexAccount];
+
+    public static IReadOnlyList<ModelProvider> Choices(PrivateHarness? harness) => harness switch
+    {
+        PrivateHarness.ClaudeCode => claudeChoices,
+        PrivateHarness.Codex => codexChoices,
+        _ => proxyChoices,
+    };
+
     public static string DisplayName(this ModelProvider provider) => provider switch
     {
         ModelProvider.OpenRouter => "OpenRouter",
+        ModelProvider.ClaudeAccount => "Use Claude Code account",
+        ModelProvider.CodexAccount => "Use Codex account",
         _ => "Ollama (on this PC)",
     };
+
+    public static PrivateHarness? AccountHarness(this ModelProvider provider) => provider switch
+    {
+        ModelProvider.ClaudeAccount => PrivateHarness.ClaudeCode,
+        ModelProvider.CodexAccount => PrivateHarness.Codex,
+        _ => null,
+    };
+
+    public static bool UsesAccount(this ModelProvider provider) => provider.AccountHarness() is not null;
+
+    public static string AccountName(this ModelProvider provider) => $"{provider.AccountHarness()?.DisplayName()} account";
 
     /// <summary>Context Claude Code may fill: a local model's window, or a hosted model's.</summary>
     public static int ContextTokens(this ModelProvider provider) => provider == ModelProvider.OpenRouter ? 200_000 : HarnessCommand.ContextTokens;
@@ -29,6 +53,9 @@ public static class ModelProviders
 /// </summary>
 public static class ThisPcAgent
 {
+    internal const string ClaudeAccountSettings =
+        """{"disableClaudeAiConnectors":true,"syncClaudeAiPlugins":false,"syncClaudeAiSkills":false,"crossSessionInbound":"refuse"}""";
+
     public const string CommandTool = "pc_command";
     public const string ClaudeCommandTool = "mcp__agent_s__" + CommandTool;
     public const string CommandDescription = "Run a command on the Windows PC through Git Bash. Agent S checks approval before running it.";
@@ -124,7 +151,7 @@ public static class ThisPcAgent
     }
 
     /// <summary>Claude Code's arguments for one turn.</summary>
-    public static List<string> ClaudeArguments(string prompt, string? resume, string pcToolPath, string mcpConfig)
+    public static List<string> ClaudeArguments(string prompt, string? resume, string pcToolPath, string mcpConfig, bool usesAccount = false)
     {
         var args = new List<string>
         {
@@ -139,6 +166,11 @@ public static class ThisPcAgent
             "--no-chrome",
             "--system-prompt", Instructions(pcToolPath),
         };
+        if (usesAccount)
+        {
+            args.Add("--settings");
+            args.Add(ClaudeAccountSettings);
+        }
         if (resume is not null) { args.Add("--resume"); args.Add(resume); }
         args.Add("--");
         args.Add(prompt);

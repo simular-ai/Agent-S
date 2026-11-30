@@ -37,7 +37,20 @@ internal static class ThisPcRunner
     /// <summary>Claude Code installed on this PC (npm, winget or the native installer), or null.</summary>
     public static string? FindClaude() => FindExecutable("claude.exe") ?? FindExecutable("claude.cmd");
 
-    private static string? FindCodex() => FindExecutable("codex.exe", Path.Combine(LocalAppData, "Programs", "OpenAI", "Codex", "bin"));
+    public static string? FindCodex() => FindExecutable("codex.exe", Path.Combine(LocalAppData, "Programs", "OpenAI", "Codex", "bin"));
+
+    public static ProcessStartInfo ClaudeStartInfo()
+    {
+        var claude = FindClaude() ?? throw new PrivateComputerException("Install Claude Code on this PC.");
+        if (Path.GetExtension(claude).Equals(".exe", StringComparison.OrdinalIgnoreCase)) return new(claude);
+        // The npm .cmd shim requires a shell. Invoke its entry point directly so arguments stay literal.
+        var entryPoint = Path.Combine(Path.GetDirectoryName(claude)!, "node_modules", "@anthropic-ai", "claude-code", "cli.js");
+        if (!File.Exists(entryPoint) || FindExecutable("node.exe", Path.GetDirectoryName(claude)!) is not { } node)
+            throw new PrivateComputerException("Install the native Claude Code CLI on this PC.");
+        var start = new ProcessStartInfo(node);
+        start.ArgumentList.Add(entryPoint);
+        return start;
+    }
 
     public static string? Missing(PrivateHarness harness) => harness switch
     {
@@ -83,14 +96,14 @@ internal static class ThisPcRunner
         if (Missing(harness) is { } missing) throw new PrivateComputerException(missing);
         InstallTools();
 
-        string baseUrl, apiKey;
+        string baseUrl = "", apiKey = "";
         if (owner.Provider == ModelProvider.OpenRouter)
         {
             if (Secrets.ReadOpenRouter() is null) throw new PrivateComputerException("Add your OpenRouter key in Accounts, then send again.");
             var proxy = OpenRouterProxy();
             (baseUrl, apiKey) = (proxy.BaseUrl, proxy.Token);
         }
-        else
+        else if (owner.Provider == ModelProvider.Ollama)
         {
             (baseUrl, apiKey) = (HarnessCommand.OllamaUrl, "ollama");
             model = await HarnessRunner.ContextModel(model, cancellation);
@@ -107,20 +120,19 @@ internal static class ThisPcRunner
             await foreach (var item in events) yield return item;
             yield break;
         }
-        var claude = FindClaude() ?? throw new PrivateComputerException("Install Claude Code on this PC.");
         var bash = FindGitBash() ?? throw new PrivateComputerException("Install Git for Windows.");
         using var bridge = new ThisPcMcpBridge(new ThisPcCommand(owner.Id, decide).RunForMcp, cancellation);
         bridge.Start();
         Directory.CreateDirectory(ProfileFolder);
 
-        var start = new ProcessStartInfo(claude)
-        {
-            UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
-            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
-            WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-        };
-        foreach (var argument in ThisPcAgent.ClaudeArguments(prompt, resume, PcToolPath, ThisPcAgent.McpConfig(bridge.Port))) start.ArgumentList.Add(argument);
+        bool usesAccount = owner.Provider == ModelProvider.ClaudeAccount;
+        var start = ClaudeStartInfo();
+        start.CreateNoWindow = true;
+        start.RedirectStandardInput = start.RedirectStandardOutput = start.RedirectStandardError = true;
+        start.StandardOutputEncoding = start.StandardErrorEncoding = Encoding.UTF8;
+        start.WorkingDirectory = usesAccount ? ThisPcAccount.ClaudeProfile : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        foreach (var argument in ThisPcAgent.ClaudeArguments(prompt, resume, PcToolPath, ThisPcAgent.McpConfig(bridge.Port), usesAccount))
+            start.ArgumentList.Add(argument);
         // Agent S's own Claude Code profile: the person's ~/.claude settings, hooks and credentials stay out of it.
         start.Environment["CLAUDE_CONFIG_DIR"] = ProfileFolder;
         start.Environment["CLAUDE_CODE_GIT_BASH_PATH"] = bash;
@@ -130,7 +142,8 @@ internal static class ThisPcRunner
         start.Environment["CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"] = "1800000";
         foreach (var name in new[] { "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX" })
             start.Environment.Remove(name);
-        foreach (var (name, value) in ThisPcAgent.ModelEnvironment(owner.Provider, baseUrl, apiKey, model)) start.Environment[name] = value;
+        if (usesAccount) ThisPcAccount.ConfigureClaudeTurn(start);
+        else foreach (var (name, value) in ThisPcAgent.ModelEnvironment(owner.Provider, baseUrl, apiKey, model)) start.Environment[name] = value;
 
         bridge.CanRun = true;
         using var process = Process.Start(start) ?? throw new PrivateComputerException("Could not start Claude Code.");

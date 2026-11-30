@@ -60,7 +60,7 @@ public sealed partial class MainWindow
     private async Task NewConversation(Conversation agent)
     {
         if (agent == runOwner) { Show("Wait for the current turn to finish, or stop it first."); return; }
-        agent.Entries.Clear(); agent.SessionId = null; agent.HarnessSessions.Clear();
+        agent.Entries.Clear(); agent.SessionId = null; agent.HarnessSessions.Clear(); agent.AccountSessions.Clear();
         if (followUps.TryGetValue(agent, out var queue)) { queue.Items.Clear(); queue.Paused = false; }
         Row(agent).Refresh();
         if (selected == agent)
@@ -140,9 +140,10 @@ public sealed partial class MainWindow
         foreach (var agent in conversations)
         {
             string detail = agent.Target == ConversationTarget.Sai ? $"Sai · {(agent.ModelId is null or "auto" ? "auto" : agent.ModelId)}"
+                : agent.Provider.UsesAccount() ? agent.Provider.AccountName()
                 : agent.Provider == ModelProvider.OpenRouter ? $"OpenRouter · {agent.ModelId}" : $"Ollama · {agent.ModelId ?? OllamaModels.Default}";
             (string Glyph, string Label) badge;
-            if (agent.Target == ConversationTarget.Sai || agent.Provider == ModelProvider.OpenRouter) badge = ("", "Hosted inference");
+            if (agent.Target == ConversationTarget.Sai || agent.Provider != ModelProvider.Ollama) badge = ("", "Hosted inference");
             else
             {
                 var model = agent.ModelId ?? OllamaModels.Default;
@@ -194,6 +195,15 @@ public sealed partial class MainWindow
         form.Children.Add(new TextBlock { Text = "Model", Style = (Style)Application.Current.Resources["SectionLabel"] });
         ComboBox? harness = null, provider = null, ollamaModel = null, saiComputer = null, saiModel = null;
         ComboBox? openRouterModel = null;
+        PrivateHarness[] harnesses = agent.Target switch
+        {
+            ConversationTarget.Private when HarnessRunner.Supported || !PrivateComputer.IsConfigured => Harnesses.All,
+            ConversationTarget.Private => [PrivateHarness.AgentS],
+            ConversationTarget.ThisPc => Harnesses.ThisPc,
+            _ => [PrivateHarness.ClaudeCode],
+        };
+        PrivateHarness SelectedHarness() => harnesses[Math.Max(0, harness?.SelectedIndex ?? -1)];
+        PrivateHarness? ProviderHarness() => agent.Target == ConversationTarget.Box ? null : SelectedHarness();
         TextBox? boxName = null;
         OllamaModelPanel? panel = null;
         if (agent.Target == ConversationTarget.Sai)
@@ -206,16 +216,13 @@ public sealed partial class MainWindow
         }
         else
         {
-            var harnesses = agent.Target switch
-            {
-                ConversationTarget.Private => Harnesses.All,
-                ConversationTarget.ThisPc => Harnesses.ThisPc,
-                _ => [PrivateHarness.ClaudeCode],
-            };
             harness = new ComboBox { Header = "Harness", HorizontalAlignment = HorizontalAlignment.Stretch, ItemsSource = harnesses.Select(h => h.DisplayName()).ToArray(),
-                SelectedIndex = Math.Max(0, Array.IndexOf(harnesses, agent.Harness ?? (agent.Target == ConversationTarget.Private ? PrivateHarness.AgentS : PrivateHarness.ClaudeCode))),
+                SelectedIndex = Math.Max(0, Array.IndexOf(harnesses, agent.Target == ConversationTarget.ThisPc ? agent.ThisPcHarness
+                    : agent.Harness ?? (agent.Target == ConversationTarget.Private ? PrivateHarness.AgentS : PrivateHarness.ClaudeCode))),
                 IsEnabled = harnesses.Length > 1 };
-            provider = new ComboBox { Header = "Provider", HorizontalAlignment = HorizontalAlignment.Stretch, ItemsSource = new[] { "Ollama", "OpenRouter" }, SelectedIndex = agent.Provider == ModelProvider.OpenRouter ? 1 : 0 };
+            provider = new ComboBox { Header = "Provider", HorizontalAlignment = HorizontalAlignment.Stretch };
+            SetProviderChoices(provider, ProviderHarness(), agent.Provider);
+            var account = new HarnessAccountPanel(sandbox: agent.Target == ConversationTarget.Private);
             var installed = (await OllamaSetup.Installed(TimeSpan.FromSeconds(2)) ?? []).Where(m => !m.Remote).Select(m => OllamaModels.NormalizedName(m.Name)).ToList();
             foreach (var suggested in OllamaModels.Suggested) if (!installed.Any(m => OllamaModels.Same(m, suggested))) installed.Add(suggested);
             var currentOllama = agent.Provider == ModelProvider.Ollama ? agent.ModelId ?? OllamaModels.Default : OllamaModels.Default;
@@ -238,14 +245,19 @@ public sealed partial class MainWindow
             if (Secrets.ReadOpenRouter() is null) openRouterPart.Children.Add(Muted("Add your OpenRouter key in Settings."));
             void ShowProvider()
             {
-                bool hosted = provider!.SelectedIndex == 1;
-                ollamaPart.Visibility = hosted ? Visibility.Collapsed : Visibility.Visible;
-                openRouterPart.Visibility = hosted ? Visibility.Visible : Visibility.Collapsed;
+                var selection = SelectedProvider(provider);
+                ollamaPart.Visibility = selection == ModelProvider.Ollama ? Visibility.Visible : Visibility.Collapsed;
+                openRouterPart.Visibility = selection == ModelProvider.OpenRouter ? Visibility.Visible : Visibility.Collapsed;
+                account.ShowProvider(selection);
             }
             provider.SelectionChanged += (_, _) => ShowProvider();
+            harness.SelectionChanged += (_, _) =>
+            {
+                if (harness.SelectedIndex >= 0) SetProviderChoices(provider, ProviderHarness(), SelectedProvider(provider));
+            };
             ollamaModel.SelectionChanged += async (_, _) => { if (models.SelectedItem is string m) await panel.Use(m); };
             ShowProvider();
-            form.Children.Add(harness); form.Children.Add(provider); form.Children.Add(ollamaPart); form.Children.Add(openRouterPart);
+            form.Children.Add(harness); form.Children.Add(provider); form.Children.Add(ollamaPart); form.Children.Add(openRouterPart); form.Children.Add(account);
             if (agent.Target == ConversationTarget.Box)
             {
                 boxName = new TextBox { Header = "Box", Text = agent.BoxName ?? "", PlaceholderText = "Your default box" };
@@ -264,16 +276,13 @@ public sealed partial class MainWindow
         if (saiModel?.SelectedItem is SaiModel model) agent.ModelId = model.Id;
         if (harness is not null && provider is not null && !isRunning)
         {
-            var harnesses = agent.Target switch
-            {
-                ConversationTarget.Private => Harnesses.All,
-                ConversationTarget.ThisPc => Harnesses.ThisPc,
-                _ => [PrivateHarness.ClaudeCode],
-            };
-            agent.Harness = harnesses[Math.Max(0, harness.SelectedIndex)];
-            if (provider.SelectedIndex == 1 && (openRouterModel is null ? "" : ModelText(openRouterModel)) is { Length: > 0 } hostedModel)
+            agent.Harness = SelectedHarness();
+            var selection = SelectedProvider(provider);
+            if (selection.UsesAccount())
+            { agent.Provider = selection; agent.ModelId = null; }
+            else if (selection == ModelProvider.OpenRouter && (openRouterModel is null ? "" : ModelText(openRouterModel)) is { Length: > 0 } hostedModel)
             { agent.Provider = ModelProvider.OpenRouter; agent.ModelId = hostedModel; }
-            else if (provider.SelectedIndex == 0 && ollamaModel?.SelectedItem is string localModel)
+            else if (selection == ModelProvider.Ollama && ollamaModel?.SelectedItem is string localModel)
             { agent.Provider = ModelProvider.Ollama; agent.ModelId = localModel; }
         }
         if (boxName is not null) agent.BoxName = boxName.Text.Trim() is { Length: > 0 } box ? box : null;
