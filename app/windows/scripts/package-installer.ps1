@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version,
     [string]$SigningMetadata,
+    [string]$Runtime = 'win-x64',
     [switch]$Development
 )
 
@@ -12,7 +13,7 @@ $title = if ($Development) { 'Agent S Dev' } else { 'Agent S' }
 $vpkArguments = @(
     'pack', '--packId', $packageId, '--packTitle', $title, '--packAuthors', 'Simular, Inc.',
     '--packVersion', $Version, '--packDir', $PublishDirectory, '--outputDir', $OutputDirectory,
-    '--runtime', 'win-x64', '--channel', 'win', '--mainExe', 'AgentS.Windows.exe',
+    '--runtime', $Runtime, '--channel', 'win', '--mainExe', 'AgentS.Windows.exe',
     '--icon', (Join-Path $PSScriptRoot '../AgentS.Windows/Assets/AgentS.ico'),
     '--shortcuts', 'StartMenuRoot', '--delta', 'None', '--noPortable'
 )
@@ -26,7 +27,8 @@ if ($LASTEXITCODE -ne 0) { throw "Velopack failed to package Agent S ($LASTEXITC
 
 $setups = @(Get-ChildItem -LiteralPath $OutputDirectory -Filter '*Setup.exe' -File)
 if ($setups.Count -ne 1) { throw 'Expected exactly one Velopack Setup executable.' }
-Rename-Item -LiteralPath $setups[0].FullName -NewName 'AgentS-Windows-x64-Setup.exe'
+$setupName = if ($Runtime -eq 'win-arm64') { 'AgentS-Windows-arm64-Setup.exe' } else { 'AgentS-Windows-x64-Setup.exe' }
+Rename-Item -LiteralPath $setups[0].FullName -NewName $setupName
 $feed = Join-Path $OutputDirectory 'releases.win.json'
 $packages = @((Get-Content -LiteralPath $feed -Raw | ConvertFrom-Json).Assets |
     Where-Object { $_.Type -in @('Full', 1) -and $_.Version -eq $Version -and $_.PackageId -eq $packageId })

@@ -220,7 +220,7 @@ try {
     $cancel.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     Start-Sleep -Milliseconds 300
     Assert-State (Find-Element 'AccountsButton').Current.IsEnabled 'Settings closes back to the native window'
-    Complete-Smoke
+Complete-Smoke
 }
 catch {
     Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $startedAt } -ErrorAction SilentlyContinue |
