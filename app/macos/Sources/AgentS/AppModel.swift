@@ -901,6 +901,7 @@ final class AppModel: ObservableObject {
         session.onTurnEnded = { [weak self] session, _ in
             guard let self else { return }
             self.customModelProxy.revokeToken(for: session.id)
+            Task { await self.refreshWeeklyLimitAfterTurn(for: session) }
             self.sendReadyQueuedFollowUps(preferring: session)
             self.scheduleTaskChatAdvance()
         }
@@ -1836,17 +1837,38 @@ final class AppModel: ObservableObject {
     }
 
     func weeklyLimit(for config: AgentConfig) -> WeeklySubscriptionLimit? {
-        let route = AccountRoute(config)
+        weeklyLimit(for: AccountRoute(config))
+    }
+
+    func weeklyLimit(for route: AccountRoute) -> WeeklySubscriptionLimit? {
         guard let limit = weeklyLimits[route], limit.resetsAt > .now else { return nil }
         return limit
+    }
+
+    func canRefreshCodexWeeklyLimit(for route: AccountRoute) -> Bool {
+        route.provider == .codexAccount && accountComputerReady(for: route) && accountSignIns[route] == nil
+    }
+
+    /// Asks for a fresh reading when the user starts a Codex turn and no value is known yet, so the
+    /// sidebar fills in immediately instead of waiting for the turn to end.
+    func refreshWeeklyLimitIfUnknown(for session: AgentSession) {
+        let route = AccountRoute(session.config)
+        guard weeklyLimit(for: route) == nil, canRefreshCodexWeeklyLimit(for: route) else { return }
+        Task { [weak self] in await self?.refreshWeeklyLimits(for: [route]) }
+    }
+
+    /// Asks for a fresh reading when a Codex turn ends, which is the only moment the number changes.
+    func refreshWeeklyLimitAfterTurn(for session: AgentSession) async {
+        let route = AccountRoute(session.config)
+        guard canRefreshCodexWeeklyLimit(for: route) else { return }
+        await refreshWeeklyLimits(for: [route])
     }
 
     func codexLimitRoutes(for members: [UUID]) -> Set<AccountRoute> {
         let memberIDs = Set(members)
         return Set(agents.compactMap { session in
             let route = AccountRoute(session.config)
-            guard memberIDs.contains(session.id), route.provider == .codexAccount,
-                  accountComputerReady(for: route), accountSignIns[route] == nil else { return nil }
+            guard memberIDs.contains(session.id), canRefreshCodexWeeklyLimit(for: route) else { return nil }
             return route
         })
     }
@@ -1860,10 +1882,12 @@ final class AppModel: ObservableObject {
     }
 
     private func refreshCodexWeeklyLimit(for route: AccountRoute) async {
-        guard !Task.isCancelled, accountComputerReady(for: route), accountSignIns[route] == nil,
+        guard !Task.isCancelled, canRefreshCodexWeeklyLimit(for: route),
               weeklyLimitChecks[route] == nil else { return }
+        // Usage only moves while a turn runs, so there is no timer behind this: the turn itself asks
+        // for a fresh reading. The short window just merges the few asks one turn produces.
         let now = ContinuousClock.now
-        if let last = lastWeeklyLimitCheck[route], last.duration(to: now) < .seconds(45) { return }
+        if let last = lastWeeklyLimitCheck[route], last.duration(to: now) < .seconds(2) { return }
         let check = UUID()
         weeklyLimitChecks[route] = check
         lastWeeklyLimitCheck[route] = now
@@ -2603,6 +2627,7 @@ final class AppModel: ObservableObject {
         guard verifiedRoute == nil || verifiedRoute == route else { return false }
         let needsRouteVerification = isHandoff || (verifiedRoute == nil && config.computer != .box)
         let verifyRoute = needsRouteVerification ? memoryRouteVerifier(for: config.provider) : nil
+        refreshWeeklyLimitIfUnknown(for: session)
         let dispatch = {
             self.dispatchChatTurn(prompt, to: session, route: route, verifyRoute: verifyRoute, includesScreenContext: !isHandoff)
         }
@@ -2664,6 +2689,7 @@ final class AppModel: ObservableObject {
         let route = memoryRoute(for: session)
         let verifyRoute = memoryRouteVerifier(for: config.provider)
         observeWeeklyLimits(for: session)
+        refreshWeeklyLimitIfUnknown(for: session)
         let dispatch = {
             self.dispatchChatTurn(prompt, to: session, route: route, verifyRoute: verifyRoute,
                                   includesScreenContext: false)
