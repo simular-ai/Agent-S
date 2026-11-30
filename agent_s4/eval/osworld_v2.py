@@ -723,11 +723,22 @@ def run_single_task(
         time.sleep(20)
         raw_result = env.evaluate()
         if example.get("verification") == "dummy_constant_zero":
-            raw_result = {
-                "score": float(raw_result),
-                "verification": "dummy_constant_zero",
-                "score_semantics": "UNGRADED: constant zero; use trajectories, not scores",
-            }
+            # SyntheticTask.evaluate returns the per-task verifier's dict when a
+            # verifier exists ("verifier": task id). Without one, or with
+            # verifiers switched off, keep the historical placeholder result.
+            if isinstance(raw_result, dict) and raw_result.get("verifier"):
+                raw_result = dict(raw_result)
+                raw_result["verification"] = "synthetic_verifier"
+            else:
+                reason = (
+                    raw_result.get("reason") if isinstance(raw_result, dict) else None
+                )
+                raw_result = {
+                    "score": 0.0,
+                    "verification": "dummy_constant_zero",
+                    "score_semantics": "UNGRADED: constant zero; use trajectories, not scores",
+                    **({"reason": reason} if reason else {}),
+                }
         score, result_details = persist_evaluation_result(
             raw_result, example_result_dir
         )

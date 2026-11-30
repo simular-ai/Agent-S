@@ -1105,3 +1105,42 @@ def test_stop_continuation_asks_to_continue_or_confirm_up_to_the_limit(tmp_path,
     assert ask(_EARLY_STOP, 4, None) is None
     records = (tmp_path / "stop_continuations.jsonl").read_text().splitlines()
     assert [json.loads(r)["continuation"] for r in records] == [1, 2]
+
+
+def test_synthetic_verifier_result_passes_through(tmp_path, monkeypatch):
+    """A synthetic task with a verifier keeps the verifier's score, reason and checks."""
+    monkeypatch.setattr(osworld.time, 'sleep', lambda _: None)
+    monkeypatch.setattr(osworld_v2, 'prepare_task_vm', lambda *a: ('prompt', False))
+    monkeypatch.setattr(osworld_v2, '_run_agent_episode', lambda *a, **kw: None)
+    (tmp_path / 'claude_trajectory.jsonl').write_text('{}\n')
+    env = _Env()
+    env.evaluate = lambda: {
+        'score': 0.6, 'reason': 'short on: pdf', 'verifier': 's_006',
+        'checks': [{'name': 'pdf', 'weight': 0.4, 'score': 0.0, 'detail': 'missing'}],
+    }
+    result = osworld_v2.run_single_task(
+        env, {'id': 's_006', 'verification': 'dummy_constant_zero'}, 'do it', str(tmp_path),
+        _args(tmp_path), _model_cfg(), str(tmp_path),
+    )
+    assert result['score'] == 0.6
+    assert result['details']['verification'] == 'synthetic_verifier'
+    assert result['details']['reason'] == 'short on: pdf'
+    saved = json.loads((tmp_path / 'result.json').read_text())
+    assert saved['verifier'] == 's_006' and saved['checks'][0]['name'] == 'pdf'
+
+
+def test_synthetic_task_without_verifier_keeps_placeholder(tmp_path, monkeypatch):
+    monkeypatch.setattr(osworld.time, 'sleep', lambda _: None)
+    monkeypatch.setattr(osworld_v2, 'prepare_task_vm', lambda *a: ('prompt', False))
+    monkeypatch.setattr(osworld_v2, '_run_agent_episode', lambda *a, **kw: None)
+    monkeypatch.setattr(osworld, '_extract_failure_summary', lambda p: pytest.fail('placeholder zero is not failure'))
+    (tmp_path / 'claude_trajectory.jsonl').write_text('{}\n')
+    env = _Env()
+    env.evaluate = lambda: {'score': 0.0, 'reason': 'no verifier', 'checks': [], 'verifier': None}
+    result = osworld_v2.run_single_task(
+        env, {'id': 's_001', 'verification': 'dummy_constant_zero'}, 'do it', str(tmp_path),
+        _args(tmp_path), _model_cfg(), str(tmp_path),
+    )
+    assert result['score'] == 0.0 and result['failure_summary'] == ''
+    assert result['details']['verification'] == 'dummy_constant_zero'
+    assert result['details']['reason'] == 'no verifier'

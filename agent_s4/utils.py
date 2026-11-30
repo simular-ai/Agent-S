@@ -71,6 +71,63 @@ def _load_val_tasks(base_dir: str, val_set_file: str | None) -> list[str]:
         return json.load(f)
 
 
+BUILDER_RESULTS_ENV = "SHADOW_EVOL_BUILDER_RESULTS"
+_TASK_MARKERS = ("instruction.txt", "claude_trajectory.jsonl", "result.txt", "result.json")
+
+
+def _stage_minimal_results(src: str, dst: str, val_ids: set) -> None:
+    """SHADOW_EVOL_BUILDER_RESULTS=minimal: one folder per training task.
+
+    eval_results/<task id>/ holds instruction.txt, trajectory.jsonl (the
+    task agent's full trajectory, Prime ``message_update`` snapshots removed)
+    and result.txt (the score) and nothing else, so the Builder sees each
+    task's score but not the names, weights or details of its checks.
+    result.txt is left out when the verifier crashed or the score was
+    imputed for an infrastructure failure: neither is the agent's result.
+    Val task dirs, validation re-evaluations, host logs and task caches are
+    skipped as in the full copy.
+    """
+    os.makedirs(dst)
+    src_abs = os.path.abspath(src)
+    for directory, dirnames, filenames in os.walk(src):
+        if os.path.abspath(directory) == src_abs and "validation_reevaluations" in dirnames:
+            dirnames.remove("validation_reevaluations")
+        dirnames[:] = [d for d in dirnames
+                       if d not in val_ids and d not in ("host_logs", "_task_cache")]
+        task_id = os.path.basename(directory)
+        if os.path.abspath(directory) == src_abs or task_id in val_ids:
+            continue
+        if not any(name in filenames for name in _TASK_MARKERS):
+            continue
+        target = os.path.join(dst, task_id)
+        if os.path.exists(target):
+            continue
+        os.makedirs(target)
+        if "instruction.txt" in filenames:
+            shutil.copy2(os.path.join(directory, "instruction.txt"), target)
+        if "claude_trajectory.jsonl" in filenames:
+            with open(os.path.join(directory, "claude_trajectory.jsonl"), "rb") as source, \
+                    open(os.path.join(target, "trajectory.jsonl"), "wb") as out:
+                for line in source:
+                    if not _PRIME_MESSAGE_UPDATE_LINE.match(line):
+                        out.write(line)
+        if "result.txt" in filenames:
+            details = {}
+            if "result.json" in filenames:
+                try:
+                    with open(os.path.join(directory, "result.json"), encoding="utf-8") as fh:
+                        details = json.load(fh)
+                except (OSError, ValueError):
+                    details = {}
+            if not isinstance(details, dict):
+                details = {}
+            not_a_result = (details.get("verifier_error") is True
+                            or details.get("imputed_zero") is True
+                            or details.get("valid_for_fitness") is False)
+            if not not_a_result:
+                shutil.copy2(os.path.join(directory, "result.txt"), target)
+
+
 KEEP_TIMED_OUT_ENV = "SHADOW_EVOL_KEEP_TIMED_OUT_BUILDER"
 
 
@@ -166,6 +223,10 @@ def stage_results_for_builder(
 
     if not os.path.exists(src):
         os.makedirs(dst)
+        return
+
+    if os.environ.get(BUILDER_RESULTS_ENV, "").strip().lower() == "minimal":
+        _stage_minimal_results(src, dst, val_ids)
         return
 
     src_abs = os.path.abspath(src)
