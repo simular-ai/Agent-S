@@ -840,7 +840,7 @@ struct ChatView: View {
                             return .handled
                         }
                         .disabled(!model.canChat && !agent.isRunning && !agent.config.usesLocalComputer)
-                        .background(ComposerPasteShortcut(isEnabled: composerFocused && supportsAttachments,
+                        .background(ComposerKeyboardShortcuts(isEnabled: composerFocused && supportsAttachments,
                                                           paste: pasteImages))
                         .padding(.vertical, 9)
                     roundButton(actionSymbol, help: stopsTurn ? stopLabel : submissionLabel) {
