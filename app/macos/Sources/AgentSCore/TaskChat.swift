@@ -101,6 +101,27 @@ public enum TaskChatRouting {
         return members
     }
 
+    public enum ComposerAction: Equatable {
+        case completeMention(UUID)
+        case send
+        case none
+    }
+
+    public static func composerAction(highlightedMember: UUID?, hasUnfinishedMention: Bool,
+                                      canSend: Bool) -> ComposerAction {
+        if let highlightedMember { return .completeMention(highlightedMember) }
+        if canSend && !hasUnfinishedMention { return .send }
+        return .none
+    }
+
+    public static func canStartReply(to memberID: UUID, explicitlyAddressed: Bool, activeMembers: Set<UUID>,
+                                     waitingMembers: Set<UUID>, earlierReplyIsWaiting: Bool) -> Bool {
+        if explicitlyAddressed {
+            return !activeMembers.contains(memberID) && !waitingMembers.contains(memberID)
+        }
+        return activeMembers.isEmpty && !earlierReplyIsWaiting
+    }
+
     /// Nil means an explicit mention could not be resolved. An unaddressed message goes to the roster.
     public static func userRecipients(in text: String, members: [TaskChatMember], reservedHandles: Set<String> = []) -> [UUID]? {
         guard let recipients = addressedRecipients(in: text, members: members, reservedHandles: reservedHandles) else { return nil }

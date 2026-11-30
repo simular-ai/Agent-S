@@ -224,6 +224,20 @@ persists for future runs. In a group chat, the group's choice applies to new run
 Check that **Ask for approval** on Simular Box still confirms the task start and
 that on This Mac it asks before an action such as opening an app.
 
+### Regression checks for group chat
+
+- With two members whose handles overlap, such as `@reviewer` and `@reviewer-2`,
+  end a message with `@reviewer` and press Enter. The message should send as
+  typed and reach `@reviewer`. Try a partial handle and a bare `@` as well.
+  Enter should leave either draft alone until you navigate to a suggestion
+  with the arrow keys or click one. Shift+Enter should insert a newline.
+- Start a long reply from one agent and address a new message to an idle
+  agent in the same group. Use agents on This Mac or separate computers so
+  the second reply can start immediately. Send another request to the first
+  agent and check that the busy choices still appear. Repeat with two agents
+  sharing the same Sandbox, Sai computer, or Box and check that the second
+  agent waits for that computer.
+
 ## Publishing
 
 The bundle identifier is `ai.simular.agent-s`. The full macOS app is intended for
