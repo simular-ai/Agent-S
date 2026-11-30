@@ -2667,6 +2667,10 @@ final class AppModel: ObservableObject {
             return .wait("Waiting for you to release control of \(config.taskComputerName).")
         }
         if let blocker = taskChats.blockingRun(for: session) {
+            let sameRoom = taskChats.activeRun(for: session)?.taskID == blocker.taskID
+            if sameRoom {
+                return .wait("Another agent is using \(config.taskComputerName).")
+            }
             return .wait(blocker.member.id == session.modelCredentialID
                 ? "\(config.name) is working in another group chat." : "Another group chat is using \(config.taskComputerName).")
         }

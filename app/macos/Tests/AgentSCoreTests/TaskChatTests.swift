@@ -32,6 +32,38 @@ struct TaskChatTests {
         #expect(!sai.conflicts(with: .sai(endpoint: staging, machine: "first")))
     }
 
+    @Test func enterSendsAResolvedMentionEvenWhenOtherMembersMatch() {
+        let members = TaskChatRouting.members(for: [(lead, "Team Lead"), (reviewer, "Lead")])
+        let recipients = TaskChatRouting.addressedRecipients(in: "Please review this, @lead", members: members)
+        #expect(recipients == [reviewer])
+        #expect(TaskChatRouting.composerAction(highlightedMember: nil, hasUnfinishedMention: false,
+                                               canSend: recipients != nil) == .send)
+    }
+
+    @Test func enterCompletesOnlyAnExplicitlyHighlightedSuggestion() {
+        #expect(TaskChatRouting.composerAction(highlightedMember: nil, hasUnfinishedMention: false,
+                                               canSend: false) == .none)
+        #expect(TaskChatRouting.composerAction(highlightedMember: nil, hasUnfinishedMention: true,
+                                               canSend: true) == .none)
+        #expect(TaskChatRouting.composerAction(highlightedMember: analyst, hasUnfinishedMention: true,
+                                               canSend: false) == .completeMention(analyst))
+    }
+
+    @Test func anAddressedReplyCanPassOtherMembersWithoutPassingItsOwnQueue() {
+        #expect(TaskChatRouting.canStartReply(to: analyst, explicitlyAddressed: true, activeMembers: [lead],
+                                              waitingMembers: [reviewer], earlierReplyIsWaiting: true))
+        #expect(!TaskChatRouting.canStartReply(to: lead, explicitlyAddressed: true, activeMembers: [lead],
+                                               waitingMembers: [], earlierReplyIsWaiting: false))
+        #expect(!TaskChatRouting.canStartReply(to: analyst, explicitlyAddressed: true, activeMembers: [],
+                                               waitingMembers: [analyst], earlierReplyIsWaiting: true))
+        #expect(!TaskChatRouting.canStartReply(to: analyst, explicitlyAddressed: false, activeMembers: [lead],
+                                               waitingMembers: [], earlierReplyIsWaiting: false))
+        #expect(!TaskChatRouting.canStartReply(to: analyst, explicitlyAddressed: false, activeMembers: [],
+                                               waitingMembers: [reviewer], earlierReplyIsWaiting: true))
+        #expect(TaskChatRouting.canStartReply(to: analyst, explicitlyAddressed: false, activeMembers: [],
+                                              waitingMembers: [], earlierReplyIsWaiting: false))
+    }
+
     @Test func givesMembersUniqueHandlesAndIgnoresDuplicateIDs() {
         let members = TaskChatRouting.members(for: [
             (lead, "Réview Team"), (analyst, "REVIEW TEAM"), (reviewer, "🔍"), (lead, "Second Name"),

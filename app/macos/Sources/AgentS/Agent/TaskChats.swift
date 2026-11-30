@@ -194,6 +194,7 @@ final class TaskChats: ObservableObject {
         var botID: UUID?
         let includesImages: Bool
         var previousResponderID: UUID? = nil
+        var explicitlyAddressed = false
         var choseToWait = false
         var steering = false
         var cloneNumber: Int?
@@ -407,7 +408,8 @@ final class TaskChats: ObservableObject {
         } else {
             queue += recipients.map { botID in
                 let triggerIDs = offers.first(where: { $0.id == botID })?.reply.triggerIDs ?? [message.id]
-                return Request(taskID: id, rootID: message.id, triggerIDs: triggerIDs, botID: botID, includesImages: hasImages)
+                return Request(taskID: id, rootID: message.id, triggerIDs: triggerIDs, botID: botID,
+                               includesImages: hasImages, explicitlyAddressed: offers.isEmpty)
             }
         }
         advance()
@@ -613,7 +615,8 @@ final class TaskChats: ObservableObject {
         var waiting: [UUID: String] = [:]
         var blockedRooms = Set<UUID>()
         var choosingResponders = Set<UUID>()
-        // Normal replies stay ordered per room. Explicit clones can pass its queue.
+        var waitingMembers: [UUID: Set<UUID>] = [:]
+        // Addressed requests can pass unrelated replies. Automatic replies stay ordered per room.
         for queued in queue {
             var request = queued
             if request.steering { continue }
@@ -621,10 +624,10 @@ final class TaskChats: ObservableObject {
                 skip(request, note: "This group is no longer available.")
                 continue
             }
-            let roomIsRunning = running.contains { $0.run.taskID == room.id }
+            let activeMembers = Set(running.lazy.filter { $0.run.taskID == room.id }.map(\.run.member.id))
             let isFirst = !blockedRooms.contains(room.id)
             if request.botID == nil {
-                guard isFirst || roomIsRunning, !choosingResponders.contains(room.id) else { continue }
+                guard isFirst || !activeMembers.isEmpty, !choosingResponders.contains(room.id) else { continue }
                 if responderSelections[request.id] != nil {
                     choosingResponders.insert(room.id)
                     blockedRooms.insert(room.id)
@@ -662,7 +665,13 @@ final class TaskChats: ObservableObject {
                 continue
             }
             if request.cloneNumber == nil {
-                guard isFirst, !roomIsRunning else { continue }
+                guard TaskChatRouting.canStartReply(to: member.id, explicitlyAddressed: request.explicitlyAddressed,
+                                                    activeMembers: activeMembers,
+                                                    waitingMembers: waitingMembers[room.id, default: []],
+                                                    earlierReplyIsWaiting: !isFirst) else {
+                    waitingMembers[room.id, default: []].insert(member.id)
+                    continue
+                }
             } else if bot.config.privacy != .thisMac {
                 skip(request, note: "\(member.name) can’t run a parallel reply on this computer.")
                 continue
@@ -688,7 +697,10 @@ final class TaskChats: ObservableObject {
                 queue.removeAll { $0.id == request.id }
             case let .wait(reason):
                 running.removeAll { $0.run.session === session }
-                if request.cloneNumber == nil { blockedRooms.insert(room.id) }
+                if request.cloneNumber == nil {
+                    blockedRooms.insert(room.id)
+                    waitingMembers[room.id, default: []].insert(member.id)
+                }
                 waiting[room.id] = reason
             case let .unavailable(message):
                 model.releaseTaskRunResources(session)
