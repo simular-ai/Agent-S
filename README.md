@@ -10,11 +10,11 @@
 
 <p align="center">
   <a href="https://github.com/simular-ai/Agent-S/releases/download/v0.3.12/Agent-S-macOS-0.3.12-arm64.dmg">
-    <img src="https://img.shields.io/badge/Download%20Agent%20S-0969da?style=for-the-badge&amp;logo=apple&amp;logoColor=white" alt="Download Agent S for Mac">
+    <img src="https://img.shields.io/badge/Download%20for%20macOS-0969da?style=for-the-badge&amp;logo=apple&amp;logoColor=white" alt="Download Agent S for macOS">
   </a>
   &nbsp;
   <a href="https://github.com/simular-ai/Agent-S/releases/download/v0.3.12/AgentS-Windows-x64-Setup-v0.3.12.exe">
-    <img src="https://img.shields.io/badge/Download%20Agent%20S-0969da?style=for-the-badge&amp;logo=windows&amp;logoColor=white" alt="Download Agent S for Windows">
+    <img src="https://img.shields.io/badge/Download%20for%20Windows-0969da?style=for-the-badge" alt="Download Agent S for Windows">
   </a>
   <br>
   Apple Silicon · macOS 14 or later &nbsp;·&nbsp; Windows 10/11 x64 — installer <code>.exe</code>, or the <a href="https://github.com/simular-ai/Agent-S/releases/download/v0.3.12/AgentS-Windows-x64-Portable-v0.3.12.zip">portable <code>.zip</code></a>
