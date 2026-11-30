@@ -1,7 +1,7 @@
 import Foundation
 
 /// The computer running the work, independent of where the agent's model runs.
-public enum AgentComputerPlatform: Equatable, Sendable {
+public enum AgentComputerPlatform: Hashable, Sendable {
     case macOS
     case windows
     case linux
