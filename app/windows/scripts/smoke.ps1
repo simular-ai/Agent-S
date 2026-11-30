@@ -39,6 +39,48 @@ function Assert-State([bool]$condition, [string]$message) {
     $script:checks.Add($message)
     Write-Host "PASS: $message"
 }
+function Find-NamedOption([string]$name) {
+    $condition = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::NameProperty, $name)
+    for ($attempt = 0; $attempt -lt 20; $attempt++) {
+        $option = $script:root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+        if ($null -ne $option) { return $option }
+        Start-Sleep -Milliseconds 100
+    }
+    return $null
+}
+function Check-ProviderPicker([string]$target, $harness, $provider) {
+    Assert-State (Reveal-Control $harness) "$target has a reachable harness selector"
+    Assert-State (Reveal-Control $provider) "$target has a reachable provider selector"
+    $harnessPicker = $harness.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+    $providerPicker = $provider.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+    foreach ($harnessName in 'Claude Code', 'Codex', 'DeepSeek') {
+        $harnessPicker.Expand()
+        $harnessOption = Find-NamedOption $harnessName
+        Assert-State ($null -ne $harnessOption) "$target offers $harnessName"
+        $harnessOption.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        $harnessPicker.Collapse()
+        $providerPicker.Expand()
+        Assert-State ($null -ne (Find-NamedOption 'Ollama (on this PC)')) "$target with $harnessName offers Ollama"
+        Assert-State ($null -ne (Find-NamedOption 'OpenRouter')) "$target with $harnessName offers OpenRouter"
+        $matchingAccount = $null
+        foreach ($account in 'Claude Code', 'Codex') {
+            $condition = New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::NameProperty, "Use $account account")
+            $option = $script:root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+            if ($harnessName -eq $account) {
+                Assert-State ($null -ne $option) "$target with $harnessName offers its account"
+                $matchingAccount = $option
+            }
+            else { Assert-State ($null -eq $option) "$target with $harnessName hides the $account account" }
+        }
+        if ($null -ne $matchingAccount) { $matchingAccount.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() }
+        $providerPicker.Collapse()
+        $selection = $harness.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern)
+        $selectedHarness = $selection.Current.GetSelection() | Select-Object -First 1
+        Assert-State ($null -ne $selectedHarness -and $selectedHarness.Current.Name -eq $harnessName) "$target provider selection preserves $harnessName"
+    }
+}
 function Reveal-Control($element) {
     if ($element.Current.IsOffscreen) {
         # Scroll the dialog to it (focus alone doesn't scroll a ContentDialog), then focus it.
@@ -168,23 +210,13 @@ try {
     }
     Assert-State ($null -ne $localSetup -and (Reveal-Control $localSetup)) 'Private setup or local model is reachable in the dialog'
     Capture 'private-agent'
+    $privateHarness = Find-Element 'PrivateHarness'
+    if ($privateHarness.Current.IsEnabled) {
+        Check-ProviderPicker 'Private' $privateHarness (Find-Element 'PrivateProvider')
+    }
     $thisPcTarget = Find-Element 'TargetThisPc'
     $thisPcTarget.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    $harness = Find-Element 'PcHarness'
-    Assert-State (Reveal-Control $harness) 'This PC has a reachable harness selector'
-    $picker = $harness.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
-    $picker.Expand()
-    foreach ($harnessName in 'Claude Code', 'Codex', 'DeepSeek') {
-        $namedHarness = New-Object System.Windows.Automation.PropertyCondition(
-            [System.Windows.Automation.AutomationElement]::NameProperty, $harnessName)
-        $option = $null
-        for ($attempt = 0; $attempt -lt 20 -and $null -eq $option; $attempt++) {
-            $option = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $namedHarness)
-            if ($null -eq $option) { Start-Sleep -Milliseconds 100 }
-        }
-        Assert-State ($null -ne $option) "This PC offers $harnessName"
-    }
-    $picker.Collapse()
+    Check-ProviderPicker 'This PC' (Find-Element 'PcHarness') (Find-Element 'PcProvider')
     $boxTarget = Find-Element 'TargetBox'
     $boxTarget.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Assert-State (Reveal-Control (Find-Element 'BoxName')) 'Simular Box is selectable and its box name field is reachable'

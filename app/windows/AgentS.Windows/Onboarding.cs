@@ -43,9 +43,12 @@ public sealed partial class MainWindow
         ((StackPanel)where.Child).Children.Add(Muted("The most its desktop and apps can use. Ollama runs the model in this PC's memory separately. You can change it in Settings."));
         form.Children.Add(where);
 
-        var harness = new ComboBox { Header = "Harness", HorizontalAlignment = HorizontalAlignment.Stretch, ItemsSource = FirstAgentHarnesses.Select(h => h.DisplayName()).ToArray(), SelectedIndex = 0 };
+        var harnesses = HarnessRunner.Supported || !PrivateComputer.IsConfigured ? FirstAgentHarnesses : [PrivateHarness.AgentS];
+        var harness = new ComboBox { Header = "Harness", HorizontalAlignment = HorizontalAlignment.Stretch, ItemsSource = harnesses.Select(h => h.DisplayName()).ToArray(), SelectedIndex = 0 };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(harness, "FirstAgentHarness");
-        var provider = new ComboBox { Header = "Provider", HorizontalAlignment = HorizontalAlignment.Stretch, ItemsSource = new[] { "Ollama", "OpenRouter" }, SelectedIndex = 0 };
+        PrivateHarness SelectedHarness() => harnesses[Math.Max(0, harness.SelectedIndex)];
+        var provider = new ComboBox { Header = "Provider", HorizontalAlignment = HorizontalAlignment.Stretch };
+        SetProviderChoices(provider, SelectedHarness(), ModelProvider.Ollama);
         var providerNote = Muted("Ollama runs the model on this PC.");
         var models = new ComboBox { Header = "Model", HorizontalAlignment = HorizontalAlignment.Stretch };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(models, "FirstAgentModel");
@@ -82,27 +85,33 @@ public sealed partial class MainWindow
         };
         provider.SelectionChanged += (_, _) =>
         {
-            bool openRouter = provider.SelectedIndex == 1;
-            ollamaPart.Visibility = openRouter ? Visibility.Collapsed : Visibility.Visible;
-            openRouterPart.Visibility = openRouter ? Visibility.Visible : Visibility.Collapsed;
-            providerNote.Text = openRouter ? "OpenRouter and the selected model provider receive your messages and content the agent reads." : "Ollama runs the model on this PC.";
+            var choice = SelectedProvider(provider);
+            ollamaPart.Visibility = choice == ModelProvider.Ollama ? Visibility.Visible : Visibility.Collapsed;
+            openRouterPart.Visibility = choice == ModelProvider.OpenRouter ? Visibility.Visible : Visibility.Collapsed;
+            providerNote.Text = choice switch
+            {
+                ModelProvider.Ollama => "Ollama runs the model on this PC.",
+                ModelProvider.OpenRouter => "OpenRouter and the selected model provider receive your messages and content the agent reads.",
+                _ => "Sign in from the Private computer after setup. The provider processes model requests online.",
+            };
         };
+        harness.SelectionChanged += (_, _) => SetProviderChoices(provider, SelectedHarness(), SelectedProvider(provider));
         FillModels();
 
         var create = Accent(new Button { Content = "Set up agent" });
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(create, "FirstAgentCreate");
         create.Click += async (_, _) =>
         {
-            bool openRouter = provider.SelectedIndex == 1;
-            var model = openRouter ? ModelText(openRouterModel) : selectedModel;
-            if (model.Length == 0) return;
-            if (openRouter) AppSettings.Current.OpenRouterRequiresZdr = zdr.IsOn;
+            var choice = SelectedProvider(provider);
+            var model = choice == ModelProvider.Ollama ? selectedModel : choice == ModelProvider.OpenRouter ? ModelText(openRouterModel) : null;
+            if (model == "") return;
+            if (choice == ModelProvider.OpenRouter) AppSettings.Current.OpenRouterRequiresZdr = zdr.IsOn;
             AppSettings.Current.ComputerMemoryGB = PrivateComputer.MemoryChoices[Math.Max(0, memory.SelectedIndex)];
             AppSettings.Current.Save();
             var agent = new Conversation
             {
-                Name = "Agent", Target = ConversationTarget.Private, Harness = FirstAgentHarnesses[Math.Max(0, harness.SelectedIndex)],
-                Provider = openRouter ? ModelProvider.OpenRouter : ModelProvider.Ollama, ModelId = model,
+                Name = "Agent", Target = ConversationTarget.Private, Harness = SelectedHarness(),
+                Provider = choice, ModelId = model,
             };
             conversations.Add(agent); Select(agent); await Persist();
             ShowPreparation(agent);
@@ -118,7 +127,7 @@ public sealed partial class MainWindow
     {
         Onboarding.Visibility = Visibility.Visible;
         bool openRouter = agent.Provider == ModelProvider.OpenRouter;
-        var page = Page("Get your agent ready", openRouter ? "" : "You can download the model while the private computer sets up.");
+        var page = Page("Get your agent ready", agent.Provider == ModelProvider.Ollama ? "You can download the model while the private computer sets up." : "");
 
         // ---- The Private computer ----
         var computerState = Muted("");
@@ -136,6 +145,7 @@ public sealed partial class MainWindow
         // ---- The model ----
         Border modelCard;
         OllamaModelPanel? panel = null;
+        HarnessAccountPanel? account = null;
         if (openRouter)
         {
             modelCard = Card(agent.ModelId ?? "OpenRouter", "\uE753", "OpenRouter runs this model online.");
@@ -158,6 +168,12 @@ public sealed partial class MainWindow
             inner.Children.Add(key); inner.Children.Add(save); inner.Children.Add(connected);
             ShowKey();
         }
+        else if (agent.Provider.UsesAccount())
+        {
+            modelCard = Card(agent.Provider.AccountName(), "\uE77B", "The Private computer uses its own sign-in.");
+            account = new HarnessAccountPanel(sandbox: true);
+            ((StackPanel)modelCard.Child).Children.Add(account);
+        }
         else
         {
             modelCard = Card(OllamaModels.DisplayName(agent.ModelId ?? OllamaSetup.DefaultModel), "\uE770", "Ollama downloads and runs this model on this PC.");
@@ -165,9 +181,10 @@ public sealed partial class MainWindow
             ((StackPanel)modelCard.Child).Children.Add(panel);
         }
 
-        bool Ready() => computerReady && (openRouter ? Secrets.ReadOpenRouter() is not null : panel?.IsReady == true);
+        bool Ready() => computerReady && (openRouter ? Secrets.ReadOpenRouter() is not null : account?.SignedIn ?? panel?.IsReady == true);
         void Refresh()
         {
+            account?.ShowProvider(agent.Provider);
             computerProgress.Visibility = settingUp ? Visibility.Visible : Visibility.Collapsed;
             if (computerReady) { computerState.Text = "✓ Private computer ready"; computerState.Foreground = Green; computerState.Opacity = 1; computerButton.Visibility = Visibility.Collapsed; }
             else if (!settingUp)
@@ -218,6 +235,7 @@ public sealed partial class MainWindow
         }
         computerButton.Click += async (_, _) => await SetUpComputer();
         if (panel is not null) panel.Changed += Refresh;
+        if (account is not null) account.Changed += Refresh;
         open.Click += (_, _) => FinishOnboarding();
         cloud.Click += (_, _) => { FinishOnboarding(); preferCloud = true; NewAgent(cloud, new RoutedEventArgs()); };
 

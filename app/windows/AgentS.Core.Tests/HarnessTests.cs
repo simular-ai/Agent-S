@@ -35,6 +35,28 @@ internal static class HarnessTests
         check(codex.IndexOf("--skip-git-repo-check", StringComparison.Ordinal) < codex.IndexOf("resume 't-1'", StringComparison.Ordinal),
             "Codex options come before resume");
 
+        foreach (var (harness, provider, profile) in new[]
+        {
+            (PrivateHarness.ClaudeCode, ModelProvider.ClaudeAccount, "CLAUDE_CONFIG_DIR=\"$HOME/.agent-s/claude-account\""),
+            (PrivateHarness.Codex, ModelProvider.CodexAccount, "CODEX_HOME=\"$HOME/.agent-s/codex-account\""),
+        })
+        {
+            var choices = ModelProviders.Choices(harness);
+            check(choices.SequenceEqual([ModelProvider.Ollama, ModelProvider.OpenRouter, provider]),
+                $"{harness} can choose its own account alongside Ollama and OpenRouter");
+            var account = HarnessCommand.Build(harness, tricky, "account-session", "proxy-model", provider);
+            check(account.Contains(profile) && SandboxAccount.LoginCommand(provider).Contains(profile)
+                && SandboxAccount.StatusCommand(provider).Contains(profile), $"{harness} sign-in, status and turns use one guest profile");
+            check(account.Contains(HarnessCommand.Quote(tricky)) && account.Contains("resume 'account-session'")
+                && !account.Contains("proxy-model") && !account.Contains("127.0.0.1") && !account.Contains("--oss"),
+                $"{harness} account turns resume with native inference and quote the prompt");
+        }
+        check(ModelProviders.Choices(PrivateHarness.DeepSeek).SequenceEqual([ModelProvider.Ollama, ModelProvider.OpenRouter])
+            && ModelProviders.Choices(PrivateHarness.AgentS).SequenceEqual([ModelProvider.Ollama, ModelProvider.OpenRouter]),
+            "DeepSeek and the built-in harness have no account provider");
+        try { HarnessCommand.Build(PrivateHarness.ClaudeCode, "go", null, "m", ModelProvider.CodexAccount); check(false, "Incompatible guest account is refused"); }
+        catch (ArgumentException) { check(true, "Incompatible guest account is refused"); }
+
         var dsh = HarnessCommand.Build(PrivateHarness.DeepSeek, "go", null, "gemma4");
         check(dsh.Contains("dsh --profile headless") && dsh.Contains("DSH_TELEMETRY_MODE=DISABLED"), "DeepSeek runs headless without telemetry");
         var patch = HarnessCommand.DeepSeekPatch("gemma4\"\n- id: evil !!js process.exit()");

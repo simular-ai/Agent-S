@@ -15,6 +15,7 @@ internal static class HarnessRunner
     private static string WslExe => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "wsl.exe");
     private static string GuestFolder => Path.Combine(AppContext.BaseDirectory, "Guest");
     private static readonly SemaphoreSlim installGate = new(1, 1);
+    private static readonly Dictionary<ModelProvider, Task> accountSignIns = [];
     private static bool installed;
     private static Process? relayProcess;
 
@@ -23,6 +24,40 @@ internal static class HarnessRunner
 
     /// <summary>Forget the install check after Reset computer restores the clean image.</summary>
     public static void Invalidate() { installed = false; StopRelay(); }
+
+    public static async Task<bool> IsAccountSignedIn(ModelProvider provider, CancellationToken cancellation = default)
+    {
+        if (!Supported) return false;
+        int exit = await Stream(WslComputer.AsAgent("/bin/bash", "-s"),
+            SandboxAccount.StatusCommand(provider).Replace("\r\n", "\n") + "\n",
+            _ => { }, _ => { }, TimeSpan.FromSeconds(20), cancellation);
+        return exit == 0;
+    }
+
+    public static Task SignIn(ModelProvider provider, IProgress<string> progress)
+    {
+        if (!accountSignIns.TryGetValue(provider, out var login) || login.IsCompleted)
+            accountSignIns[provider] = login = RunSignIn(provider, progress);
+        else progress.Report("Complete sign-in in the open terminal.");
+        return login;
+    }
+
+    private static async Task RunSignIn(ModelProvider provider, IProgress<string> progress)
+    {
+        if (!Supported) throw new PrivateComputerException("Set up the WSL Private computer before signing in.");
+        progress.Report("Getting the Private computer ready…");
+        await WslComputer.ApplyMemoryLimit(CancellationToken.None);
+        await EnsureInstalled(progress, CancellationToken.None);
+        var start = new ProcessStartInfo(WslExe)
+        {
+            UseShellExecute = true, WindowStyle = ProcessWindowStyle.Normal,
+        };
+        foreach (var arg in WslComputer.AsAgent("/bin/bash", "-c", SandboxAccount.LoginCommand(provider).Replace("\r\n", "\n")))
+            start.ArgumentList.Add(arg);
+        using var process = Process.Start(start) ?? throw new PrivateComputerException("Could not open the Private computer's sign-in terminal.");
+        progress.Report("Follow the sign-in instructions in the terminal.");
+        await process.WaitForExitAsync();
+    }
 
     // ---- Install -------------------------------------------------------------------------------
 

@@ -30,6 +30,21 @@ internal static class ThisPcTests
             check(loaded.ThisPcHarness == harness && loaded.HarnessSessions[harness] == "fixture-session",
                 $"This PC persists its selected {harness} harness and session");
         }
+        foreach (var provider in new[] { ModelProvider.ClaudeAccount, ModelProvider.CodexAccount })
+        {
+            var agent = new Conversation { Target = ConversationTarget.ThisPc, Provider = provider };
+            var harness = provider.AccountHarness()!.Value;
+            agent.HarnessSessions[harness] = "proxy-session";
+            check(agent.ThisPcHarness == harness && agent.HarnessSession(harness) is null,
+                $"{provider} selects its harness and starts outside the proxy session");
+            agent.SetHarnessSession(harness, "account-session");
+            var loaded = JsonSerializer.Deserialize<Conversation>(JsonSerializer.Serialize(agent))!;
+            check(loaded.Provider == provider && loaded.HarnessSession(harness) == "account-session",
+                $"{provider} and its session survive reloading the conversation");
+            loaded.SetHarnessSession(harness, null);
+            check(loaded.HarnessSession(harness) is null && loaded.HarnessSessions[harness] == "proxy-session",
+                $"Clearing the {provider} session preserves the proxy session");
+        }
 
         // ---- Activity and approval descriptions ----
         JsonElement Input(string json) { using var d = JsonDocument.Parse(json); return d.RootElement.Clone(); }
@@ -58,6 +73,16 @@ internal static class ThisPcTests
             "Claude Code can only use the app-owned command tool");
         check(ThisPcAgent.ClaudeArguments("x", "s-1", Pc, mcpConfig) is var resumed &&
             resumed[resumed.IndexOf("--resume") + 1] == "s-1", "This PC sessions resume");
+        var accountArgs = ThisPcAgent.ClaudeArguments("--help", null, Pc, mcpConfig, usesAccount: true);
+        var settingsAt = accountArgs.IndexOf("--settings");
+        using (var settings = JsonDocument.Parse(accountArgs[settingsAt + 1]))
+        {
+            accountArgs.RemoveRange(settingsAt, 2);
+            check(accountArgs.SequenceEqual(args) && settings.RootElement.GetProperty("disableClaudeAiConnectors").GetBoolean()
+                && !settings.RootElement.GetProperty("syncClaudeAiPlugins").GetBoolean()
+                && !settings.RootElement.GetProperty("syncClaudeAiSkills").GetBoolean(),
+                "Claude account turns keep the command approval configuration and disable account integrations");
+        }
         const string init = """{"type":"system","subtype":"init","session_id":"turn-1","tools":["mcp__agent_s__pc_command","EndConversation"],"mcp_servers":[{"name":"agent_s","status":"connected"}]}""";
         check(!ThisPcAgent.HasUnexpectedClaudeTools(init), "The real startup event shape accepts the configured tools");
         foreach (var unexpected in new[] { "Bash", "Write", "mcp__other__command" })

@@ -12,15 +12,15 @@ internal static class ThisPcCodex
         [EnumeratorCancellation] CancellationToken token)
     {
         var root = Path.Combine(AppIdentity.LocalFolder, "codex-this-pc");
-        var profile = Path.Combine(root, owner.Provider.ToString());
+        bool usesAccount = owner.Provider == ModelProvider.CodexAccount;
+        var profile = ThisPcAccount.CodexProfile(owner.Provider);
         if (!Guid.TryParse(owner.Id, out var agentId)) throw new PrivateComputerException("The agent ID is invalid.");
         var work = Path.Combine(root, "work", agentId.ToString("N"));
         Directory.CreateDirectory(profile);
         Directory.CreateDirectory(work);
         var start = ThisPcRpc.StartInfo(executable, work, profile);
-        const string provider = "agent_s_this_pc";
+        string provider = usesAccount ? "openai" : "agent_s_this_pc";
         start.Environment["CODEX_HOME"] = profile;
-        start.Environment["AGENT_S_PROXY_KEY"] = key;
         foreach (var arg in new[]
         {
             "app-server", "--listen", "stdio://",
@@ -28,9 +28,20 @@ internal static class ThisPcCodex
             "--disable", "shell_tool", "--disable", "hooks", "--disable", "apps", "--disable", "plugins",
             "--disable", "remote_plugin", "--disable", "multi_agent_v2", "--disable", "code_mode",
             "--disable", "request_permissions_tool",
-            "-c", $"model_provider=\"{provider}\"",
-            "-c", $"model_providers.{provider}={{name=\"Agent S\",base_url=\"{modelUrl}/v1\",env_key=\"AGENT_S_PROXY_KEY\",wire_api=\"responses\",requires_openai_auth=false,supports_websockets=false}}",
         }) start.ArgumentList.Add(arg);
+        if (usesAccount)
+        {
+            foreach (var arg in ThisPcAccount.CodexOptions) start.ArgumentList.Add(arg);
+        }
+        else
+        {
+            start.Environment["AGENT_S_PROXY_KEY"] = key;
+            foreach (var arg in new[]
+            {
+                "-c", $"model_provider=\"{provider}\"",
+                "-c", $"model_providers.{provider}={{name=\"Agent S\",base_url=\"{modelUrl}/v1\",env_key=\"AGENT_S_PROXY_KEY\",wire_api=\"responses\",requires_openai_auth=false,supports_websockets=false}}",
+            }) start.ArgumentList.Add(arg);
+        }
         await using var rpc = new ThisPcRpc(start, "Codex");
         await rpc.Request("initialize", new
         {
@@ -41,8 +52,9 @@ internal static class ThisPcCodex
 
         var options = new Dictionary<string, object>
         {
-            ["model"] = model, ["modelProvider"] = provider, ["approvalPolicy"] = "never", ["sandbox"] = "read-only",
+            ["modelProvider"] = provider, ["approvalPolicy"] = "never", ["sandbox"] = "read-only",
         };
+        if (!usesAccount) options["model"] = model;
         JsonElement opened, thread;
         if (resume is not null)
         {
@@ -74,12 +86,14 @@ internal static class ThisPcCodex
             || opened.Get("sandbox").String("type") != "readOnly" || opened.Get("sandbox").Get("networkAccess").ValueKind != JsonValueKind.False)
             throw new PrivateComputerException("Codex could not start an isolated session. Update Codex and try again.");
 
-        var turn = await rpc.Request("turn/start", new
+        var turnOptions = new Dictionary<string, object>
         {
-            threadId, model, input = new[] { new { type = "text", text = prompt, text_elements = Array.Empty<object>() } },
-            environments = Array.Empty<object>(), approvalPolicy = "never",
-            sandboxPolicy = new { type = "readOnly", networkAccess = false },
-        }, token);
+            ["threadId"] = threadId, ["input"] = new[] { new { type = "text", text = prompt, text_elements = Array.Empty<object>() } },
+            ["environments"] = Array.Empty<object>(), ["approvalPolicy"] = "never",
+            ["sandboxPolicy"] = new { type = "readOnly", networkAccess = false },
+        };
+        if (!usesAccount) turnOptions["model"] = model;
+        var turn = await rpc.Request("turn/start", turnOptions, token);
         var turnId = turn.Get("turn").String("id") ?? throw new PrivateComputerException("Codex did not start a turn.");
         yield return new HarnessStarted(threadId!);
 

@@ -22,7 +22,7 @@ public static partial class HarnessErrors
         // An HTTP status near the start ("401: {…}", "402 {…}", "unexpected status 429 Too Many Requests: …").
         var status = Status().Match(text.Length > 60 ? text[..60] : text) is { Success: true } found ? int.Parse(found.Value) : (int?)null;
         var message = Message(text) ?? text;
-        string service = provider == ModelProvider.OpenRouter ? "OpenRouter" : "Ollama";
+        string service = provider.UsesAccount() ? harness : provider == ModelProvider.OpenRouter ? "OpenRouter" : "Ollama";
         bool Says(params string[] words) => words.Any(w => message.Contains(w, StringComparison.OrdinalIgnoreCase));
 
         if (provider == ModelProvider.OpenRouter)
@@ -40,6 +40,8 @@ public static partial class HarnessErrors
             if (status == 403 && Says("moderation", "flagged"))
                 return "OpenRouter's moderation blocked this request. Rephrase it, or choose another model.";
         }
+        if (provider.UsesAccount() && (status == 401 || Says("not logged in", "not authenticated")))
+            return $"Sign in to your {provider.AccountName()} in Agent Settings, then send again.";
         if (status == 429 || Says("rate limit", "rate-limit", "too many requests"))
             return $"{service} is limiting how fast requests can be sent. Wait a moment, then send again.";
         if (status is >= 500 and < 600)

@@ -70,6 +70,8 @@ public static class HarnessCommand
     public static string Build(PrivateHarness harness, string prompt, string? resume, string model,
         ModelProvider provider = ModelProvider.Ollama, string? apiKey = null)
     {
+        if (!ModelProviders.Choices(harness).Contains(provider))
+            throw new ArgumentException($"The provider does not support {harness.DisplayName()}.", nameof(provider));
         var key = apiKey ?? (provider == ModelProvider.OpenRouter ? throw new ArgumentException("OpenRouter needs the proxy token.", nameof(apiKey)) : "ollama");
         return harness switch
         {
@@ -82,7 +84,14 @@ public static class HarnessCommand
 
     private static string Claude(string prompt, string? resume, string model, ModelProvider provider, string key)
     {
-        string[] env =
+        bool usesAccount = provider == ModelProvider.ClaudeAccount;
+        string[] env = usesAccount
+        ? [
+            "ENABLE_CLAUDEAI_MCP_SERVERS=false",
+            "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
+            "CLAUDE_CODE_DISABLE_CLAUDE_MDS=1",
+        ]
+        :
         [
             $"ANTHROPIC_BASE_URL={Quote(provider == ModelProvider.OpenRouter ? OpenRouterUrl : OllamaUrl)}",
             $"ANTHROPIC_AUTH_TOKEN={Quote(key)}",
@@ -96,7 +105,7 @@ public static class HarnessCommand
         ];
         var args = new List<string>
         {
-            "claude", "-p", Quote(prompt),
+            "claude", "-p",
             "--output-format", "stream-json", "--verbose",
             "--permission-mode", "bypassPermissions",
             // A small request: our prompt and four tools instead of Claude Code's ~17K-token default.
@@ -105,23 +114,32 @@ public static class HarnessCommand
             "--disable-slash-commands",
             "--strict-mcp-config",
         };
+        if (usesAccount)
+            args.AddRange(["--no-chrome", "--setting-sources", "''", "--settings", Quote(ThisPcAgent.ClaudeAccountSettings)]);
+        else args.Insert(2, Quote(prompt));
         if (resume is not null) { args.Add("--resume"); args.Add(Quote(resume)); }
+        if (usesAccount) args.AddRange(["--", Quote(prompt)]);
         // A Codex/DeepSeek AGENTS.md would add stale instructions; this prompt is the whole brief.
-        return "cd ~/work && rm -f AGENTS.md && " + string.Join(' ', env.Concat(args)) + " </dev/null";
+        var profile = usesAccount ? SandboxAccount.Profile(provider) + "\n" : "";
+        return profile + "cd ~/work && rm -f AGENTS.md && " + string.Join(' ', env.Concat(args)) + " </dev/null";
     }
 
     private static string Codex(string prompt, string? resume, string model, ModelProvider provider, string key)
     {
         // Ollama through Codex's --oss provider; OpenRouter as a Responses-API provider pointed at the app's proxy.
-        string[] providerOptions = provider == ModelProvider.OpenRouter
-            ? ["-c", Quote("model_provider=\"saige\""),
-               "-c", Quote($"model_providers.saige={{name=\"OpenRouter via Agent S\",base_url=\"{OpenRouterUrl}/v1\",env_key=\"AGENT_S_PROXY_KEY\",wire_api=\"responses\"}}")]
-            : ["--oss", "--local-provider", "ollama"];
+        bool usesAccount = provider == ModelProvider.CodexAccount;
+        string[] providerOptions = provider switch
+        {
+            ModelProvider.CodexAccount => [SandboxAccount.CodexOptions],
+            ModelProvider.OpenRouter => ["-c", Quote("model_provider=\"saige\""),
+                "-c", Quote($"model_providers.saige={{name=\"OpenRouter via Agent S\",base_url=\"{OpenRouterUrl}/v1\",env_key=\"AGENT_S_PROXY_KEY\",wire_api=\"responses\"}}")],
+            _ => ["--oss", "--local-provider", "ollama"],
+        };
         var codex = new List<string> { "codex", "exec", "--json" };
         codex.AddRange(providerOptions);
+        if (!usesAccount) codex.AddRange(["-m", Quote(model)]);
         codex.AddRange(
         [
-            "-m", Quote(model),
             // In --oss mode web search goes to Ollama's cloud and tempts the model away from the screen.
             "-c", Quote("web_search=\"disabled\""),
             // The guest is the sandbox; Codex's own sandbox would also block the X display.
@@ -130,9 +148,12 @@ public static class HarnessCommand
         ]);
         // Options go before `resume`: `codex exec resume` rejects them after it.
         if (resume is not null) { codex.Add("resume"); codex.Add(Quote(resume)); }
+        if (usesAccount) codex.Add("--");
         codex.Add(Quote(prompt));
-        return $"cd ~/work && printf '%s\\n' {Quote(AgentInstructions.Text(PrivateHarness.Codex))} > AGENTS.md && "
-            + "CODEX_OSS_BASE_URL=" + Quote(OllamaUrl + "/v1") + " AGENT_S_PROXY_KEY=" + Quote(key) + " " + string.Join(' ', codex) + " </dev/null";
+        var profile = usesAccount ? SandboxAccount.Profile(provider) + "\n" : "";
+        var endpoint = usesAccount ? "" : $"CODEX_OSS_BASE_URL={Quote(OllamaUrl + "/v1")} AGENT_S_PROXY_KEY={Quote(key)} ";
+        return profile + $"cd ~/work && printf '%s\\n' {Quote(AgentInstructions.Text(PrivateHarness.Codex))} > AGENTS.md && "
+            + endpoint + string.Join(' ', codex) + " </dev/null";
     }
 
     /// <summary>The overlay on dsh's headless profile: the chosen model, and nothing sent to DeepSeek.</summary>
