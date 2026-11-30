@@ -83,50 +83,50 @@ public actor SharedCoreClient {
     private var stdinPipe: Pipe?
     private var stdoutPipe: Pipe?
     private var readBuffer = Data()
-    private var pendingContinuations: [UUID: CheckedContinuation<String, Error>] = [:]
+    private var pendingQueue: [CheckedContinuation<String, Error>] = []
+    private let binaryPath: String
 
     public init(binaryPath: String? = nil) {
-        let path = binaryPath ?? Bundle.main.path(forResource: "agents-core", ofType: nil) ?? "/usr/local/bin/agents-core"
-        if FileManager.default.fileExists(atPath: path) {
+        self.binaryPath = binaryPath ?? Bundle.main.path(forResource: "agents-core", ofType: nil) ?? "/usr/local/bin/agents-core"
+    }
+
+    public func start() throws {
+        guard process == nil || !(process?.isRunning ?? false) else { return }
+
+        if FileManager.default.fileExists(atPath: binaryPath) {
             let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: path)
+            proc.executableURL = URL(fileURLWithPath: binaryPath)
             let inPipe = Pipe()
             let outPipe = Pipe()
             proc.standardInput = inPipe
             proc.standardOutput = outPipe
             
+            proc.terminationHandler = { [weak self] _ in
+                Task { [weak self] in
+                    await self?.handleTermination()
+                }
+            }
+
+            outPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+                let data = handle.availableData
+                if data.isEmpty { return }
+                Task { [weak self] in
+                    await self?.appendData(data)
+                }
+            }
+
+            try proc.run()
             self.process = proc
             self.stdinPipe = inPipe
             self.stdoutPipe = outPipe
         }
     }
 
-    public func start() throws {
-        guard let proc = process, !proc.isRunning else { return }
-        guard let outPipe = stdoutPipe else { return }
-        
-        proc.terminationHandler = { [weak self] _ in
-            Task { [weak self] in
-                await self?.handleTermination()
-            }
-        }
-
-        outPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            if data.isEmpty { return }
-            Task { [weak self] in
-                await self?.appendData(data)
-            }
-        }
-
-        try proc.run()
-    }
-
     private func handleTermination() {
-        for (_, cont) in pendingContinuations {
+        while !pendingQueue.isEmpty {
+            let cont = pendingQueue.removeFirst()
             cont.resume(throwing: SharedCoreError.processNotRunning)
         }
-        pendingContinuations.removeAll()
     }
 
     private func appendData(_ data: Data) {
@@ -135,7 +135,8 @@ public actor SharedCoreClient {
             let lineData = readBuffer.subdata(in: 0..<newlineRange.lowerBound)
             readBuffer.removeSubrange(0..<newlineRange.upperBound)
             if let line = String(data: lineData, encoding: .utf8), !line.isEmpty {
-                if let firstKey = pendingContinuations.keys.first, let cont = pendingContinuations.removeValue(forKey: firstKey) {
+                if !pendingQueue.isEmpty {
+                    let cont = pendingQueue.removeFirst()
                     cont.resume(returning: line)
                 }
             }
@@ -185,48 +186,31 @@ public actor SharedCoreClient {
             throw SharedCoreError.encodingError
         }
 
-        let reqId = UUID()
-        return try await withTaskCancellationHandler {
-            try await withThrowingTaskGroup(of: String.self) { group in
-                group.addTask {
-                    try await withCheckedThrowingContinuation { continuation in
-                        Task {
-                            await self.registerContinuation(id: reqId, continuation: continuation)
-                            do {
-                                try stdin.write(contentsOf: writeData)
-                            } catch {
-                                continuation.resume(throwing: error)
-                            }
-                        }
-                    }
+        return try await withCheckedThrowingContinuation { continuation in
+            pendingQueue.append(continuation)
+            do {
+                try stdin.write(contentsOf: writeData)
+            } catch {
+                if let idx = pendingQueue.firstIndex(where: { _ in true }) {
+                    pendingQueue.remove(at: idx)
                 }
-                group.addTask {
-                    try await Task.sleep(nanoseconds: 5_000_000_000)
-                    throw SharedCoreError.timeout
-                }
-                let result = try await group.next()!
-                group.cancelAll()
-                return result
-            }
-        } onCancel: {
-            Task { [weak self] in
-                await self?.cancelRequest(id: reqId)
+                continuation.resume(throwing: error)
             }
         }
     }
 
-    private func registerContinuation(id: UUID, continuation: CheckedContinuation<String, Error>) {
-        pendingContinuations[id] = continuation
-    }
-
-    private func cancelRequest(id: UUID) {
-        if let cont = pendingContinuations.removeValue(forKey: id) {
-            cont.resume(throwing: SharedCoreError.timeout)
+    public func reset() {
+        stdoutPipe?.fileHandleForReading.readabilityHandler = nil
+        if let proc = process, proc.isRunning {
+            proc.terminate()
         }
+        process = nil
+        stdinPipe = nil
+        stdoutPipe = nil
+        handleTermination()
     }
 
     deinit {
-        stdoutPipe?.fileHandleForReading.readabilityHandler = nil
-        process?.terminate()
+        reset()
     }
 }
