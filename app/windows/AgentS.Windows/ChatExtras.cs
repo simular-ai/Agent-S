@@ -13,7 +13,7 @@ public sealed partial class MainWindow
         ConversationTarget.Sai => $"Sai · {(agent.ModelId is null or "auto" ? "auto" : models.FirstOrDefault(m => m.Id == agent.ModelId)?.Name ?? agent.ModelId)}",
         _ when agent.Provider.UsesAccount() => agent.Provider.AccountName(),
         ConversationTarget.ThisPc => $"{agent.ThisPcHarness.DisplayName()} · {ModelName(agent)}",
-        ConversationTarget.Box => $"Claude Code · {ModelName(agent)}",
+        ConversationTarget.Box => $"{agent.ThisPcHarness.DisplayName()} · {ModelName(agent)}",
         _ => $"{(agent.Harness is { } h && h.RunsInComputer() ? h.DisplayName() : "Agent S")} · {ModelName(agent)}",
     };
 
@@ -94,7 +94,7 @@ public sealed partial class MainWindow
     {
         Controls();
         _ = UpdateScreen();
-        if (running) return;
+        if (turns.Values.Any(t => t.Owner.Target == ConversationTarget.Private)) return;
         var waiting = followUps.FirstOrDefault(pair => pair.Key.Target == ConversationTarget.Private && conversations.Contains(pair.Key) && pair.Value.Items.Count > 0);
         if (waiting.Key is { } owner) { waiting.Value.Paused = false; SendNext(owner); }
     }
@@ -185,7 +185,7 @@ public sealed partial class MainWindow
     {
         (string Text, string? Action)? banner = null;
         ChatAccountState? account = null;
-        if (selected is { } agent && !(running && runOwner == agent))
+        if (selected is { } agent && !IsWorking(agent))
         {
             if (agent.Target == ConversationTarget.Private)
             {
@@ -265,7 +265,7 @@ public sealed partial class MainWindow
         boxScreen.Interval = TimeSpan.FromSeconds(5);
         boxScreen.Tick += async (_, _) =>
         {
-            if (!IsBox || !panelOpen || busy || boxState != "Running" || (running && runOwner == selected)) return;
+            if (!IsBox || !panelOpen || busy || boxState != "Running" || IsWorking(selected)) return;
             if (selected is not { } owner || BoxRunner.Client() is not { } box) return;
             try { if (await box.Screenshot(owner.BoxName) is { } png && selected == owner) await ShowPrivateScreen(png, ScreenKindFor(owner)!); }
             catch (Exception error) when (error is BoxException or TaskCanceledException or HttpRequestException) { }

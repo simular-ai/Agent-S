@@ -74,6 +74,33 @@ internal static class WslComputer
             outputLimit, TimeSpan.FromSeconds(20),
             "Could not reach the Private computer in WSL. Try Stop computer, then send again.", cancellation);
 
+    /// <summary>
+    /// Copies a turn's attached files into the computer, readable only by `agent`, and returns their paths there
+    /// (as on macOS). Each file goes through stdin as base64; nothing on Windows is shared with the guest.
+    /// </summary>
+    public static async Task<IReadOnlyList<string>> CopyIn(IReadOnlyList<string> files, CancellationToken cancellation)
+    {
+        var batch = ".agent-s-attachments-" + Guid.NewGuid().ToString("N");
+        var paths = new List<string>();
+        for (var index = 0; index < files.Count; index++)
+        {
+            var name = Path.GetFileName(files[index]);
+            var relative = $"{batch}/{index}/{name}";
+            var script = new StringBuilder()
+                .Append("set -e; umask 077; cd \"$HOME\"; mkdir -p -m 700 -- ").Append(Quote($"{batch}/{index}")).Append('\n')
+                .Append("set -C; base64 -d > ").Append(Quote(relative)).Append(" <<'AGENT_S_ATTACHMENT'\n")
+                .Append(Convert.ToBase64String(await File.ReadAllBytesAsync(files[index], cancellation), Base64FormattingOptions.InsertLineBreaks).Replace("\r\n", "\n"))
+                .Append("\nAGENT_S_ATTACHMENT\necho \"$HOME/\"").Append(Quote(relative)).Append('\n');
+            var (exit, output, _) = await Exec(AsAgent("/bin/bash", "-s"), TimeSpan.FromMinutes(2), cancellation, input: script.ToString());
+            var path = output.Trim().Split('\n').LastOrDefault()?.Trim();
+            if (exit != 0 || string.IsNullOrEmpty(path)) throw new PrivateComputerException($"Couldn't copy {name} into the Private computer.");
+            paths.Add(path);
+        }
+        return paths;
+    }
+
+    private static string Quote(string text) => "'" + text.Replace("'", @"'\''") + "'";
+
     /// <summary>Starts the guest desktop if it is not already answering.</summary>
     public static void LaunchDesktop()
     {

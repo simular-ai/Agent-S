@@ -21,10 +21,7 @@ public sealed partial class MainWindow : Window
     private SaiModel[] models = [];
     private SaiClient? client;
     private Conversation? selected;
-    private CancellationTokenSource? run;
-    private bool busy, running, stopRequested, stopped, allowClose, storageReady, closing;
-    private string turn = "";
-    private string? currentSession;
+    private bool busy, allowClose, storageReady, closing;
     private readonly Dictionary<Conversation, AgentRow> rows = [];
     private readonly Microsoft.UI.Xaml.Data.CollectionViewSource agentGroups = new() { IsSourceGrouped = true };
     private bool panelOpen, rebuilding, privateScreenShown, preferPrivate;
@@ -42,8 +39,6 @@ public sealed partial class MainWindow : Window
         ConversationTarget.Box => "box:" + (owner.BoxName ?? ""),
         _ => null,
     };
-    /// <summary>This PC: approve the rest of the current turn's actions without asking (reset every turn).</summary>
-    private bool approveRestOfTurn;
     private Uri? liveViewUri;
     private WebView2? liveView;
     private bool windowClosed;
@@ -74,7 +69,7 @@ public sealed partial class MainWindow : Window
         {
             windowClosed = true;
             updateTimer?.Stop();
-            run?.Cancel();
+            foreach (var active in turns.Values) active.Cancellation.Cancel();
             client?.Dispose();
             liveView?.Close();
         };
@@ -142,11 +137,15 @@ public sealed partial class MainWindow : Window
     }
     private async void DeleteAgentFromMenu(object sender, RoutedEventArgs e)
     {
-        if ((sender as FrameworkElement)?.Tag is not AgentRow row || busy || row.Conversation == runOwner) return;
+        if ((sender as FrameworkElement)?.Tag is not AgentRow row || busy || IsWorking(row.Conversation)) return;
         if (await Dialog($"Delete {row.Name}?", "This deletes the local conversation. It does not delete the computer or remote task history.", "Delete").ShowAsync() != ContentDialogResult.Primary) return;
         bool wasSelected = selected == row.Conversation;
         conversations.Remove(row.Conversation);
         ForgetMemory(row.Conversation);
+        // Its attached files go with it, as on macOS.
+        attachmentDrafts.Remove(row.Conversation);
+        try { Directory.Delete(ChatAttachments.FolderFor(AppIdentity.LocalFolder, row.Conversation.Id), recursive: true); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         if (activityOwner == row.Conversation) { HideActivity(); activityOwner = null; }
         if (wasSelected) { selected = null; Select(conversations.FirstOrDefault()); }
         await Persist();
@@ -206,7 +205,7 @@ public sealed partial class MainWindow : Window
             var item = new ToggleMenuFlyoutItem { Text = provider.DisplayName(), IsChecked = owner.Provider == provider };
             item.Click += async (_, _) =>
             {
-                if (owner == runOwner) return;
+                if (IsWorking(owner)) return;
                 owner.Provider = provider;
                 owner.ModelId = null;
                 Row(owner).Refresh(); UpdateBadges(); Controls(); await Persist();
@@ -232,16 +231,16 @@ public sealed partial class MainWindow : Window
             var openRouterChoices = ThisPcAgent.SuggestedOpenRouterModels.ToList();
             if (owner.Provider == ModelProvider.OpenRouter && owner.ModelId is { } current && !openRouterChoices.Contains(current)) openRouterChoices.Insert(0, current);
             if (Secrets.ReadOpenRouter() is not null) foreach (var id in openRouterChoices) AddChoice(ModelProvider.OpenRouter, id);
-            if (owner.Target == ConversationTarget.ThisPc)
+            if (owner.Target is ConversationTarget.ThisPc or ConversationTarget.Box)
             {
-                AddAccountChoice(owner.ThisPcHarness);
-                var harnessMenu = new MenuFlyoutSubItem { Text = "Harness", IsEnabled = owner != runOwner };
-                foreach (var harness in Harnesses.ThisPc)
+                if (owner.Target == ConversationTarget.ThisPc) AddAccountChoice(owner.ThisPcHarness);
+                var harnessMenu = new MenuFlyoutSubItem { Text = "Harness", IsEnabled = !IsWorking(owner) };
+                foreach (var harness in HarnessRules.Runnable(owner.Target))
                 {
                     var item = new ToggleMenuFlyoutItem { Text = harness.DisplayName(), IsChecked = owner.ThisPcHarness == harness };
                     item.Click += async (_, _) =>
                     {
-                        if (owner == runOwner) return;
+                        if (IsWorking(owner)) return;
                         owner.Harness = harness;
                         if (!ModelProviders.Choices(harness).Contains(owner.Provider)) owner.Provider = ModelProvider.Ollama;
                         Row(owner).Refresh(); UpdateBadges(); Controls(); await Persist();
@@ -295,7 +294,7 @@ public sealed partial class MainWindow : Window
             AddAccountChoice(owner.Harness ?? PrivateHarness.AgentS);
             menu.Items.Add(new MenuFlyoutSeparator());
             menu.Items.Add(new MenuFlyoutItem { Text = "Harness", IsEnabled = false });
-            foreach (var harness in Harnesses.All)
+            foreach (var harness in (PrivateHarness[])[.. HarnessRules.Runnable(ConversationTarget.Private), PrivateHarness.AgentS])
             {
                 var item = new ToggleMenuFlyoutItem { Text = harness.DisplayName(), IsChecked = (owner.Harness ?? PrivateHarness.AgentS) == harness };
                 item.Click += async (_, _) =>
@@ -310,26 +309,29 @@ public sealed partial class MainWindow : Window
         AddBrowse(); menu.ShowAt(ModelPill);
     }
 
-    private bool HasDraft => !string.IsNullOrWhiteSpace(Composer.Text);
+    private bool HasDraft => !string.IsNullOrWhiteSpace(Composer.Text) || (selected is not null && DraftFiles(selected).Count > 0);
 
     private void Controls()
     {
         // As on macOS, agents stay selectable and the composer stays usable while a turn runs.
-        bool mine = running && runOwner is not null && runOwner == selected;
+        bool mine = IsWorking(selected);
+        // The agent working on the selected agent's computer (itself or another): a message waits for it.
+        var waitFor = selected is null ? null : Blocking(selected);
+        bool computerBusy = waitFor is not null;
         Agents.IsEnabled = AccountsButton.IsEnabled = !busy;
         NewAgentButton.IsEnabled = !busy && storageReady;
         Composer.IsEnabled = !busy && selected is not null;
         bool hasDraft = HasDraft;
         // One button: Stop while this agent works and the draft is empty, otherwise Send (a follow-up while running).
         bool showStop = mine && !hasDraft;
-        StopButton.IsEnabled = showStop && !stopRequested;
+        StopButton.IsEnabled = showStop && TurnOf(selected)?.StopRequested != true;
         SendButton.Visibility = showStop ? Visibility.Collapsed : Visibility.Visible;
         StopButton.Visibility = showStop ? Visibility.Visible : Visibility.Collapsed;
-        ToolTipService.SetToolTip(SendButton, running ? "Queue this follow-up (Enter)" : "Send (Enter)");
+        ToolTipService.SetToolTip(SendButton, computerBusy ? "Queue this follow-up (Enter)" : "Send (Enter)");
         RefreshWorkingRow(Chat);
         FloatingChatButton.Visibility = IsThisPc ? Visibility.Visible : Visibility.Collapsed;
         if (activityVisible) RefreshActivity();
-        foreach (var conversation in conversations) Row(conversation).Working = running && runOwner == conversation;
+        foreach (var conversation in conversations) Row(conversation).Working = IsWorking(conversation);
 
         // Model pill: "{harness} · {model}" with where it runs, as on macOS. Switch after the answer.
         ModelPill.IsEnabled = selected is not null && !busy && !mine;
@@ -341,10 +343,11 @@ public sealed partial class MainWindow : Window
             _ => "",                            // cloud
         };
         ModelPillText.Text = selected is null ? "No agent selected" : PillText(selected);
+        UpdateApproval();
         Composer.PlaceholderText = selected is null ? "Create an agent to start…"
-            : mine && stopRequested ? "Stopping the current turn…"
+            : mine && TurnOf(selected)?.StopRequested == true ? "Stopping the current turn…"
             : mine ? "Queue a follow-up…"
-            : running && runOwner is { } other ? $"Queue a message for when {other.Name} finishes…"
+            : waitFor is { Owner: var other } ? $"Queue a message for when {other.Name} finishes…"
             : selected.Target switch
             {
                 ConversationTarget.Sai => $"Ask {selected.Name} to do something on {CurrentComputer?.Name ?? "its computer"}…",
@@ -354,6 +357,7 @@ public sealed partial class MainWindow : Window
             };
         UpdateEmptyChat();
         RenderQueue();
+        RenderAttachments();
         UpdateStatusBanner();
 
         // Computer header and actions.
@@ -367,17 +371,17 @@ public sealed partial class MainWindow : Window
         MoreButton.IsEnabled = selected is not null;
         ComputerName.Text = selected is null ? "No computer" : IsPrivate ? "Private computer" : CurrentComputer?.Name ?? "Sai computer";
         bool online = IsPrivate ? privateScreenShown : CurrentComputer?.Online == true;
-        ComputerState.Text = selected is null ? "" : running ? "Working…" : IsPrivate
+        ComputerState.Text = selected is null ? "" : computerBusy ? "Working…" : IsPrivate
             ? PrivateComputer.IsConfigured ? privateScreenShown ? "Running on this PC" : "Off · starts with the next task" : "Not set up"
             : CurrentComputer?.Availability ?? (client is null ? "Connect Sai in Accounts" : "Unavailable");
-        StatusDot.Fill = new Microsoft.UI.Xaml.Media.SolidColorBrush(online || running
+        StatusDot.Fill = new Microsoft.UI.Xaml.Media.SolidColorBrush(online || computerBusy
             ? global::Windows.UI.Color.FromArgb(255, 52, 199, 89) : global::Windows.UI.Color.FromArgb(255, 154, 154, 154));
         if (IsThisPc)
         {
             // The agent works on this desktop; there's no separate computer to start, stop or reset.
             ScreenButton.IsEnabled = WakeButton.IsEnabled = RefreshButton.IsEnabled = false;
             ComputerName.Text = "This PC";
-            ComputerState.Text = running ? "Working… it asks before each action" : "Your apps and files";
+            ComputerState.Text = computerBusy ? "Working… it asks before each action" : "Your apps and files";
         }
         if (IsBox && selected is not null)
         {
@@ -388,8 +392,8 @@ public sealed partial class MainWindow : Window
             WakeButton.Text = "Wake box"; WakeButton.IsEnabled = !busy && hasBox;
             RefreshButton.Text = "Refresh screen"; RefreshButton.IsEnabled = !busy && hasBox;
             ComputerName.Text = selected.BoxName ?? "Simular Box";
-            ComputerState.Text = !hasBox ? "Add your Box key in Accounts" : running ? "Working…" : boxState ?? "Simular Box";
-            StatusDot.Fill = new Microsoft.UI.Xaml.Media.SolidColorBrush(running || boxState is "Running"
+            ComputerState.Text = !hasBox ? "Add your Box key in Accounts" : computerBusy ? "Working…" : boxState ?? "Simular Box";
+            StatusDot.Fill = new Microsoft.UI.Xaml.Media.SolidColorBrush(computerBusy || boxState is "Running"
                 ? global::Windows.UI.Color.FromArgb(255, 52, 199, 89) : global::Windows.UI.Color.FromArgb(255, 154, 154, 154));
         }
         UpdatePlaceholder();
@@ -472,7 +476,7 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception error) when (error is BoxException or TaskCanceledException or HttpRequestException)
         {
-            if (selected == owner && !running) { boxState = null; Show(Describe(error)); }
+            if (selected == owner && !IsWorking(owner)) { boxState = null; Show(Describe(error)); }
         }
         Controls();
     }
@@ -565,7 +569,8 @@ public sealed partial class MainWindow : Window
     {
         if (IsBox) { await RefreshBoxScreen(); return; }
         if (!IsPrivate) { await Refresh(); await UpdateScreen(); return; }
-        if (busy || running) { if (running) Show("Wait for the current turn to finish, or stop it first."); return; }
+        bool privateBusy = turns.Values.Any(t => t.Owner.Target == ConversationTarget.Private);
+        if (busy || privateBusy) { if (privateBusy) Show("Wait for the Private computer's turn to finish, or stop it first."); return; }
         var dialog = Dialog("Reset the Private computer?",
             "This erases guest changes since setup. Conversation history on Windows is kept.", "Reset computer");
         if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
@@ -627,7 +632,7 @@ public sealed partial class MainWindow : Window
         var cloudOption = Option("TargetCloud", "Cloud · Sai computer",
             "Works on a computer in your Sai account. Nothing to install.");
         var boxOption = Option("TargetBox", "Cloud · Simular Box",
-            "Works on your Simular Box, a cloud Ubuntu desktop. Claude Code drives it from this PC.");
+            "Works on your Simular Box, a cloud Ubuntu desktop. Claude Code, Codex or DeepSeek drives it from this PC.");
         var target = new RadioButtons { Header = "Where should it work?" };
         target.Items.Add(privateOption); target.Items.Add(pcOption); target.Items.Add(cloudOption); target.Items.Add(boxOption);
         target.SelectedIndex = preferPc ? PcMode : startCloud ? CloudMode : PrivateMode;
@@ -691,7 +696,7 @@ public sealed partial class MainWindow : Window
         };
         Id(localModel, "PrivateModel");
         // Like macOS: Claude Code, Codex or DeepSeek run inside the Private computer; Agent S is the built-in loop.
-        var harnessChoices = HarnessRunner.Supported || !privateReady ? Harnesses.All : [PrivateHarness.AgentS];
+        PrivateHarness[] harnessChoices = HarnessRunner.Supported || !privateReady ? [.. HarnessRules.Runnable(ConversationTarget.Private), PrivateHarness.AgentS] : [PrivateHarness.AgentS];
         var localHarness = new ComboBox
         {
             Header = "Harness", HorizontalAlignment = HorizontalAlignment.Stretch, Visibility = Visibility.Collapsed,
@@ -762,14 +767,15 @@ public sealed partial class MainWindow : Window
         cloud.Children.Add(keyPanel); cloud.Children.Add(loading); cloud.Children.Add(cloudNotice); cloud.Children.Add(choices);
 
         // ---- This PC harness selection and the model providers shared with Box ----
-        var claudePath = ThisPcRunner.FindClaude();
+        // This PC and Box offer the same harnesses (app/shared/src/harnesses.rs).
+        var desktopHarnesses = HarnessRules.Runnable(ConversationTarget.ThisPc);
         var pcHarness = new ComboBox
         {
             Header = "Harness", HorizontalAlignment = HorizontalAlignment.Stretch,
-            ItemsSource = Harnesses.ThisPc.Select(h => h.DisplayName()).ToArray(), SelectedIndex = 0,
+            ItemsSource = desktopHarnesses.Select(h => h.DisplayName()).ToArray(), SelectedIndex = 0,
         };
         Id(pcHarness, "PcHarness");
-        PrivateHarness SelectedPcHarness() => Harnesses.ThisPc[Math.Max(0, pcHarness.SelectedIndex)];
+        PrivateHarness SelectedPcHarness() => desktopHarnesses[Math.Max(0, pcHarness.SelectedIndex)];
         string[] openRouterModels = ThisPcAgent.SuggestedOpenRouterModels;
         var pcNotice = new InfoBar { IsClosable = false, Severity = InfoBarSeverity.Warning };
         var pcInstall = new HyperlinkButton { Content = "How to install Claude Code", NavigateUri = ThisPcRunner.ClaudeSetup };
@@ -795,7 +801,7 @@ public sealed partial class MainWindow : Window
         openRouterPanel.Children.Add(openRouterKey); openRouterPanel.Children.Add(openRouterActions);
         var desktop = new StackPanel { Spacing = 12 };
         const string pcNote = "Harness: Claude Code, installed on this PC. Agent S uses its own Claude Code profile, and asks you before every command, click or file change. Looking (a screenshot or a window's contents) runs without asking.";
-        const string boxNote = "Harness: Claude Code, installed on this PC, with no tools on this PC: it works only through your Box's tools (browser, desktop, shell and files on the Box).";
+        const string boxNote = "Harness: Claude Code, Codex or DeepSeek, installed on this PC, with no tools on this PC: it works only through your Box's tools (browser, desktop, shell and files on the Box).";
         var desktopNote = Note(pcNote);
         desktop.Children.Add(desktopNote);
         desktop.Children.Add(pcHarness); desktop.Children.Add(pcNotice); desktop.Children.Add(pcProvider);
@@ -843,10 +849,10 @@ public sealed partial class MainWindow : Window
             local.Visibility = mode == PrivateMode ? Visibility.Visible : Visibility.Collapsed;
             desktop.Visibility = mode is PcMode or BoxMode ? Visibility.Visible : Visibility.Collapsed;
             desktopNote.Text = mode == BoxMode ? boxNote : pcNote;
-            pcHarness.Visibility = mode == PcMode ? Visibility.Visible : Visibility.Collapsed;
-            var chosenHarness = mode == PcMode ? SelectedPcHarness() : PrivateHarness.ClaudeCode;
+            pcHarness.Visibility = mode is PcMode or BoxMode ? Visibility.Visible : Visibility.Collapsed;
+            var chosenHarness = SelectedPcHarness();
             string? missing = mode == PcMode ? ThisPcRunner.Missing(chosenHarness)
-                : mode == BoxMode && claudePath is null ? "Install Claude Code on this PC." : null;
+                : mode == BoxMode ? BoxRunner.Missing(chosenHarness) : null;
             pcNotice.Message = missing ?? "";
             pcNotice.IsOpen = missing is not null;
             pcInstall.Content = chosenHarness == PrivateHarness.DeepSeek ? "DeepSeek setup instructions" : $"Install {chosenHarness.DisplayName()}";
@@ -1171,7 +1177,7 @@ public sealed partial class MainWindow : Window
             if (pcChoice == "") return;
             conversation.Target = Mode() == BoxMode ? ConversationTarget.Box : ConversationTarget.ThisPc;
             if (Mode() == BoxMode && boxName.Text.Trim() is { Length: > 0 } chosenBox) conversation.BoxName = chosenBox;
-            conversation.Harness = Mode() == PcMode ? SelectedPcHarness() : PrivateHarness.ClaudeCode;
+            conversation.Harness = SelectedPcHarness();
             conversation.Provider = SelectedProvider(pcProvider);
             conversation.ModelId = pcChoice;
         }
@@ -1233,7 +1239,7 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>A group shows a spinner only for the selected agent's running turn, and only the newest group.</summary>
-    private bool GroupRunning(ChatSurface surface, ActivityGroup group) => running && runOwner == surface.Owner() && group == surface.OpenGroup;
+    private bool GroupRunning(ChatSurface surface, ActivityGroup group) => IsWorking(surface.Owner()) && group == surface.OpenGroup;
 
     private void Draw(ChatEntry entry) => Draw(entry, Chat);
 
@@ -1241,7 +1247,7 @@ public sealed partial class MainWindow : Window
     /// which shows its own spinner.</summary>
     private void RefreshWorkingRow(ChatSurface surface)
     {
-        if (surface == Chat) WorkingChip.Visibility = running && runOwner is not null && runOwner == selected && Chat.OpenGroup is null ? Visibility.Visible : Visibility.Collapsed;
+        if (surface == Chat) WorkingChip.Visibility = IsWorking(selected) && Chat.OpenGroup is null ? Visibility.Visible : Visibility.Collapsed;
         else if (surface == activityChat) RefreshActivity();
     }
 
@@ -1280,7 +1286,7 @@ public sealed partial class MainWindow : Window
                 text.Foreground = Theme("BubbleForeground");
                 element = PromptRow(text, new Border
                 {
-                    Child = text, Background = Theme("BubbleBackground"), CornerRadius = new CornerRadius(compact ? 16 : 20),
+                    Child = WithAttachments(text, entry), Background = Theme("BubbleBackground"), CornerRadius = new CornerRadius(compact ? 16 : 20),
                     Padding = compact ? new Thickness(14, 8, 14, 8) : new Thickness(18, 10, 18, 10), HorizontalAlignment = HorizontalAlignment.Right, MaxWidth = compact ? 300 : 560,
                 });
                 break;
@@ -1342,7 +1348,7 @@ public sealed partial class MainWindow : Window
             deny.Click += (_, _) => Answer(false, "Denied.");
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(allow, "ApproveStep");
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(deny, "DenyStep");
-            buttons.Children.Add(allow); buttons.Children.Add(allowRest); buttons.Children.Add(deny);
+            buttons.Children.Add(allow); if (!entry.StartsTask) buttons.Children.Add(allowRest); buttons.Children.Add(deny);
             panel.Children.Add(buttons);
             surface.Approvals[entry.Id] = buttons;
         }
@@ -1425,17 +1431,17 @@ public sealed partial class MainWindow : Window
         switch (type)
         {
             case "data-session":
-                owner.SessionId = currentSession = Str(data, "sessionId");
-                if (stopRequested) await Stop(owner);
+                owner.SessionId = Str(data, "sessionId");
+                if (TurnOf(owner) is { } current) { current.Session = owner.SessionId; if (current.StopRequested) await Stop(owner); }
                 break;
             case "text-delta":
-                var id = turn + "/text/" + Str(value, "id");
+                var id = TurnId(owner) + "/text/" + Str(value, "id");
                 var text = owner.Entries.FirstOrDefault(entry => entry.Id == id);
                 if (text is null) { text = new ChatEntry { Id = id }; Add(owner, text); }
                 text.Text += Str(value, "delta"); Change(text);
                 break;
             case "tool-input-start": case "tool-input-available":
-                var toolId = turn + "/tool/" + Str(value, "toolCallId");
+                var toolId = TurnId(owner) + "/tool/" + Str(value, "toolCallId");
                 var tool = owner.Entries.FirstOrDefault(entry => entry.Id == toolId);
                 var hasInput = value.TryGetProperty("input", out var input);
                 if (tool is null) { tool = new ChatEntry { Id = toolId, Role = "Activity", Tool = Str(value, "toolName") ?? "tool" }; Add(owner, tool); }
@@ -1447,7 +1453,7 @@ public sealed partial class MainWindow : Window
                 if (progress is not null) { progress.Output = HarnessStream.Clip((progress.Output is null ? "" : progress.Output + "\n") + Str(data, "text")); Change(progress); }
                 break;
             case "tool-output-available":
-                if (owner.Entries.FirstOrDefault(entry => entry.Id == turn + "/tool/" + Str(value, "toolCallId")) is { } finished)
+                if (owner.Entries.FirstOrDefault(entry => entry.Id == TurnId(owner) + "/tool/" + Str(value, "toolCallId")) is { } finished)
                 {
                     finished.Done = true;
                     if (value.TryGetProperty("output", out var output))
@@ -1456,7 +1462,7 @@ public sealed partial class MainWindow : Window
                 }
                 break;
             case "tool-output-error":
-                if (owner.Entries.FirstOrDefault(entry => entry.Id == turn + "/tool/" + Str(value, "toolCallId")) is { } failedStep)
+                if (owner.Entries.FirstOrDefault(entry => entry.Id == TurnId(owner) + "/tool/" + Str(value, "toolCallId")) is { } failedStep)
                 { failedStep.Failed = true; failedStep.Output = Str(value, "errorText") ?? "The action failed."; Change(failedStep); }
                 else Add(owner, new ChatEntry { Role = "Error", Text = Str(value, "errorText") ?? "An action failed." });
                 break;
@@ -1473,12 +1479,27 @@ public sealed partial class MainWindow : Window
 
     private void Send(object sender, RoutedEventArgs e)
     {
-        if (busy || selected is null || string.IsNullOrWhiteSpace(Composer.Text)) return;
+        if (busy || selected is null) return;
         var owner = selected;
+        var files = DraftFiles(owner);
+        if (string.IsNullOrWhiteSpace(Composer.Text) && files.Count == 0) return;
         var message = Composer.Text.Trim();
+        if (files.Count > 0)
+        {
+            // As on macOS, attachments go with a message that starts now; they aren't queued.
+            if (!CanAttach(owner)) { Show("This agent can't receive file attachments."); return; }
+            if (Blocking(owner) is not null || (owner.Target == ConversationTarget.Private && !PrivateComputer.IsConfigured && PrivateSetupRunning))
+            { Show("Send attachments when the current task finishes."); return; }
+            if (!CanRun(owner)) return;
+            Composer.Text = "";
+            var attached = files.ToArray();
+            files.Clear(); attachmentError = null; RenderAttachments();
+            _ = RunTurn(owner, message, attached);
+            return;
+        }
         // While a turn runs, a message becomes a follow-up, as on macOS ("Queue a follow-up…"). A Private agent's
         // message also waits while its computer is still being set up, and sends when setup finishes.
-        if (running || (owner.Target == ConversationTarget.Private && !PrivateComputer.IsConfigured && PrivateSetupRunning))
+        if (Blocking(owner) is not null || (owner.Target == ConversationTarget.Private && !PrivateComputer.IsConfigured && PrivateSetupRunning))
         {
             Composer.Text = "";
             Enqueue(owner, message);
@@ -1502,14 +1523,10 @@ public sealed partial class MainWindow : Window
         return GetChatAccountState(owner) is not { SignedIn: false };
     }
 
-    /// <summary>The agent whose turn is running (one at a time); null when idle.</summary>
-    private Conversation? runOwner;
     private readonly Dictionary<Conversation, string> drafts = [];
-    /// <summary>The running turn's own message, recorded as the source of notes it changes.</summary>
-    private string currentUserEntryId = "";
 
     /// <returns>True when the turn finished on its own; false when it failed or was stopped.</returns>
-    private async Task<bool> RunTurn(Conversation owner, string message)
+    private async Task<bool> RunTurn(Conversation owner, string message, IReadOnlyList<string>? attachments = null)
     {
         bool local = owner.Target == ConversationTarget.Private;
         bool pc = owner.Target == ConversationTarget.ThisPc;
@@ -1517,36 +1534,55 @@ public sealed partial class MainWindow : Window
         bool succeeded = false;
         var history = owner.Entries.Where(entry => entry.Role is "You" or "Agent").TakeLast(12)
             .Select(entry => new PrivateMessage(entry.Role == "You" ? "user" : "assistant", entry.Text)).ToArray();
-        running = true; runOwner = owner; stopped = stopRequested = false; Notice.IsOpen = false;
-        currentSession = null;
-        var cancellation = new CancellationTokenSource();
-        turn = Guid.NewGuid().ToString("N"); run = cancellation; Controls();
+        var current = new AgentTurn(owner);
+        turns[owner] = current; Notice.IsOpen = false;
+        var cancellation = current.Cancellation;
+        Controls();
         var userEntry = new ChatEntry { Role = "You", Text = message };
-        currentUserEntryId = userEntry.Id;
+        current.UserEntryId = userEntry.Id;
+        if (attachments is { Count: > 0 }) userEntry.Attachments = attachments.Select(Path.GetFileName).OfType<string>().ToList();
+        // The files go to the agent's computer; the message tells it where they are.
+        ChatAttachments? staged = null;
+        var prompt = message;
         Add(owner, userEntry);
         DispatcherQueue.TryEnqueue(() => Transcript.ChangeView(null, Transcript.ScrollableHeight, null, true));
         try
         {
             await Persist();
-            if (pc)
+            // "Ask for approval" (as on macOS): Box and Private turns confirm before they start.
+            if (attachments is { Count: > 0 })
             {
-                await RunThisPc(owner, message, cancellation.Token);
+                staged = ChatAttachments.Stage(attachments, AppIdentity.LocalFolder, owner.Id, HarnessRules.MaxAttachmentBytes(owner.Target));
+                if (pc) prompt = await ChatAttachments.Prompt(App.Core, message, staged.Files.Select(f => f.Replace(Path.DirectorySeparatorChar, '/')).ToList(), cancellation.Token);
+            }
+            bool allowed = !(onBox || local) || await ApproveTaskStart(owner, onBox ? $"Start this task on {owner.BoxName ?? "your Simular Box"}?"
+                    : "Allow this run to use the Private computer?", cancellation.Token);
+            if (allowed && local && staged is not null)
+            {
+                if (!HarnessRunner.Supported) throw new PrivateComputerException("Attachments need the WSL Private computer.");
+                prompt = await ChatAttachments.Prompt(App.Core, message, await WslComputer.CopyIn(staged.Files, cancellation.Token), cancellation.Token);
+            }
+            if (!allowed)
+                current.Stopped = true; // Denied: nothing ran.
+            else if (pc)
+            {
+                await RunThisPc(owner, prompt, cancellation.Token);
             }
             else if (onBox)
             {
-                if (!panelOpen) TogglePanel(this, new RoutedEventArgs());
-                await RunBox(owner, message, cancellation.Token);
+                if (!panelOpen && owner == selected) TogglePanel(this, new RoutedEventArgs());
+                await RunBox(owner, prompt, cancellation.Token);
             }
             else if (local && (owner.Harness ?? PrivateHarness.AgentS) is var harness && harness.RunsInComputer())
             {
-                if (!panelOpen) TogglePanel(this, new RoutedEventArgs());
-                await RunHarness(owner, harness, message, cancellation.Token);
+                if (!panelOpen && owner == selected) TogglePanel(this, new RoutedEventArgs());
+                await RunHarness(owner, harness, prompt, cancellation.Token);
             }
             else if (local)
             {
                 var computer = new PrivateComputer();
                 using var agent = new LocalAgent();
-                if (!panelOpen) TogglePanel(this, new RoutedEventArgs());
+                if (!panelOpen && owner == selected) TogglePanel(this, new RoutedEventArgs());
                 Controls();
                 await computer.Start(cancellation.Token);
                 // OpenRouter goes through the app's key-holding proxy (ZDR applies); Ollama stays on this PC.
@@ -1555,10 +1591,10 @@ public sealed partial class MainWindow : Window
                 {
                     if (Secrets.ReadOpenRouter() is null) throw new PrivateComputerException("Add your OpenRouter key in Accounts, then send again.");
                     var proxy = ThisPcRunner.OpenRouterProxy();
-                    turn = agent.RunOpenRouter(message, owner.ModelId ?? ThisPcAgent.SuggestedOpenRouterModels[0], history, computer,
+                    turn = agent.RunOpenRouter(prompt, owner.ModelId ?? ThisPcAgent.SuggestedOpenRouterModels[0], history, computer,
                         (new Uri(proxy.BaseUrl + "/"), proxy.Token), cancellation.Token);
                 }
-                else turn = agent.Run(message, owner.ModelId ?? OllamaSetup.DefaultModel, history, computer, cancellation.Token);
+                else turn = agent.Run(prompt, owner.ModelId ?? OllamaSetup.DefaultModel, history, computer, cancellation.Token);
                 await foreach (var progress in turn)
                 {
                     if (progress.Screenshot is { } screenshot) await ShowPrivateScreen(screenshot);
@@ -1570,14 +1606,16 @@ public sealed partial class MainWindow : Window
             }
             else
             {
-                await foreach (var value in client!.Run(message, owner.ComputerId, owner.SessionId, owner.ModelId, cancellation.Token))
+                var uploads = staged is null ? null : await client!.UploadAttachments(staged.Files, cancellation.Token);
+                await foreach (var value in client!.Run(string.IsNullOrWhiteSpace(message) ? ChatAttachments.Review : message, owner.ComputerId, owner.SessionId,
+                    owner.ModelId, cancellation.Token, autonomous: AutoApproves(owner), attachments: uploads))
                     await Apply(owner, value);
-                if (stopRequested && !stopped) Show("The stream ended without confirming that the remote task stopped.");
+                if (current.StopRequested && !current.Stopped) Show("The stream ended without confirming that the remote task stopped.");
             }
-            succeeded = !stopped && !stopRequested;
+            succeeded = !current.Stopped && !current.StopRequested;
         }
-        catch (OperationCanceledException) when (stopped)
-        { Show(local ? "Private turn stopped." : pc ? "Stopped. Nothing else runs on this PC." : onBox ? "Stopped. Claude Code was closed; a Box action already sent may still finish." : "Sai confirmed the stop request.", false); }
+        catch (OperationCanceledException) when (current.Stopped)
+        { Show(local ? "Private turn stopped." : pc ? "Stopped. Nothing else runs on this PC." : onBox ? "Stopped. The harness was closed; a Box action already sent may still finish." : "Sai confirmed the stop request.", false); }
         catch (Exception error) { Error(error); }
         finally
         {
@@ -1586,14 +1624,15 @@ public sealed partial class MainWindow : Window
             {
                 entry.Answered = true; entry.LocalAnswer!(false); entry.Text += "\nNot run: the turn ended."; Change(entry);
             }
-            pcTurnOwner = null; approveRestOfTurn = false;
             foreach (var entry in owner.Entries.Where(entry => entry.ApprovalId is not null && !entry.Answered))
             {
                 entry.Answered = true; entry.Text += "\nTurn ended. Check pending approvals in Sai."; Change(entry);
             }
-            foreach (var controls in Surfaces.SelectMany(s => s.Approvals.Values)) SetButtonsEnabled(controls, false);
+            foreach (var controls in Surfaces.Where(s => s.Owner() == owner).SelectMany(s => s.Approvals.Values)) SetButtonsEnabled(controls, false);
             // Steps that never finished stay "unfinished"; the group's spinner stops.
-            run = null; running = false; runOwner = null; cancellation.Dispose();
+            turns.Remove(owner); cancellation.Dispose();
+            // As on macOS, This PC keeps the copies after a finished turn (the agent may come back to them).
+            if (staged is not null && !(pc && succeeded)) staged.Discard();
             foreach (var group in Surfaces.SelectMany(s => s.Groups.Values).Distinct()) group.Refresh();
             Row(owner).Working = false;
             Controls();
@@ -1607,8 +1646,8 @@ public sealed partial class MainWindow : Window
     /// <summary>One turn on this PC through the selected harness and the app's approval gate.</summary>
     private async Task RunThisPc(Conversation owner, string message, CancellationToken token)
     {
+        var timing = new TurnTiming();
         var harness = owner.ThisPcHarness;
-        pcTurnOwner = owner; approveRestOfTurn = false;
         if (owner.Provider.UsesAccount())
         {
             if (ThisPcRunner.Missing(harness) is { } missing) throw new PrivateComputerException(missing);
@@ -1620,12 +1659,13 @@ public sealed partial class MainWindow : Window
         var calls = new Dictionary<string, (ChatEntry Entry, bool Screenshot)>();
         var resume = owner.HarnessSession(harness);
         bool started = false, reportedError = false, finished = false;
-        var memory = BeginMemory(owner, message, currentUserEntryId);
+        var memory = BeginMemory(owner, message, TurnOf(owner)!.UserEntryId); timing.Mark("prompt");
         try
         {
             await foreach (var raw in ThisPcRunner.Run(owner, memory.Prompt, resume, model, Decide, token))
             foreach (var item in memory.Consume(raw))
             {
+                timing.Observe(item);
                 if (item is HarnessFinished { IsError: false }) finished = true;
                 switch (item)
                 {
@@ -1648,7 +1688,7 @@ public sealed partial class MainWindow : Window
                         }
                         break;
                     case HarnessUsage used:
-                        usage = used; UpdateContext(); break;
+                        if (owner == selected) { usage = used; UpdateContext(); } break;
                     case HarnessFinished { IsError: true } end when !reportedError:
                         reportedError = true;
                         Add(owner, new ChatEntry { Role = "Error", Text = HarnessErrors.Friendly(end.Result, harness.DisplayName(), owner.Provider) }); break;
@@ -1660,30 +1700,33 @@ public sealed partial class MainWindow : Window
             owner.SetHarnessSession(harness, null);
             throw new PrivateComputerException($"{harness.DisplayName()} could not continue its earlier session. Send the message again to start a new one.");
         }
-        finally { FinishMemory(owner, memory, finished && !reportedError && !token.IsCancellationRequested); }
+        finally { FinishMemory(owner, memory, finished && !reportedError && !token.IsCancellationRequested); timing.Save(AppIdentity.LocalFolder, $"this-pc {harness} {owner.Provider} {model}"); }
     }
 
-    /// <summary>One Claude Code turn on a Simular Box, through Box's tools only, as on macOS.</summary>
+    /// <summary>One turn on a Simular Box with the agent's harness, through Box's tools only, as on macOS.</summary>
     private async Task RunBox(Conversation owner, string message, CancellationToken token)
     {
+        var timing = new TurnTiming();
+        var harness = owner.ThisPcHarness;
         var model = owner.ModelId ?? "gemma4";
-        Add(owner, new ChatEntry { Role = "Activity", Text = $"Claude Code · {(owner.Provider == ModelProvider.OpenRouter ? "OpenRouter · " : "")}{model} · {owner.BoxName ?? "Simular Box"}" });
+        Add(owner, new ChatEntry { Role = "Activity", Text = $"{harness.DisplayName()} · {(owner.Provider == ModelProvider.OpenRouter ? "OpenRouter · " : "")}{model} · {owner.BoxName ?? "Simular Box"}" });
         using var screens = CancellationTokenSource.CreateLinkedTokenSource(token);
         var watching = WatchBoxScreen(owner, screens.Token);
         var calls = new Dictionary<string, ChatEntry>();
-        var resume = owner.HarnessSessions.GetValueOrDefault(PrivateHarness.ClaudeCode);
+        var resume = owner.HarnessSession(harness);
         bool started = false, reportedError = false, finished = false;
-        var memory = BeginMemory(owner, message, currentUserEntryId);
+        var memory = BeginMemory(owner, message, TurnOf(owner)!.UserEntryId); timing.Mark("prompt");
         try
         {
             await foreach (var raw in BoxRunner.Run(owner, memory.Prompt, resume, model, token))
             foreach (var item in memory.Consume(raw))
             {
+                timing.Observe(item);
                 if (item is HarnessFinished { IsError: false }) finished = true;
                 switch (item)
                 {
                     case HarnessStarted begun:
-                        started = true; owner.HarnessSessions[PrivateHarness.ClaudeCode] = begun.SessionId; UpdateContext(); break;
+                        started = true; owner.SetHarnessSession(harness, begun.SessionId); UpdateContext(); break;
                     case HarnessText or HarnessTextDelta or HarnessTextSnapshot:
                         RenderText(owner, item); break;
                     case HarnessToolCall call:
@@ -1695,21 +1738,21 @@ public sealed partial class MainWindow : Window
                         if (result.IsError) step.Failed = true; else step.Done = true;
                         Change(step); break;
                     case HarnessUsage used:
-                        usage = used; UpdateContext(); break;
+                        if (owner == selected) { usage = used; UpdateContext(); } break;
                     case HarnessFinished { IsError: true } end when !reportedError:
                         reportedError = true;
-                        Add(owner, new ChatEntry { Role = "Error", Text = HarnessErrors.Friendly(end.Result, "Claude Code", owner.Provider) }); break;
+                        Add(owner, new ChatEntry { Role = "Error", Text = HarnessErrors.Friendly(end.Result, harness.DisplayName(), owner.Provider) }); break;
                 }
             }
         }
         catch (PrivateComputerException) when (!started && resume is not null)
         {
-            owner.HarnessSessions.Remove(PrivateHarness.ClaudeCode);
-            throw new PrivateComputerException("Claude Code couldn't continue its earlier session, so the next message starts a new one. Send it again.");
+            owner.SetHarnessSession(harness, null);
+            throw new PrivateComputerException($"{harness.DisplayName()} couldn't continue its earlier session, so the next message starts a new one. Send it again.");
         }
         finally
         {
-            FinishMemory(owner, memory, finished && !reportedError && !token.IsCancellationRequested);
+            FinishMemory(owner, memory, finished && !reportedError && !token.IsCancellationRequested); timing.Save(AppIdentity.LocalFolder, $"box {harness} {owner.Provider} {model}");
             screens.Cancel();
             try { await watching; } catch (OperationCanceledException) { }
         }
@@ -1738,8 +1781,6 @@ public sealed partial class MainWindow : Window
 
     private static string ShortPc(string text) => text.Replace(ThisPcAgent.ToolCommand(ThisPcRunner.PcToolPath) + " ", "pc ", StringComparison.Ordinal);
 
-    /// <summary>The This PC agent whose turn is running; approval requests for any other agent are denied.</summary>
-    private Conversation? pcTurnOwner;
 
     /// <summary>Called by the approval hook (off the UI thread) for each This PC tool use.</summary>
     private Task<bool> Decide(ApprovalRequest request, CancellationToken cancellation)
@@ -1749,13 +1790,15 @@ public sealed partial class MainWindow : Window
         _ = answer.Task.ContinueWith(_ => registration.Dispose(), TaskScheduler.Default);
         if (!DispatcherQueue.TryEnqueue(async () =>
         {
-            var owner = pcTurnOwner;
-            if (owner is null || owner.Id != request.Agent || !running) { answer.TrySetResult(false); return; }
+            // Only the running This PC turn's own agent gets its actions approved.
+            var current = PcTurn;
+            if (current is null || current.Owner.Id != request.Agent) { answer.TrySetResult(false); return; }
+            var owner = current.Owner;
             // Wait before approving the next action while the person takes over or edits in the floating chat.
             await WaitWhilePaused(cancellation);
-            if (pcTurnOwner != owner || !running || stopRequested || cancellation.IsCancellationRequested) { answer.TrySetResult(false); return; }
+            if (PcTurn != current || current.StopRequested || cancellation.IsCancellationRequested) { answer.TrySetResult(false); return; }
             bool uiWork = ThisPcAgent.IsUICommand(request.Tool, request.Input, ThisPcRunner.PcToolPath);
-            if (approveRestOfTurn)
+            if (current.ApproveRest || AutoApproves(owner))
             {
                 // Working in the PC's apps keeps the Agent Activity window on top, as on macOS.
                 if (uiWork) ShowActivity(owner, manual: false);
@@ -1774,6 +1817,7 @@ public sealed partial class MainWindow : Window
     /// <summary>One Claude Code, Codex or DeepSeek turn inside the Private computer, as on macOS.</summary>
     private async Task RunHarness(Conversation owner, PrivateHarness harness, string message, CancellationToken token)
     {
+        var timing = new TurnTiming();
         if (!HarnessRunner.Supported)
             throw new PrivateComputerException($"{harness.DisplayName()} needs the WSL Private computer. Choose Agent S (built-in) in the model menu.");
         var model = owner.ModelId ?? "gemma4";
@@ -1805,12 +1849,13 @@ public sealed partial class MainWindow : Window
         var calls = new Dictionary<string, ChatEntry>();
         var resume = owner.HarnessSession(harness);
         bool started = false, reportedError = false, finished = false;
-        var memory = BeginMemory(owner, message, currentUserEntryId);
+        var memory = BeginMemory(owner, message, TurnOf(owner)!.UserEntryId); timing.Mark("prompt");
         try
         {
             await foreach (var raw in HarnessRunner.Run(harness, memory.Prompt, resume, runModel, provider, token))
             foreach (var item in memory.Consume(raw))
             {
+                timing.Observe(item);
                 if (item is HarnessFinished { IsError: false }) finished = true;
                 switch (item)
                 {
@@ -1826,7 +1871,7 @@ public sealed partial class MainWindow : Window
                         if (result.IsError) step.Failed = true; else step.Done = true;
                         Change(step); break;
                     case HarnessUsage used:
-                        usage = used; UpdateContext(); break;
+                        if (owner == selected) { usage = used; UpdateContext(); } break;
                     case HarnessFinished { IsError: true } end when !reportedError:
                         // Codex reports a failure twice (error, then turn.failed); show it once.
                         reportedError = true;
@@ -1842,7 +1887,7 @@ public sealed partial class MainWindow : Window
         }
         finally
         {
-            FinishMemory(owner, memory, finished && !reportedError && !token.IsCancellationRequested);
+            FinishMemory(owner, memory, finished && !reportedError && !token.IsCancellationRequested); timing.Save(AppIdentity.LocalFolder, $"sandbox {harness} {provider} {model}");
             screens.Cancel();
             try { await watching; } catch (OperationCanceledException) { }
         }
@@ -1867,31 +1912,33 @@ public sealed partial class MainWindow : Window
 
     private async Task Stop(Conversation owner)
     {
-        var cancellation = run;
-        if (cancellation is null || !running || runOwner != owner) return;
+        if (TurnOf(owner) is not { } current) return;
         if (owner.Target is ConversationTarget.Private or ConversationTarget.ThisPc or ConversationTarget.Box)
         {
-            stopped = true;
-            cancellation.Cancel();
+            current.Stopped = true;
+            current.Cancellation.Cancel();
             return;
         }
-        if (client is null || currentSession is null) return;
+        if (client is null || current.Session is null) return;
         try
         {
-            await client.Abort(currentSession);
-            if (run != cancellation) return;
-            stopped = true; cancellation.Cancel();
+            await client.Abort(current.Session);
+            if (TurnOf(owner) != current) return;
+            current.Stopped = true; current.Cancellation.Cancel();
         }
-        catch (Exception error) when (run == cancellation) { stopRequested = false; Error(error); Controls(); }
+        catch (Exception error) when (TurnOf(owner) == current) { current.StopRequested = false; Error(error); Controls(); }
         catch (Exception) { /* The matching turn already ended. */ }
     }
-    private async void StopTurn(object sender, RoutedEventArgs e)
+    /// <summary>The Stop button: stops the selected agent's turn; other agents keep working.</summary>
+    private void StopTurn(object sender, RoutedEventArgs e) { if (selected is { } owner) RequestStop(owner); }
+
+    private async void RequestStop(Conversation owner)
     {
-        if (!running || runOwner is not { } owner) return;
-        stopRequested = true; Controls();
+        if (TurnOf(owner) is not { } current) return;
+        current.StopRequested = true; Controls();
         // A paused This PC turn stops too; its waiting step is denied.
-        SetPcPaused(false);
-        if (owner.Target == ConversationTarget.Sai && currentSession is null) Show("Waiting for the session ID before sending the stop request…", false);
+        if (owner.Target == ConversationTarget.ThisPc) SetPcPaused(false);
+        if (owner.Target == ConversationTarget.Sai && current.Session is null) Show("Waiting for the session ID before sending the stop request…", false);
         else await Stop(owner);
     }
     private async void OpenComputer(object sender, RoutedEventArgs e)
@@ -1955,7 +2002,7 @@ public sealed partial class MainWindow : Window
     }
     private async Task UsePrivateComputer(Func<PrivateComputer, Task> use)
     {
-        if (busy || (running && runOwner?.Target == ConversationTarget.Private)) { if (!busy) Show("Wait for the current turn to finish, or stop it first."); return; }
+        if (busy || turns.Values.Any(t => t.Owner.Target == ConversationTarget.Private)) { if (!busy) Show("Wait for the current turn to finish, or stop it first."); return; }
         busy = true; Controls();
         try { await use(new PrivateComputer()); Notice.IsOpen = false; }
         catch (Exception error) { Error(error); }
@@ -1984,13 +2031,14 @@ public sealed partial class MainWindow : Window
     private async void Closing(AppWindow sender, AppWindowClosingEventArgs args)
     {
         if (restartingForUpdate && !allowClose) { args.Cancel = true; return; }
-        if (allowClose || !running || runOwner is not { } owner) return;
+        if (allowClose || !running) return;
         args.Cancel = true;
         if (closing) return;
         closing = true;
-        bool local = owner.Target != ConversationTarget.Sai;
-        var hasSession = currentSession is not null;
-        var pending = run;
+        // Every agent that is working; closing stops them all.
+        var working = turns.Values.ToArray();
+        bool local = working.All(t => t.Owner.Target != ConversationTarget.Sai);
+        var hasSession = working.All(t => t.Owner.Target != ConversationTarget.Sai || t.Session is not null);
         var dialog = local
             ? Dialog("A Private task is running", "Stop the task before closing? The guest stays running.", "Stop and close")
             : Dialog("A remote task is running", hasSession ? "Stop it before closing?" : "The session ID has not arrived. Closing disconnects this app; the remote task may continue. Check it in Sai.",
@@ -1998,12 +2046,10 @@ public sealed partial class MainWindow : Window
         try
         {
             if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
-            if ((local || hasSession) && pending == run)
-            {
-                if (runOwner is null) return;
-                await Stop(runOwner);
-                if (!stopped && pending == run) return;
-            }
+            foreach (var current in working)
+                if (TurnOf(current.Owner) == current) await Stop(current.Owner);
+            // Stay open if a turn that could be stopped didn't stop (a Sai task without its session ID can't be).
+            if (working.Any(t => TurnOf(t.Owner) == t && !t.Stopped && (t.Owner.Target != ConversationTarget.Sai || t.Session is not null))) return;
             await Persist(); allowClose = true; Close();
         }
         finally { closing = false; }

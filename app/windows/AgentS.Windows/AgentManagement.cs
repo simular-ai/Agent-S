@@ -59,7 +59,7 @@ public sealed partial class MainWindow
 
     private async Task NewConversation(Conversation agent)
     {
-        if (agent == runOwner) { Show("Wait for the current turn to finish, or stop it first."); return; }
+        if (IsWorking(agent)) { Show("Wait for the current turn to finish, or stop it first."); return; }
         agent.Entries.Clear(); agent.SessionId = null; agent.HarnessSessions.Clear(); agent.AccountSessions.Clear();
         if (followUps.TryGetValue(agent, out var queue)) { queue.Items.Clear(); queue.Paused = false; }
         Row(agent).Refresh();
@@ -167,7 +167,7 @@ public sealed partial class MainWindow
     private async Task AgentSettings(Conversation agent)
     {
         if (busy) return;
-        bool isRunning = agent == runOwner;
+        bool isRunning = IsWorking(agent);
         var form = new StackPanel { Spacing = 14, MinWidth = 440 };
         var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
         head.Children.Add(new Border
@@ -197,10 +197,9 @@ public sealed partial class MainWindow
         ComboBox? openRouterModel = null;
         PrivateHarness[] harnesses = agent.Target switch
         {
-            ConversationTarget.Private when HarnessRunner.Supported || !PrivateComputer.IsConfigured => Harnesses.All,
+            ConversationTarget.Private when HarnessRunner.Supported || !PrivateComputer.IsConfigured => [.. HarnessRules.Runnable(agent.Target), PrivateHarness.AgentS],
             ConversationTarget.Private => [PrivateHarness.AgentS],
-            ConversationTarget.ThisPc => Harnesses.ThisPc,
-            _ => [PrivateHarness.ClaudeCode],
+            _ => HarnessRules.Runnable(agent.Target),
         };
         PrivateHarness SelectedHarness() => harnesses[Math.Max(0, harness?.SelectedIndex ?? -1)];
         PrivateHarness? ProviderHarness() => agent.Target == ConversationTarget.Box ? null : SelectedHarness();
@@ -277,7 +276,7 @@ public sealed partial class MainWindow
             return;
         }
         if (name.Text.Trim() is { Length: > 0 } chosenName) agent.Name = chosenName;
-        if (saiComputer?.SelectedItem is Computer computer && computer.Id != agent.ComputerId) { agent.ComputerId = computer.Id; agent.SessionId = null; }
+        if (saiComputer?.SelectedItem is Computer computer && computer.Id != agent.ComputerId) { agent.ComputerId = computer.Id; agent.SessionId = null; agent.AutoApprove = null; }
         if (saiModel?.SelectedItem is SaiModel model) agent.ModelId = model.Id;
         if (harness is not null && provider is not null && !isRunning)
         {
@@ -290,7 +289,13 @@ public sealed partial class MainWindow
             else if (selection == ModelProvider.Ollama && ollamaModel?.SelectedItem is string localModel)
             { agent.Provider = ModelProvider.Ollama; agent.ModelId = localModel; }
         }
-        if (boxName is not null) agent.BoxName = boxName.Text.Trim() is { Length: > 0 } box ? box : null;
+        if (boxName is not null)
+        {
+            var chosenBox = boxName.Text.Trim() is { Length: > 0 } box ? box : null;
+            // As on macOS, a different computer starts from its default approval mode.
+            if (chosenBox != agent.BoxName) agent.AutoApprove = null;
+            agent.BoxName = chosenBox;
+        }
         Row(agent).Refresh();
         if (result == ContentDialogResult.Secondary) await NewConversation(agent);
         RefreshChatAccount(agent);

@@ -5,8 +5,15 @@ namespace AgentS.Core;
 
 public sealed record ThisPcCommandResult(string Text, bool Success, byte[]? Image = null);
 
-public sealed class ThisPcMcpBridge(
-    Func<string, CancellationToken, Task<ThisPcCommandResult>> run, CancellationToken turn) : LoopbackServer
+/// <summary>This PC's command as a per-turn MCP server (Claude Code, DeepSeek).</summary>
+public sealed class ThisPcMcpBridge(Func<string, CancellationToken, Task<ThisPcCommandResult>> run, CancellationToken turn)
+    : HostToolsBridge(new CommandHostTools(run), turn);
+
+/// <summary>
+/// A harness's tools as a per-turn MCP server on loopback, guarded by a bearer token: one call at a time, and only
+/// while <see cref="CanRun"/> (an active turn).
+/// </summary>
+public class HostToolsBridge(HostTools tools, CancellationToken turn) : LoopbackServer
 {
     private int inUse;
     private volatile bool canRun;
@@ -56,7 +63,7 @@ public sealed class ThisPcMcpBridge(
                     ? parameters.String("protocolVersion") : "2025-11-25",
                 capabilities = new { tools = new { } }, serverInfo = new { name = "Agent S", version = "1" },
             },
-            "tools/list" => new { tools = new[] { new { name = ThisPcAgent.CommandTool, description = ThisPcAgent.CommandDescription, inputSchema = ThisPcAgent.CommandSchema } } },
+            "tools/list" => new { tools = tools.Definitions.Select(t => new { name = t.Name, description = t.Description, inputSchema = t.InputSchema }) },
             "tools/call" => await Call(parameters, cancellation),
             "ping" => new { },
             _ => null,
@@ -69,23 +76,23 @@ public sealed class ThisPcMcpBridge(
 
     private async Task<object> Call(JsonElement parameters, CancellationToken server)
     {
+        var name = parameters.String("name") ?? "";
         var args = parameters.Get("arguments");
-        if (parameters.String("name") != ThisPcAgent.CommandTool || args.String("command") is not { } shell)
-            return ToolResponse(new("That tool or input is unavailable.", false));
+        if (tools.Describe("", name, args) is null) return ToolResponse(HostToolOutput.Failure("That tool or input is unavailable."));
         if (!canRun || turn.IsCancellationRequested || Interlocked.Exchange(ref inUse, 1) != 0)
-            return ToolResponse(new("Wait for an active turn with no other PC action.", false));
+            return ToolResponse(HostToolOutput.Failure("Wait for an active turn with no other tool action."));
         try
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(server, turn);
-            return ToolResponse(await run(shell, linked.Token));
+            return ToolResponse(await tools.Run(name, args, linked.Token));
         }
         finally { Volatile.Write(ref inUse, 0); }
     }
 
-    private static object ToolResponse(ThisPcCommandResult result)
+    private static object ToolResponse(HostToolOutput output)
     {
-        var content = new List<object> { new { type = "text", text = result.Text } };
-        if (result.Image is { } image) content.Add(new { type = "image", mimeType = "image/png", data = Convert.ToBase64String(image) });
-        return new { isError = !result.Success, content };
+        var content = new List<object> { new { type = "text", text = output.Text } };
+        foreach (var image in output.Images) content.Add(new { type = "image", mimeType = image.MimeType, data = image.Base64 });
+        return new { isError = !output.Success, content };
     }
 }

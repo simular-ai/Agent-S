@@ -167,11 +167,12 @@ try {
         Assert-State ($null -eq $computer -or $computer.Current.IsOffscreen) 'Computer view starts collapsed'
         $hiddenPrompt = $promptText.Current.BoundingRectangle
         $hiddenSend = (Find-Element 'SendButton').Current.BoundingRectangle
+        $hiddenAttach = (Find-Element 'AttachButton').Current.BoundingRectangle
         $hiddenComposer = (Find-Element 'Composer').Current.BoundingRectangle
         $model = (Find-Element 'ModelPill').Current.BoundingRectangle
-        # Account for the composer card's 20 px left and 8 px right padding at the current display scale.
-        $scale = $hiddenSend.Width / 34
-        $composerCenter = ($hiddenComposer.Left + $hiddenSend.Right - 12 * $scale) / 2
+        Assert-State ($hiddenAttach.Right -lt $hiddenComposer.Left -and $hiddenComposer.Right -lt $hiddenSend.Left) 'The message field sits between Add files and Send'
+        # The attachment and send buttons sit against the card's equal left and right padding.
+        $composerCenter = ($hiddenAttach.Left + $hiddenSend.Right) / 2
         Assert-State ([Math]::Abs($composerCenter - ($model.Left + $model.Width / 2)) -le 3) 'Composer and model picker share the chat center'
         Capture 'computer-view-hidden'
         $toggle = (Find-Element 'PanelToggle').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)

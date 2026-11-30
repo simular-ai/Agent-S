@@ -40,6 +40,7 @@ public sealed class Conversation
     /// <summary>Account sessions use separate CLI profiles from Ollama and OpenRouter.</summary>
     public Dictionary<ModelProvider, string> AccountSessions { get; set; } = [];
 
+    /// <summary>The harness for This PC and Box agents (the account's own harness when signed in with one).</summary>
     [JsonIgnore]
     public PrivateHarness ThisPcHarness => Provider.AccountHarness()
         ?? (Harness is PrivateHarness.Codex or PrivateHarness.DeepSeek ? Harness.Value : PrivateHarness.ClaudeCode);
@@ -60,6 +61,11 @@ public sealed class Conversation
 
     /// <summary>How the harness reaches its model.</summary>
     public ModelProvider Provider { get; set; } = ModelProvider.Ollama;
+    /// <summary>
+    /// "Ask for approval" (false) or "Auto approve" (true), as on macOS; null is the computer's default
+    /// (<see cref="HarnessRules.AutoApprovesByDefault"/>). Reset when the agent's computer changes.
+    /// </summary>
+    public bool? AutoApprove { get; set; }
     /// <summary>Simular Box agents: the box to work on, by name; null is the account's default box.</summary>
     public string? BoxName { get; set; }
     /// <summary>The avatar color the person chose (Black, Blue, Green, Orange, Purple, Red, Teal), or null for the automatic one.</summary>
@@ -73,7 +79,7 @@ public sealed class Conversation
         ConversationTarget.Sai => $"Sai · {(ModelId is null or "auto" ? "auto" : ModelId)}",
         _ when Provider.UsesAccount() => Provider.AccountName(),
         ConversationTarget.ThisPc => $"{ThisPcHarness.DisplayName()} · {ModelId ?? OllamaModels.Default}",
-        ConversationTarget.Box => $"Claude Code · {ModelId ?? OllamaModels.Default}",
+        ConversationTarget.Box => $"{ThisPcHarness.DisplayName()} · {ModelId ?? OllamaModels.Default}",
         _ => $"{(Harness is { } h && h.RunsInComputer() ? h.DisplayName() : "Agent S")} · {ModelId ?? OllamaModels.Default}",
     };
 }
@@ -95,5 +101,9 @@ public sealed class ChatEntry
     [JsonIgnore] public bool LinkOnly { get; set; }
     [JsonIgnore] public bool Answered { get; set; }
     /// <summary>A This PC tool use waiting for the person: called with true to allow, false to deny.</summary>
+    /// <summary>The names of the files attached to this message, shown under it (the files aren't kept).</summary>
+    public List<string>? Attachments { get; set; }
     [JsonIgnore] public Action<bool>? LocalAnswer { get; set; }
+    /// <summary>A "Start task" approval (Box, Private): Allow or Deny, no "for this task".</summary>
+    [JsonIgnore] public bool StartsTask { get; set; }
 }

@@ -7,8 +7,8 @@ namespace AgentS.Windows;
 /// <summary>
 /// Follow-ups sent while a turn runs, as on macOS: they wait above the composer ("Next turn") and are
 /// sent when the turn ends. A failed or stopped turn pauses them ("Send next"); "Stop & send" stops the
-/// current turn and sends that follow-up as soon as the stop is confirmed. One turn runs at a time, so a
-/// message for another agent waits too ("Waiting for …").
+/// current turn and sends that follow-up as soon as the stop is confirmed. Agents sharing a computer
+/// wait for it to become available ("Waiting for …").
 /// </summary>
 public sealed partial class MainWindow
 {
@@ -44,18 +44,20 @@ public sealed partial class MainWindow
             else queue.Paused = true;
         }
         queue.Forced = null;
-        if (next is null)
+        RenderQueue();
+        if (next is not null && Blocking(owner) is null)
         {
-            // Another agent's message that waited for this turn goes next.
-            var waiting = followUps.FirstOrDefault(pair => pair.Key != owner && conversations.Contains(pair.Key) && pair.Value.Items.Count > 0 && !pair.Value.Paused);
-            if (waiting.Key is { } other) { owner = other; next = waiting.Value.Items[0]; queue = waiting.Value; }
+            if (!CanRun(owner)) { queue.Paused = true; RenderQueue(); }
+            else
+            {
+                queue.Items.Remove(next);
+                RenderQueue();
+                _ = RunTurn(owner, next.Text);
+            }
         }
-        RenderQueue();
-        if (next is null || running) return;
-        if (!CanRun(owner)) { queue.Paused = true; RenderQueue(); return; }
-        queue.Items.Remove(next);
-        RenderQueue();
-        await RunTurn(owner, next.Text);
+        // Messages that waited for this computer (or any other that is free) go next.
+        StartWaiting();
+        await Task.CompletedTask;
     }
 
     private void StopAndSend(Conversation owner, FollowUp item)
@@ -63,13 +65,20 @@ public sealed partial class MainWindow
         var queue = QueueFor(owner);
         queue.Forced = item.Id;
         RenderQueue();
-        if (running && runOwner == owner) StopTurn(this, new RoutedEventArgs());
+        if (IsWorking(owner)) RequestStop(owner);
     }
 
     private async void SendNext(Conversation owner)
     {
         var queue = QueueFor(owner);
-        if (running || queue.Items.Count == 0 || !CanRun(owner)) return;
+        if (Blocking(owner) is not null || queue.Items.Count == 0) return;
+        if (owner.Target == ConversationTarget.Private && !PrivateComputer.IsConfigured && PrivateSetupRunning) return;
+        if (!CanRun(owner))
+        {
+            queue.Paused = true;
+            RenderQueue();
+            return;
+        }
         queue.Paused = false;
         var next = queue.Items[0];
         queue.Items.RemoveAt(0);
@@ -87,10 +96,10 @@ public sealed partial class MainWindow
         for (var index = 0; index < queue.Items.Count; index++)
         {
             var item = queue.Items[index];
-            bool mine = running && runOwner == owner;
+            bool mine = IsWorking(owner);
             string status = queue.Forced == item.Id ? "Stopping…"
                 : mine ? "Next turn"
-                : running && runOwner is { } other ? $"Waiting for {other.Name}"
+                : Blocking(owner) is { Owner: var other } ? $"Waiting for {other.Name}"
                 : queue.Paused ? "Paused" : "Next turn";
             var grid = new Grid { ColumnSpacing = 10 };
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -108,7 +117,7 @@ public sealed partial class MainWindow
                 force.Click += (_, _) => StopAndSend(owner, item);
                 actions.Children.Add(force);
             }
-            if (!running && queue.Paused && index == 0)
+            if (!IsWorking(owner) && queue.Paused && index == 0)
             {
                 var sendNext = new Button { Content = "Send next", Padding = new Thickness(10, 4, 10, 4) };
                 sendNext.Click += (_, _) => SendNext(owner);
