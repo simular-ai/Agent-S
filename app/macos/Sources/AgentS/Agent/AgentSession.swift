@@ -2,6 +2,25 @@ import CryptoKit
 import Foundation
 import AgentSCore
 
+enum CodexSandboxMode: String, Codable, CaseIterable {
+    case fullAccess
+    case sandbox
+
+    var title: String {
+        switch self {
+        case .fullAccess: "Full access"
+        case .sandbox: "Codex sandbox"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .fullAccess: "Codex commands can use your Mac account’s file and network access."
+        case .sandbox: "Codex commands run with restricted file and network access and can request additional permissions."
+        }
+    }
+}
+
 /// What an agent is: where it runs (private or cloud), its harness, and its model. Chosen when the
 /// agent is created; each agent has its own conversation and harness context.
 struct AgentConfig: Codable, Identifiable, Equatable {
@@ -14,7 +33,10 @@ struct AgentConfig: Codable, Identifiable, Equatable {
         }
         let allowed = Harness.allowed(in: privacy, computer: config.computer)
         if !allowed.contains(config.harness) { config.harness = allowed[0] }
-        if config.privacy != .thisMac || config.harness != .codex { config.codexWorkspacePath = nil }
+        if config.privacy != .thisMac || config.harness != .codex {
+            config.codexWorkspacePath = nil
+            config.codexSandboxMode = nil
+        }
         if let provider = ModelProvider.fitting(config.provider, in: privacy, harness: config.harness, computer: config.computer) {
             config.provider = provider
         }
@@ -28,6 +50,12 @@ struct AgentConfig: Codable, Identifiable, Equatable {
     }
 
     var usesLocalComputer: Bool { privacy.usesLocalComputer }
+    var localCodexSandboxMode: CodexSandboxMode? {
+        guard privacy == .thisMac, harness == .codex else { return nil }
+        // Agents and group routes saved before this setting used the Codex sandbox.
+        return codexSandboxMode ?? .sandbox
+    }
+
     var codexWorkspaceURL: URL? {
         guard privacy == .thisMac, harness == .codex, let codexWorkspacePath else { return nil }
         return URL(fileURLWithPath: codexWorkspacePath, isDirectory: true)
@@ -54,6 +82,7 @@ struct AgentConfig: Codable, Identifiable, Equatable {
     var endpoint: String?
     var customModel: OpenAICompatibleModel?
     var codexWorkspacePath: String? = nil
+    var codexSandboxMode: CodexSandboxMode? = nil
     var autoApproveActions: Bool? = nil
     // Older sandbox chats start on Send. Only a sandbox-specific choice changes that default.
     var askBeforeSandboxRuns: Bool? = nil
@@ -148,6 +177,7 @@ final class AgentSession: ObservableObject, Identifiable {
         didSet {
             if config.privacy != oldValue.privacy || config.harness != oldValue.harness
                 || config.provider != oldValue.provider || config.codexWorkspacePath != oldValue.codexWorkspacePath
+                || config.localCodexSandboxMode != oldValue.localCodexSandboxMode
                 || config.customModel != oldValue.customModel || config.ollamaModel != oldValue.ollamaModel
                 || config.openRouterModel != oldValue.openRouterModel {
                 codexPermissionSession.close()
@@ -1524,10 +1554,12 @@ final class AgentSession: ObservableObject, Identifiable {
                                           modelLimits: limits,
                                           onSteeringReady: readiness, onEvent: onEvent)
             } else {
+                let sandboxMode = config.localCodexSandboxMode ?? .sandbox
                 let workspace = try config.codexWorkspacePath.map(CodexWorkspace.verify)
                 try await runner.run(prompt: promptForModel, resume: resume, dataFolder: dataFolder, agentID: config.id,
                                      model: model, provider: config.provider, baseURL: baseURL, apiKey: apiKey,
-                                     modelLimits: limits, workspace: workspace, permissionSession: permissionSession,
+                                     modelLimits: limits, workspace: workspace, sandboxMode: sandboxMode,
+                                     permissionSession: permissionSession,
                                      grantOwnerID: grantOwnerID, grantSessionLabel: grantSessionLabel,
                                      approve: { command in
                     guard let self else { return false }

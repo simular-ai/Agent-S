@@ -518,13 +518,15 @@ final class CodexPermissionSession {
         let model: String?
         let work: URL
         let inference: CodexInference
+        let sandboxMode: CodexSandboxMode
     }
 
     fileprivate var retained: Retained?
 
-    fileprivate func take(resume: String?, work: URL, inference: CodexInference) -> Retained? {
+    fileprivate func take(resume: String?, work: URL, inference: CodexInference,
+                          sandboxMode: CodexSandboxMode) -> Retained? {
         guard let retained, !retained.connection.closed, retained.threadID == resume,
-              retained.work == work, retained.inference == inference else {
+              retained.work == work, retained.inference == inference, retained.sandboxMode == sandboxMode else {
             close()
             return nil
         }
@@ -550,6 +552,7 @@ final class CodexAccountTurn {
     private struct Workspace {
         let directory: URL
         let isSelected: Bool
+        let sandboxMode: CodexSandboxMode
         let approve: (String) async -> Bool
 
         var path: String { directory.path }
@@ -558,7 +561,13 @@ final class CodexAccountTurn {
         }
         func policy(startingThread: Bool = false) -> [String: Any] {
             var policy: [String: Any] = ["approvalPolicy": "on-request", "approvalsReviewer": "user"]
-            if !isSelected {
+            if sandboxMode == .fullAccess {
+                if startingThread {
+                    policy["sandbox"] = "danger-full-access"
+                } else {
+                    policy["sandboxPolicy"] = ["type": "dangerFullAccess"]
+                }
+            } else if !isSelected {
                 policy["permissions"] = CodexConnection.localPermissionProfile
             } else if startingThread {
                 policy["sandbox"] = "workspace-write"
@@ -573,8 +582,12 @@ final class CodexAccountTurn {
             guard response["approvalPolicy"] as? String == "on-request",
                   response["approvalsReviewer"] as? String == "user",
                   Self.absolutePath(response["cwd"]) == path,
-                  let sandbox = response[sandboxKey] as? [String: Any],
-                  sandbox["type"] as? String == "workspaceWrite", sandbox["networkAccess"] as? Bool == false,
+                  let sandbox = response[sandboxKey] as? [String: Any] else { return false }
+            if let roots = response["runtimeWorkspaceRoots"] {
+                guard let roots = roots as? [String], roots.count == 1, Self.absolutePath(roots[0]) == path else { return false }
+            }
+            if sandboxMode == .fullAccess { return sandbox["type"] as? String == "dangerFullAccess" }
+            guard sandbox["type"] as? String == "workspaceWrite", sandbox["networkAccess"] as? Bool == false,
                   sandbox["excludeTmpdirEnvVar"] as? Bool == true, sandbox["excludeSlashTmp"] as? Bool == true,
                   let writableRoots = sandbox["writableRoots"] as? [String],
                   writableRoots.allSatisfy({ Self.absolutePath($0) == path }) else { return false }
@@ -582,9 +595,6 @@ final class CodexAccountTurn {
                 guard let profile = response["activePermissionProfile"] as? [String: Any],
                       profile["id"] as? String == CodexConnection.localPermissionProfile,
                       profile["extends"] == nil || profile["extends"] is NSNull else { return false }
-            }
-            if let roots = response["runtimeWorkspaceRoots"] {
-                guard let roots = roots as? [String], roots.count == 1, Self.absolutePath(roots[0]) == path else { return false }
             }
             return true
         }
@@ -598,7 +608,7 @@ final class CodexAccountTurn {
         }
 
         func commandApproval(_ params: [String: Any]) -> String? {
-            guard isSelected,
+            guard sandboxMode == .sandbox, isSelected,
                   params["kind"] == nil || params["kind"] as? String == "command",
                   params["environmentId"] == nil || params["environmentId"] is NSNull ||
                     params["environmentId"] as? String == "local",
@@ -665,7 +675,7 @@ final class CodexAccountTurn {
 
     func run(prompt: String, resume: String?, dataFolder: URL, agentID: UUID,
              model: String = "", provider: ModelProvider = .codexAccount, baseURL: String = "", apiKey: String = "",
-             modelLimits: ModelTokenLimits? = nil, workspace: URL? = nil,
+             modelLimits: ModelTokenLimits? = nil, workspace: URL? = nil, sandboxMode: CodexSandboxMode,
              permissionSession: CodexPermissionSession, grantOwnerID: UUID, grantSessionLabel: String?,
              approve: @escaping (String) async -> Bool,
              approveWorkspaceAction: @escaping (String) async -> Bool,
@@ -682,7 +692,8 @@ final class CodexAccountTurn {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             directory = folder.resolvingSymlinksInPath().standardizedFileURL
         }
-        let local = Workspace(directory: directory, isSelected: workspace != nil, approve: approveWorkspaceAction)
+        let local = Workspace(directory: directory, isSelected: workspace != nil, sandboxMode: sandboxMode,
+                              approve: approveWorkspaceAction)
         let access = FilesystemAccess(session: permissionSession, ownerID: grantOwnerID, sessionLabel: grantSessionLabel,
                                       approve: approveFilesystem)
         try await run(prompt: prompt, resume: resume, dataFolder: dataFolder, agentID: agentID,
@@ -716,10 +727,12 @@ final class CodexAccountTurn {
             work = dataFolder.appendingPathComponent("codex-box-agents/\(agentID.uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         }
-        let retained = filesystemAccess?.session.take(resume: resume, work: work, inference: inference)
+        let sandboxed = workspace?.sandboxMode == .sandbox
+        let retained = filesystemAccess?.session.take(resume: resume, work: work, inference: inference,
+                                                      sandboxMode: workspace?.sandboxMode ?? .sandbox)
         let connection = try retained?.connection ?? CodexAccount.connect(
             dataFolder: dataFolder, inference: inference, usesWorkspace: workspace != nil,
-            restrictsFilesystem: workspace?.isSelected == false
+            restrictsFilesystem: sandboxed && workspace?.isSelected == false
         )
         self.connection = connection
         var keepConnection = false
@@ -730,7 +743,7 @@ final class CodexAccountTurn {
             if !keepConnection { connection.close() }
         }
         if retained == nil {
-            try await connection.initialize(requiresWorkspaceSandbox: workspace != nil)
+            try await connection.initialize(requiresWorkspaceSandbox: sandboxed)
         }
         if case .account = inference, try await CodexAccount.accountPlan(on: connection) == nil {
             throw CodexFailure("Sign in to Codex in Agent Settings.")
@@ -821,7 +834,7 @@ final class CodexAccountTurn {
                     guard let settings = params["threadSettings"] as? [String: Any],
                           workspace.matchesPolicy(settings, sandboxKey: "sandboxPolicy"),
                           workspace.matchesEnvironment(settings["environments"]) else {
-                        throw CodexFailure("Codex changed the selected workspace permissions. The turn was stopped.")
+                        throw CodexFailure("Codex changed its working folder or command access. The turn was stopped.")
                     }
                 }
             case "item/started" where workspace != nil && params["turnId"] as? String == turnID:
@@ -848,9 +861,10 @@ final class CodexAccountTurn {
                 guard let turn = params["turn"] as? [String: Any], turn["id"] as? String == turnID else { continue }
                 switch turn["status"] as? String {
                 case "completed":
-                    if let filesystemAccess, hasSessionGrants, !connection.closed {
+                    if let filesystemAccess, let workspace, hasSessionGrants, !connection.closed {
                         filesystemAccess.session.retained = .init(connection: connection, threadID: thread.id,
-                                                                 model: thread.model, work: work, inference: inference)
+                                                                 model: thread.model, work: work, inference: inference,
+                                                                 sandboxMode: workspace.sandboxMode)
                         keepConnection = true
                     }
                     return
@@ -867,8 +881,8 @@ final class CodexAccountTurn {
     private func filesystemApprovalScope(_ request: CodexFilesystemRequest?, params: [String: Any],
                                          threadID: String, turnID: String, workspace: Workspace?,
                                          filesystemAccess: FilesystemAccess?) async -> CodexFilesystemRequest.Scope? {
-        guard let workspace, let filesystemAccess else {
-            Self.log.notice("Rejected filesystem approval request outside a Mac workspace.")
+        guard let workspace, workspace.sandboxMode == .sandbox, let filesystemAccess else {
+            Self.log.notice("Rejected filesystem approval request outside a sandboxed Mac workspace.")
             return nil
         }
         if let rejection = CodexFilesystemRequest.localContextRejection(params, threadID: threadID, turnID: turnID,
@@ -898,8 +912,12 @@ final class CodexAccountTurn {
         if let workspace {
             params.merge(workspace.policy(startingThread: true)) { _, policy in policy }
             params["runtimeWorkspaceRoots"] = [workspace.path]
-            params["developerInstructions"] = Self.instructions + Self.filesystemInstructions
-                + (workspace.isSelected ? Self.workspaceInstructions : "")
+            let commandInstructions = if workspace.sandboxMode == .fullAccess {
+                Self.fullAccessInstructions
+            } else {
+                Self.filesystemInstructions + (workspace.isSelected ? Self.workspaceInstructions : "")
+            }
+            params["developerInstructions"] = Self.instructions + commandInstructions
         } else {
             params["approvalPolicy"] = "never"
             params["sandbox"] = "read-only"
@@ -1034,6 +1052,12 @@ final class CodexAccountTurn {
         Verify the result and tell the person what you did.
         """
     }
+
+    private static let fullAccessInstructions = """
+
+
+        Use Codex’s built-in file and shell tools for local project work. The user selected Full access for Codex commands. Use mac_command for desktop interactions.
+        """
 
     private static let filesystemInstructions = """
 

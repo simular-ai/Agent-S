@@ -39,6 +39,7 @@ struct NewAgentSheet: View {
     @State private var location: AgentLocation
     @State private var harness: Harness
     @State private var providerOverride: ModelProvider?
+    @State private var codexSandboxMode: CodexSandboxMode = .fullAccess
     @State private var selectedOllamaModel: String?
     @State private var sandboxMemory: LinuxVM.MemoryAllocation?
     @State private var showsOllamaCatalog = false
@@ -137,10 +138,14 @@ struct NewAgentSheet: View {
                                         Label(location.displayName, systemImage: location.symbol).tag(location)
                                     }
                                 }
-                                .pickerStyle(.segmented)
-                                Text(location.summary).font(.caption).foregroundStyle(.secondary)
+                                .pickerStyle(.menu)
+                                Text(configuresNativeCodex
+                                     ? "Works in your Mac apps, Terminal, and files."
+                                     : location.summary)
+                                    .font(.caption).foregroundStyle(.secondary)
                                 if location == .thisMac {
-                                    Label("Review each action before approving it.", systemImage: "exclamationmark.shield")
+                                    Label(configuresNativeCodex ? "Review desktop actions before approving them."
+                                          : "Review each action before approving it.", systemImage: "exclamationmark.shield")
                                         .font(.caption).foregroundStyle(.orange)
                                 }
                             }
@@ -204,6 +209,9 @@ struct NewAgentSheet: View {
                     Section("Harness") {
                         Picker("Harness", selection: Binding(get: { harness }, set: selectHarness)) {
                             ForEach(availableHarnesses) { Text($0.displayName).tag($0) }
+                        }
+                        if configuresNativeCodex {
+                            CodexSandboxPicker(selection: $codexSandboxMode)
                         }
                         if isBoxOnboarding {
                             Text("The harness runs on this Mac and controls your Box remotely.")
@@ -642,6 +650,8 @@ struct NewAgentSheet: View {
         return choices
     }
 
+    private var configuresNativeCodex: Bool { location == .thisMac && harness == .codex }
+
     private var cloudComputer: CloudComputer? { location == .cloud ? computer : nil }
 
     private var availableHarnesses: [Harness] { Harness.allowed(in: location.mode(for: .ollama), computer: cloudComputer) }
@@ -702,7 +712,8 @@ struct NewAgentSheet: View {
             boxName: boxName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? nil : boxName.trimmingCharacters(in: .whitespacesAndNewlines),
             endpoint: endpoint,
-            customModel: usesCustomModel ? customModel.configuration : nil)
+            customModel: usesCustomModel ? customModel.configuration : nil,
+            codexSandboxMode: configuresNativeCodex ? codexSandboxMode : nil)
         let newAgent: AgentSession?
         do {
             if isFirstAgent {

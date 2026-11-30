@@ -67,8 +67,10 @@ struct AgentSettings: View {
                 }
 
                 if model.privacy == .thisMac, model.harness == .codex {
-                    CodexWorkspaceSettings(agent: model.agent).id(model.agent.id)
-                    CodexFilesystemAccessSettings(agentID: model.agent.id)
+                    CodexAccessSettings(agent: model.agent).id(model.agent.id)
+                    if model.agent.config.localCodexSandboxMode == .sandbox {
+                        CodexFilesystemAccessSettings(agentID: model.agent.id)
+                    }
                 }
 
                 if model.computer == .box { BoxSettings() }
@@ -105,7 +107,7 @@ struct AgentSettings: View {
     }
 }
 
-private struct CodexWorkspaceSettings: View {
+private struct CodexAccessSettings: View {
     @EnvironmentObject private var model: AppModel
     @ObservedObject var agent: AgentSession
     @State private var isChoosingFolder = false
@@ -113,7 +115,22 @@ private struct CodexWorkspaceSettings: View {
 
     var body: some View {
         let folder = agent.config.codexWorkspaceURL
-        let canChange = model.canChangeCodexWorkspace(for: agent)
+        let mode = agent.config.localCodexSandboxMode ?? .sandbox
+        let canChange = model.canChangeCodexAccess(for: agent)
+        Section("Codex Access") {
+            CodexSandboxPicker(selection: Binding(
+                get: { mode },
+                set: { choice in
+                    do {
+                        try model.setCodexSandboxMode(choice, for: agent)
+                        error = nil
+                    } catch {
+                        self.error = error.localizedDescription
+                    }
+                }
+            ))
+            .disabled(isChoosingFolder || !canChange)
+        }
         Section("Workspace") {
             LabeledContent("Folder") {
                 Text(folder?.path ?? "No folder selected")
@@ -131,10 +148,12 @@ private struct CodexWorkspaceSettings: View {
                 }
             }
             .disabled(isChoosingFolder || !canChange)
-            Text("A workspace is optional. Codex can ask for access to specific paths in chat.")
+            Text(mode == .sandbox
+                 ? "A workspace is optional. Codex can ask for access to specific paths in chat."
+                 : "The workspace sets the folder where Codex starts.")
                 .font(.caption).foregroundStyle(.secondary)
             if !canChange {
-                Text("You can change the folder after this agent finishes working.")
+                Text("You can change Codex access and the folder after this agent finishes working.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if let error {
@@ -168,6 +187,19 @@ private struct CodexWorkspaceSettings: View {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+}
+
+struct CodexSandboxPicker: View {
+    @Binding var selection: CodexSandboxMode
+
+    var body: some View {
+        Picker("Command access", selection: $selection) {
+            ForEach(CodexSandboxMode.allCases, id: \.self) { mode in
+                Text(mode.title).tag(mode)
+            }
+        }
+        Text(selection.summary).font(.caption).foregroundStyle(.secondary)
     }
 }
 
