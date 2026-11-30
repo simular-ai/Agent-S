@@ -7,8 +7,8 @@ namespace AgentS.Windows;
 /// <summary>
 /// Follow-ups sent while a turn runs, as on macOS: they wait above the composer ("Next turn") and are
 /// sent when the turn ends. A failed or stopped turn pauses them ("Send next"); "Stop & send" stops the
-/// current turn and sends that follow-up as soon as the stop is confirmed. One turn runs at a time, so a
-/// message for another agent waits too ("Waiting for …").
+/// current turn and sends that follow-up as soon as the stop is confirmed. Agents sharing a computer
+/// wait for it to become available ("Waiting for …").
 /// </summary>
 public sealed partial class MainWindow
 {
@@ -71,7 +71,14 @@ public sealed partial class MainWindow
     private async void SendNext(Conversation owner)
     {
         var queue = QueueFor(owner);
-        if (Blocking(owner) is not null || queue.Items.Count == 0 || !CanRun(owner)) return;
+        if (Blocking(owner) is not null || queue.Items.Count == 0) return;
+        if (owner.Target == ConversationTarget.Private && !PrivateComputer.IsConfigured && PrivateSetupRunning) return;
+        if (!CanRun(owner))
+        {
+            queue.Paused = true;
+            RenderQueue();
+            return;
+        }
         queue.Paused = false;
         var next = queue.Items[0];
         queue.Items.RemoveAt(0);
