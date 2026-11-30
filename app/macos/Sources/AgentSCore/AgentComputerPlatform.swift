@@ -32,7 +32,7 @@ public enum AgentComputerPlatform: Hashable, Sendable {
         case .macOS: "macOS"
         case .windows: "Windows"
         case .linux: "Linux"
-        case .cloud: "Cloud computer"
+        case .cloud: AgentLocation.cloud.displayName
         }
     }
 }
