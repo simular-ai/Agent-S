@@ -16,11 +16,14 @@ struct ContextView: View {
                 Divider()
                 AgentMemoryView()
                 Divider()
-                DisclosureGroup("Session and instructions", isExpanded: $showSessionDetails) {
-                    sessionDetails.padding(.top, 10)
+                VStack(alignment: .leading, spacing: 10) {
+                    DisclosureGroup("Session and instructions", isExpanded: $showSessionDetails) {
+                        sessionDetails.padding(.top, 10)
+                    }
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    subscriptionUsage
                 }
-                .font(.callout)
-                .foregroundStyle(.secondary)
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -60,6 +63,46 @@ struct ContextView: View {
             Text("Action items (\(requests.count + work.count))")
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
+        }
+    }
+
+    private var subscriptionUsage: some View {
+        let codexRoute = subscriptionRoute(for: .codexAccount)
+            .flatMap { model.canRefreshCodexWeeklyLimit(for: $0) ? $0 : nil }
+        return section("Weekly subscription usage") {
+            subscriptionRow("Codex", provider: .codexAccount)
+            subscriptionRow("Claude Code", provider: .claudeAccount)
+        }
+        .task(id: codexRoute) {
+            // One reading when the sidebar appears; later readings come from the turns themselves.
+            guard let codexRoute else { return }
+            await model.refreshWeeklyLimits(for: [codexRoute])
+        }
+    }
+
+    private func subscriptionRoute(for provider: ModelProvider) -> AppModel.AccountRoute? {
+        let config = agent.config
+        guard config.usesLocalComputer || config.privacy == .thisMac else { return nil }
+        return AppModel.AccountRoute(provider: provider, inSandbox: config.usesLocalComputer)
+    }
+
+    @ViewBuilder
+    private func subscriptionRow(_ label: String, provider: ModelProvider) -> some View {
+        if let route = subscriptionRoute(for: provider) {
+            if let limit = model.weeklyLimit(for: route) {
+                TimelineView(.explicit([.distantPast, limit.resetsAt])) { context in
+                    if context.date < limit.resetsAt {
+                        row(label, "\(limit.remainingPercent)% left")
+                            .help("Resets \(limit.resetsAt.formatted(date: .abbreviated, time: .shortened))")
+                    } else {
+                        row(label, "Waiting for usage")
+                    }
+                }
+            } else {
+                row(label, route.inSandbox && !model.accountComputerReady ? "Sandbox unavailable" : "Waiting for usage")
+            }
+        } else {
+            row(label, "Unavailable")
         }
     }
 

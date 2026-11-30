@@ -1026,11 +1026,9 @@ private struct GroupSubscriptionLimits: ViewModifier {
     func body(content: Content) -> some View {
         let routes = model.codexLimitRoutes(for: memberIDs)
         content.task(id: routes) {
+            // One reading when the group chat opens; later readings come from the members' turns.
             guard !routes.isEmpty else { return }
-            while !Task.isCancelled {
-                await model.refreshWeeklyLimits(for: routes)
-                try? await Task.sleep(for: .seconds(60))
-            }
+            await model.refreshWeeklyLimits(for: routes)
         }
     }
 }
