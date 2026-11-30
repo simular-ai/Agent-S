@@ -12,6 +12,9 @@ struct NewAgentSheet: View {
         case firstAgent
         case cloudOnboarding(CloudSetup, back: () -> Void, finished: () -> Void)
         case newAgent(AgentLocation)
+        /// Continue an existing local chat on a cloud computer. The brief below becomes the new
+        /// cloud agent's first message; the local chat stays where it is.
+        case handoff(prompt: String, computer: CloudComputer, suggestedName: String)
     }
 
     @EnvironmentObject private var model: AppModel
@@ -25,8 +28,13 @@ struct NewAgentSheet: View {
         if case .cloudOnboarding = mode { return true }
         return false
     }
+    private var isHandoff: Bool {
+        if case .handoff = mode { return true }
+        return false
+    }
     private var isBoxOnboarding: Bool { isCloudOnboarding && computer == .box }
     @State private var name: String
+    @State private var handoffText: String = ""
     @State private var setupError: String?
     @State private var location: AgentLocation
     @State private var harness: Harness
@@ -76,12 +84,18 @@ struct NewAgentSheet: View {
             _computer = State(initialValue: .sai)
             _harness = State(initialValue: location == .cloud ? .sai : .claudeCode)
             _name = State(initialValue: "Sai")
+        case let .handoff(prompt, computer, suggestedName):
+            _location = State(initialValue: .cloud)
+            _computer = State(initialValue: computer)
+            _harness = State(initialValue: computer == .sai ? .sai : .claudeCode)
+            _name = State(initialValue: suggestedName)
+            _handoffText = State(initialValue: prompt)
         }
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            if isFirstAgent || isCloudOnboarding {
+            if isFirstAgent || isCloudOnboarding || isHandoff {
                 VStack(spacing: 8) {
                     SaiAvatar(size: 40)
                     Text(setupTitle)
@@ -111,7 +125,7 @@ struct NewAgentSheet: View {
                         }
                     } else {
                         TextField("Name", text: $name)
-                        if !isCloudOnboarding {
+                        if !isCloudOnboarding && !isHandoff {
                             Picker("Runs", selection: $location) {
                                 ForEach(AgentLocation.allCases) { location in
                                     Label(location.displayName, systemImage: location.symbol).tag(location)
@@ -124,6 +138,15 @@ struct NewAgentSheet: View {
                                     .font(.caption).foregroundStyle(.orange)
                             }
                         }
+                    }
+                }
+                if isHandoff {
+                    Section("Handoff brief") {
+                        TextEditor(text: $handoffText)
+                            .font(.callout)
+                            .frame(minHeight: 120)
+                        Text("This is the first message the cloud agent receives. Your local chat stays here; files and the live screen are not moved.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 if location == .cloud, !isCloudOnboarding || isBoxOnboarding {
@@ -174,9 +197,11 @@ struct NewAgentSheet: View {
                         }
                         if location != .linuxVM, harness == .deepSeek, !DeepSeekTurn.isAvailable {
                             DeepSeekInstallHelp()
-                        } else if isBoxOnboarding, harness == .claudeCode, BoxAccount.claude == nil {
+                        } else if (isBoxOnboarding || isHandoff), computer == .box,
+                                  harness == .claudeCode, BoxAccount.claude == nil {
                             Link("Install Claude Code on this Mac", destination: URL(string: "https://code.claude.com/docs/en/setup")!)
-                        } else if isBoxOnboarding, harness == .codex, CodexAccount.executable == nil {
+                        } else if (isBoxOnboarding || isHandoff), computer == .box,
+                                  harness == .codex, CodexAccount.executable == nil {
                             Link("Install Codex on this Mac", destination: URL(string: "https://learn.chatgpt.com/docs/cli")!)
                         }
                     }
@@ -240,7 +265,9 @@ struct NewAgentSheet: View {
                 }
                 if !isFirstAgent, !isCloudOnboarding {
                     Section {
-                        Text("A new agent starts with its own chat and harness session.")
+                        Text(isHandoff
+                             ? "The new cloud agent starts with the brief above. Your local chat stays here."
+                             : "A new agent starts with its own chat and harness session.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -307,11 +334,15 @@ struct NewAgentSheet: View {
 
     private var setupTitle: String {
         if isFirstAgent { return "Set up your first agent" }
+        if isHandoff { return computer == .sai ? "Continue in Sai" : "Continue in Box" }
         return isBoxOnboarding ? "Set up Simular Box" : "Set up Sai"
     }
 
     private var setupSubtitle: String {
         if isFirstAgent { return "The open-source agent that uses apps and websites on its own private desktop." }
+        if isHandoff {
+            return "A new cloud agent starts with the brief below. Review it, then continue."
+        }
         return isBoxOnboarding
             ? "Connect a Box and choose the harness and model for this agent."
             : "Connect your Sai account and choose a cloud computer."
@@ -322,6 +353,7 @@ struct NewAgentSheet: View {
         case .firstAgent: "Set up agent"
         case .cloudOnboarding: isBoxOnboarding ? "Add Box agent" : "Add Sai agent"
         case .newAgent: "Create"
+        case .handoff: computer == .sai ? "Continue in Sai" : "Continue in Box"
         }
     }
 
@@ -335,6 +367,18 @@ struct NewAgentSheet: View {
                 return draft.hasAvailableKey && (draft.computer == .box ||
                     (saiDiscovery == nil && customSaiMachines.contains { $0.id == customSaiMachine }))
             }
+        }
+        if isHandoff {
+            if computer == .box {
+                guard model.hasBoxKey else { return false }
+                switch harness {
+                case .claudeCode: return BoxAccount.claude != nil
+                case .codex: return CodexAccount.executable != nil
+                case .deepSeek: return DeepSeekTurn.isAvailable
+                case .sai: return false
+                }
+            }
+            return model.hasSaiKey && model.saiMachines.contains { $0.id == saiMachine }
         }
         guard isCloudOnboarding else { return true }
         if isBoxOnboarding { return model.hasBoxKey }
@@ -580,6 +624,17 @@ struct NewAgentSheet: View {
         case let .cloudOnboarding(_, _, finished):
             finished()
         case .newAgent:
+            dismiss()
+        case .handoff:
+            let brief = handoffText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !brief.isEmpty else {
+                setupError = "Add a brief so the cloud agent knows what to continue."
+                return
+            }
+            guard model.send(brief, to: model.agent) else {
+                setupError = "The cloud agent was created, but the handoff couldn’t start. Open it from the sidebar."
+                return
+            }
             dismiss()
         }
     }

@@ -25,6 +25,8 @@ struct ChatView: View {
     @State private var showsOpenRouterSettings = false
     @State private var showsCustomModelSettings = false
     @State private var showsOllamaCatalog = false
+    @State private var handoff: HandoffRequest?
+    @State private var handoffDismissed = false
 
     private enum TranscriptAnchor: Hashable {
         case row(String)
@@ -46,6 +48,13 @@ struct ChatView: View {
             return text.range(of: #"(?<![\p{L}\p{N}\p{M}_@])"# + escaped + #"(?![\p{L}\p{N}\p{M}_-])"#,
                               options: .regularExpression) != nil
         }
+    }
+
+    private struct HandoffRequest: Identifiable {
+        let id = UUID()
+        let computer: CloudComputer
+        let prompt: String
+        let suggestedName: String
     }
 
     private static let nearBottom: CGFloat = 40
@@ -75,6 +84,10 @@ struct ChatView: View {
             }
             .sheet(isPresented: $showsOllamaCatalog) {
                 OllamaCatalogView(selection: $model.agentModel)
+            }
+            .sheet(item: $handoff) { request in
+                NewAgentSheet(.handoff(prompt: request.prompt, computer: request.computer,
+                                       suggestedName: request.suggestedName))
             }
             .sheet(isPresented: $showsOpenRouterCatalog) {
                 OpenRouterCatalogView(selection: $model.openRouterModel)
@@ -108,6 +121,8 @@ struct ChatView: View {
             .onChange(of: agent.id) {
                 highlightedMentionID = nil
                 dismissesMentionSuggestions = false
+                handoff = nil
+                handoffDismissed = false
             }
             .onChange(of: model.agents.map(\.handoffConversationID)) { _, conversations in
                 attachmentDrafts = attachmentDrafts.filter { conversations.contains($0.key) }
@@ -130,6 +145,12 @@ struct ChatView: View {
         return VStack(spacing: 0) {
             topBar
             transcript
+            if let card = handoffCard {
+                card
+                    .frame(maxWidth: 820)
+                    .padding(.horizontal, 24)
+                    .padding(.top, 8)
+            }
             if let banner = computerBanner {
                 banner
                     .frame(maxWidth: 820)
@@ -489,6 +510,75 @@ struct ChatView: View {
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
         .background(RoundedRectangle(cornerRadius: 14).fill(Theme.bubble))
+    }
+
+    /// Offers to continue a local chat on Sai or Box. The cloud agent starts with a short brief;
+    /// the local chat and its computer stay here.
+    private var handoffCard: AnyView? {
+        guard agent.config.privacy != .remote, !agent.isRunning, !handoffDismissed else { return nil }
+        guard agent.items.contains(where: { item in
+            if case .user = item.kind { return true }
+            return false
+        }) else { return nil }
+        return AnyView(
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "cloud").foregroundStyle(.secondary).accessibilityHidden(true)
+                    Text("Need more time or a computer that stays on?")
+                        .font(.callout.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
+                }
+                Text("Continue this chat in the cloud. Sai runs it for you; Box gives your agent its own computer. The new agent starts with a brief from this chat.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    Button("Continue in Sai") { beginHandoff(.sai) }
+                        .buttonStyle(.borderedProminent).tint(Theme.accent)
+                    Button("Continue in Box") { beginHandoff(.box) }
+                        .buttonStyle(.bordered)
+                    Spacer(minLength: 8)
+                    Button("Not now") { handoffDismissed = true }
+                        .buttonStyle(.plain).font(.caption)
+                }
+                .controlSize(.small)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+            .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.hairline).allowsHitTesting(false) }
+        )
+    }
+
+    private func beginHandoff(_ computer: CloudComputer) {
+        handoff = HandoffRequest(
+            computer: computer,
+            prompt: handoffBrief,
+            suggestedName: "\(agent.config.name) · \(computer == .sai ? "Sai" : "Box")"
+        )
+    }
+
+    private var handoffBrief: String {
+        let user = agent.items.last(where: { item in
+            if case .user = item.kind { return true }
+            return false
+        })?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var progress: [String] = []
+        for item in agent.items.suffix(8) {
+            switch item.kind {
+            case .agent, .notice:
+                let text = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty { progress.append(text) }
+            default:
+                continue
+            }
+        }
+        var parts = ["You are continuing a task from Agent S on my Mac."]
+        if !user.isEmpty { parts.append("Original request:\n\(user)") }
+        if !progress.isEmpty {
+            parts.append("Progress from the Mac chat:\n" + progress.suffix(4).joined(separator: "\n\n"))
+        }
+        parts.append("Continue the task from here. If you need something from me, ask.")
+        return String(parts.joined(separator: "\n\n").prefix(4000))
     }
 
     // MARK: Composer
