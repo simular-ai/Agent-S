@@ -12,8 +12,7 @@ struct NewAgentSheet: View {
         case firstAgent
         case cloudOnboarding(CloudSetup, back: () -> Void, finished: () -> Void)
         case newAgent(AgentLocation)
-        /// Continue an existing local chat on a cloud computer. The brief below becomes the new
-        /// cloud agent's first message; the local chat stays where it is.
+        /// Continue a local chat on a cloud computer by sending a reviewed brief.
         case handoff(prompt: String, computer: CloudComputer, suggestedName: String)
     }
 
@@ -35,6 +34,7 @@ struct NewAgentSheet: View {
     private var isBoxOnboarding: Bool { isCloudOnboarding && computer == .box }
     @State private var name: String
     @State private var handoffText: String = ""
+    @State private var handoffAgentID: UUID?
     @State private var setupError: String?
     @State private var location: AgentLocation
     @State private var harness: Harness
@@ -97,7 +97,11 @@ struct NewAgentSheet: View {
         VStack(spacing: 0) {
             if isFirstAgent || isCloudOnboarding || isHandoff {
                 VStack(spacing: 8) {
-                    SaiAvatar(size: 40)
+                    if isHandoff {
+                        CloudHandoffLogo(computer: computer)
+                    } else {
+                        SaiAvatar(size: 40)
+                    }
                     Text(setupTitle)
                         .font(.title2.weight(.semibold))
                         .accessibilityAddTraits(.isHeader)
@@ -110,32 +114,35 @@ struct NewAgentSheet: View {
                 .padding(.bottom, 4)
             }
             Form {
-                Section {
-                    if isFirstAgent {
-                        Label(location.displayName, systemImage: location.symbol)
-                        Text("Your agent gets a separate desktop that runs on this Mac.")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Picker("Sandbox memory", selection: Binding(
-                            get: { sandboxMemory ?? model.computerMemory },
-                            set: { sandboxMemory = $0 }
-                        )) {
-                            ForEach(LinuxVM.MemoryAllocation.allCases, id: \.self) { allocation in
-                                Text(SystemMemory.format(allocation.bytes)).tag(allocation)
-                            }
-                        }
-                    } else {
-                        TextField("Name", text: $name)
-                        if !isCloudOnboarding && !isHandoff {
-                            Picker("Runs", selection: $location) {
-                                ForEach(AgentLocation.allCases) { location in
-                                    Label(location.displayName, systemImage: location.symbol).tag(location)
+                if isHandoff { handoffDestinationSection }
+                if !isHandoff || configuresHandoffAgent {
+                    Section {
+                        if isFirstAgent {
+                            Label(location.displayName, systemImage: location.symbol)
+                            Text("Your agent gets a separate desktop that runs on this Mac.")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Picker("Sandbox memory", selection: Binding(
+                                get: { sandboxMemory ?? model.computerMemory },
+                                set: { sandboxMemory = $0 }
+                            )) {
+                                ForEach(LinuxVM.MemoryAllocation.allCases, id: \.self) { allocation in
+                                    Text(SystemMemory.format(allocation.bytes)).tag(allocation)
                                 }
                             }
-                            .pickerStyle(.segmented)
-                            Text(location.summary).font(.caption).foregroundStyle(.secondary)
-                            if location == .thisMac {
-                                Label("Review each action before approving it.", systemImage: "exclamationmark.shield")
-                                    .font(.caption).foregroundStyle(.orange)
+                        } else {
+                            TextField("Name", text: $name)
+                            if !isCloudOnboarding && !isHandoff {
+                                Picker("Runs", selection: $location) {
+                                    ForEach(AgentLocation.allCases) { location in
+                                        Label(location.displayName, systemImage: location.symbol).tag(location)
+                                    }
+                                }
+                                .pickerStyle(.segmented)
+                                Text(location.summary).font(.caption).foregroundStyle(.secondary)
+                                if location == .thisMac {
+                                    Label("Review each action before approving it.", systemImage: "exclamationmark.shield")
+                                        .font(.caption).foregroundStyle(.orange)
+                                }
                             }
                         }
                     }
@@ -145,13 +152,13 @@ struct NewAgentSheet: View {
                         TextEditor(text: $handoffText)
                             .font(.callout)
                             .frame(minHeight: 120)
-                        Text("This is the first message the cloud agent receives. Your local chat stays here; files and the live screen are not moved.")
+                        Text("The selected cloud agent receives this brief. Your local chat and files stay here.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                if location == .cloud, !isCloudOnboarding || isBoxOnboarding {
+                if setsUpComputer, location == .cloud, computer == .box || (!isCloudOnboarding && !isHandoff) {
                     Section("Computer") {
-                        if !isBoxOnboarding {
+                        if !isBoxOnboarding, !isHandoff {
                             Picker("Computer", selection: $computer) {
                                 ForEach(CloudComputer.allCases) { Text($0.displayName).tag($0) }
                             }
@@ -175,6 +182,10 @@ struct NewAgentSheet: View {
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             TextField("Box name", text: $boxName, prompt: Text("Default Simular Box"))
+                            if isHandoff {
+                                Text("Enter an existing Box name or leave it blank to use your default Box.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                             if boxEndpoint.usesProduction {
                                 if isBoxOnboarding, model.hasBoxKey {
                                     Label("Box key saved", systemImage: "checkmark.circle.fill")
@@ -186,7 +197,10 @@ struct NewAgentSheet: View {
                         }
                     }
                 }
-                if cloudComputer != .sai {
+                if setsUpComputer, harness == .sai {
+                    saiSection
+                }
+                if cloudComputer != .sai, !isHandoff || configuresHandoffAgent {
                     Section("Harness") {
                         Picker("Harness", selection: Binding(get: { harness }, set: selectHarness)) {
                             ForEach(availableHarnesses) { Text($0.displayName).tag($0) }
@@ -206,9 +220,7 @@ struct NewAgentSheet: View {
                         }
                     }
                 }
-                if harness == .sai {
-                    saiSection
-                } else {
+                if harness != .sai, !isHandoff || configuresHandoffAgent {
                     Section("Model") {
                         if availableProviders.count > 1 {
                             Picker("Provider", selection: Binding(
@@ -263,11 +275,9 @@ struct NewAgentSheet: View {
                         }
                     }
                 }
-                if !isFirstAgent, !isCloudOnboarding {
+                if !isFirstAgent, !isCloudOnboarding, !isHandoff {
                     Section {
-                        Text(isHandoff
-                             ? "The new cloud agent starts with the brief above. Your local chat stays here."
-                             : "A new agent starts with its own chat and harness session.")
+                        Text("A new agent starts with its own chat and harness session.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -310,20 +320,25 @@ struct NewAgentSheet: View {
         }
         .onChange(of: computer) { _, _ in fitHarness() }
         .onChange(of: location) { _, _ in fitHarness() }
-        .onChange(of: model.saiMachines) { _, machines in
-            if saiMachine.isEmpty { saiMachine = machines.first(where: \.online)?.id ?? machines.first?.id ?? "" }
+        .onAppear {
+            if isHandoff { handoffAgentID = savedHandoffAgents.first?.id }
         }
-        .task(id: harness != .sai && selectedProvider == .ollama) {
-            if harness != .sai, selectedProvider == .ollama { await model.refreshOllama() }
+        .onChange(of: model.saiMachines) { _, machines in
+            if saiMachine.isEmpty || (isHandoff && !machines.contains { $0.id == saiMachine }) {
+                saiMachine = (machines.first(where: \.online) ?? machines.first)?.id ?? ""
+            }
+        }
+        .task(id: setsUpComputer && harness != .sai && selectedProvider == .ollama) {
+            if setsUpComputer, harness != .sai, selectedProvider == .ollama { await model.refreshOllama() }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            if harness != .sai, selectedProvider == .ollama, !model.ollamaReady {
+            if setsUpComputer, harness != .sai, selectedProvider == .ollama, !model.ollamaReady {
                 Task { await model.refreshOllama() }
             }
         }
         // Sai's computers are looked up (which reads the Sai key) only once a Sai agent is chosen.
-        .task(id: harness == .sai && saiEndpoint.usesProduction && model.hasSaiKey) {
-            guard harness == .sai, saiEndpoint.usesProduction, model.hasSaiKey else { return }
+        .task(id: setsUpComputer && harness == .sai && saiEndpoint.usesProduction && model.hasSaiKey) {
+            guard setsUpComputer, harness == .sai, saiEndpoint.usesProduction, model.hasSaiKey else { return }
             await model.refreshSai(production: true)
             if saiMachine.isEmpty {
                 saiMachine = model.saiMachines.first(where: \.online)?.id ?? model.saiMachines.first?.id ?? ""
@@ -341,7 +356,7 @@ struct NewAgentSheet: View {
     private var setupSubtitle: String {
         if isFirstAgent { return "The open-source agent that uses apps and websites on its own private desktop." }
         if isHandoff {
-            return "A new cloud agent starts with the brief below. Review it, then continue."
+            return "Choose a computer and review the brief before sending it."
         }
         return isBoxOnboarding
             ? "Connect a Box and choose the harness and model for this agent."
@@ -357,7 +372,73 @@ struct NewAgentSheet: View {
         }
     }
 
+    private var savedHandoffAgents: [AgentSession] {
+        model.agents.filter { session in
+            guard session.config.computer == computer else { return false }
+            if computer == .box { return true }
+            return !session.config.saiMachine.isEmpty && session.config.saiMachine != SaiAPI.localMachine
+        }
+    }
+
+    private var setsUpComputer: Bool { !isHandoff || handoffAgentID == nil }
+
+    private var matchingHandoffAgent: AgentSession? {
+        guard isHandoff, handoffAgentID == nil, let draft = activeEndpoint,
+              case .success = draft.parsed else { return nil }
+        let machine = draft.usesProduction ? saiMachine : customSaiMachine
+        guard computer == .box || (!machine.isEmpty && machine != SaiAPI.localMachine) else { return nil }
+        let defaultURL = computer == .sai ? AgentEndpoint.saiDefault : AgentEndpoint.boxDefault
+        let target = TaskComputerID(location: .cloud, computer: computer, endpoint: draft.customURL ?? defaultURL,
+                                    machine: machine, box: boxName)
+        return savedHandoffAgents.first { $0.config.taskComputerID == target }
+    }
+
+    private var configuresHandoffAgent: Bool { setsUpComputer && matchingHandoffAgent == nil }
+
+    private var handoffDestinationSection: some View {
+        Section("Destination") {
+            Picker("Connection", selection: Binding(
+                get: { handoffAgentID },
+                set: {
+                    handoffAgentID = $0
+                    setupError = nil
+                }
+            )) {
+                ForEach(savedHandoffAgents) { session in
+                    Text(handoffDestinationLabel(session)).tag(Optional(session.id))
+                }
+                Text("Connect a computer…").tag(nil as UUID?)
+            }
+            if let matchingHandoffAgent {
+                Text("This computer is already connected. The brief goes to \(matchingHandoffAgent.config.name).")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func handoffDestinationLabel(_ session: AgentSession) -> String {
+        let config = session.config
+        let machine: String
+        switch config.taskComputerID {
+        case let .sai(endpoint, id):
+            machine = (endpoint == AgentEndpoint.saiDefault ? model.saiMachines.first { $0.id == id }?.name : nil) ?? id
+        case let .box(_, name):
+            machine = name ?? "Default Simular Box"
+        default:
+            return config.name
+        }
+        let endpoint = config.endpoint.map { " · \($0)" } ?? ""
+        return "\(config.name) · \(machine)\(endpoint)"
+    }
+
+    private var handoffBrief: String { handoffText.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     private var canCreate: Bool {
+        if isHandoff {
+            guard !handoffBrief.isEmpty else { return false }
+            if let handoffAgentID { return savedHandoffAgents.contains { $0.id == handoffAgentID } }
+            if matchingHandoffAgent != nil { return true }
+        }
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         if selectedProvider == .openAICompatible,
            customModel.configuration == nil || customModel.enteredKey.isEmpty { return false }
@@ -437,11 +518,12 @@ struct NewAgentSheet: View {
                 KeySetup.sai(model)
                 if !isCloudOnboarding || model.hasSaiKey {
                     saiChoices(machines: model.saiMachines, models: model.saiModels,
-                               machine: $saiMachine, choice: $saiModel, includesThisMac: !isCloudOnboarding)
-                    if isCloudOnboarding, model.saiMachines.isEmpty {
+                               machine: $saiMachine, choice: $saiModel,
+                               includesThisMac: !isCloudOnboarding && !isHandoff)
+                    if (isHandoff && model.hasSaiKey) || (isCloudOnboarding && model.saiMachines.isEmpty) {
                         if let status = model.saiStatus {
                             Text(status).font(.caption).foregroundStyle(.red)
-                        } else {
+                        } else if model.saiMachines.isEmpty {
                             Text("If you need a computer, add it in Sai and refresh here.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
@@ -473,6 +555,13 @@ struct NewAgentSheet: View {
             if includesThisMac { Text("This Mac's computer (coming)").tag(SaiAPI.localMachine) }
             if machine.wrappedValue.isEmpty { Text("Choose a computer").tag("") }
         }
+        if !isHandoff || configuresHandoffAgent {
+            saiModelChoices(models, choice: choice)
+        }
+    }
+
+    @ViewBuilder
+    private func saiModelChoices(_ models: [SaiAPI.Model], choice: Binding<String>) -> some View {
         let allowed = models.filter(\.allowed)
         Picker("Model", selection: choice) {
             ForEach(allowed) { Text($0.optionTitle(recommended: $0.id == "auto")).tag($0.id) }
@@ -582,6 +671,17 @@ struct NewAgentSheet: View {
 
     private func create() {
         guard canCreate else { return }
+        if isHandoff {
+            if let handoffAgentID {
+                guard let session = savedHandoffAgents.first(where: { $0.id == handoffAgentID }) else { return }
+                continueHandoff(to: session)
+                return
+            }
+            if let matchingHandoffAgent {
+                continueHandoff(to: matchingHandoffAgent, endpointKey: activeEndpoint?.enteredKey ?? "")
+                return
+            }
+        }
         let draft = activeEndpoint
         let endpoint: String?
         do {
@@ -599,16 +699,19 @@ struct NewAgentSheet: View {
             ollamaModel: ollamaModel, openRouterModel: openRouterModel,
             saiMachine: usesCustomSai ? customSaiMachine : saiMachine, saiModel: usesCustomSai ? customSaiModel : saiModel,
             cloudComputer: cloudComputer,
-            boxName: boxName.trimmingCharacters(in: .whitespaces).isEmpty ? nil : boxName.trimmingCharacters(in: .whitespaces),
+            boxName: boxName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? nil : boxName.trimmingCharacters(in: .whitespacesAndNewlines),
             endpoint: endpoint,
             customModel: usesCustomModel ? customModel.configuration : nil)
+        let newAgent: AgentSession?
         do {
             if isFirstAgent {
                 try model.completeFirstAgentSetup(config, customModelKey: customKey)
+                newAgent = nil
             } else {
                 let endpointKey = draft?.hasSavedKey == false ? draft?.enteredKey ?? "" : ""
-                try model.createAgent(config, endpointKey: endpointKey, customModelKey: customKey,
-                                      selectAfterCreation: !isCloudOnboarding)
+                newAgent = try model.createAgent(config, endpointKey: endpointKey, customModelKey: customKey,
+                                                 selectAfterCreation: !isCloudOnboarding && !isHandoff)
             }
         } catch {
             setupError = "Couldn’t save your agent. \(error.localizedDescription)"
@@ -626,17 +729,36 @@ struct NewAgentSheet: View {
         case .newAgent:
             dismiss()
         case .handoff:
-            let brief = handoffText.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !brief.isEmpty else {
-                setupError = "Add a brief so the cloud agent knows what to continue."
-                return
+            if let newAgent {
+                handoffAgentID = newAgent.id
+                continueHandoff(to: newAgent)
             }
-            guard model.send(brief, to: model.agent) else {
-                setupError = "The cloud agent was created, but the handoff couldn’t start. Open it from the sidebar."
-                return
-            }
-            dismiss()
         }
+    }
+
+    private func continueHandoff(to session: AgentSession, endpointKey: String = "") {
+        if session.isRunning || session.isStopping || session.isSendingSteering {
+            setupError = "\(session.config.name) is busy. Try again when it finishes."
+            return
+        }
+        if !endpointKey.isEmpty {
+            do {
+                try model.ensureEndpointKey(for: session.config, enteredKey: endpointKey)
+            } catch {
+                setupError = error.localizedDescription
+                return
+            }
+        }
+        if let blocker = model.chatBlocker(for: session) {
+            setupError = blocker
+            return
+        }
+        guard model.send(handoffBrief, to: session, isHandoff: true) else {
+            setupError = "Couldn’t start the handoff. Check the connection and try again."
+            return
+        }
+        dismiss()
+        model.select(session)
     }
 
     private struct EndpointDraft {
