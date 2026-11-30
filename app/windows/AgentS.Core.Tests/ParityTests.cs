@@ -185,8 +185,7 @@ internal static class ParityTests
               && TakeOverInput.Text("") is null && TakeOverInput.Text(new string('a', 4097)) is null, "Text is base64 and bounded");
     }
 
-    [Fact]
-    public void Arm64HelperPeArchitectureAndPackagePayloadVerification()
+    public static void Arm64HelperPeArchitectureAndPackagePayloadVerification(Action<bool, string> check)
     {
         var projectRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", ".."));
         var windowsProj = Path.Combine(projectRoot, "AgentS.Windows", "AgentS.Windows.csproj");
@@ -220,16 +219,16 @@ internal static class ParityTests
         }))
         {
             pub?.WaitForExit();
-            Assert.Equal(0, pub?.ExitCode ?? -1);
+            check(pub?.ExitCode == 0, "ARM64 dotnet publish succeeded");
         }
 
         var armCore = Path.Combine(armPublish, "agents-core.exe");
-        Assert.True(File.Exists(armCore), "agents-core.exe missing from ARM64 publish at " + armCore);
+        check(File.Exists(armCore), "agents-core.exe present in ARM64 publish output");
 
         var bytes = File.ReadAllBytes(armCore);
         var peOffset = BitConverter.ToInt32(bytes, 0x3C);
         var machine = BitConverter.ToUInt16(bytes, peOffset + 4);
-        Assert.Equal((ushort)0xAA64, machine);
+        check(machine == 0xAA64, "Published ARM64 binary PE machine type is 0xAA64");
 
         var armOut = Path.Combine(Path.GetTempPath(), "agent-s-arm64-test-pkg");
         if (Directory.Exists(armOut))
@@ -247,21 +246,21 @@ internal static class ParityTests
         }))
         {
             ps?.WaitForExit();
-            Assert.Equal(0, ps?.ExitCode ?? -1);
+            check(ps?.ExitCode == 0, "package-installer.ps1 -Runtime win-arm64 succeeded");
         }
 
         var nupkg = Directory.GetFiles(armOut, "*-full.nupkg").Single();
         using (var zip = System.IO.Compression.ZipFile.OpenRead(nupkg))
         {
             var entry = zip.Entries.FirstOrDefault(e => e.FullName.EndsWith("agents-core.exe", StringComparison.OrdinalIgnoreCase));
-            Assert.NotNull(entry);
+            check(entry != null, "agents-core.exe present in ARM64 full.nupkg package");
 
             var extractedPath = Path.Combine(armOut, "extracted-agents-core.exe");
-            entry.ExtractToFile(extractedPath);
+            entry!.ExtractToFile(extractedPath);
             var extractedBytes = File.ReadAllBytes(extractedPath);
             var extPeOffset = BitConverter.ToInt32(extractedBytes, 0x3C);
             var extMachine = BitConverter.ToUInt16(extractedBytes, extPeOffset + 4);
-            Assert.Equal((ushort)0xAA64, extMachine);
+            check(extMachine == 0xAA64, "Extracted package helper PE machine type is 0xAA64");
         }
     }
 
