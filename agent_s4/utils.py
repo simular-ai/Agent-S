@@ -71,6 +71,55 @@ def _load_val_tasks(base_dir: str, val_set_file: str | None) -> list[str]:
         return json.load(f)
 
 
+KEEP_TIMED_OUT_ENV = "SHADOW_EVOL_KEEP_TIMED_OUT_BUILDER"
+
+
+def keep_timed_out_package(result, clone_dir: str, child_id: str) -> bool:
+    """With SHADOW_EVOL_KEEP_TIMED_OUT_BUILDER=1, a Builder stopped by its time
+    limit is not a crash: its shadow_interface/ as it stands is evaluated,
+    provided every .py file compiles and setup.sh parses. Anything else (a
+    crash, a failed exit, a package that does not compile) returns False."""
+    import logging
+    import subprocess
+
+    log = logging.getLogger("agent_s4.utils")
+    if os.environ.get(KEEP_TIMED_OUT_ENV, "").strip() != "1" or not getattr(
+        result, "timed_out", False
+    ):
+        return False
+    pkg = os.path.join(clone_dir, "shadow_interface")
+    problems = []
+    for root, dirs, files in os.walk(pkg):
+        dirs[:] = [d for d in dirs if d != "__pycache__"]
+        for name in files:
+            if name.endswith(".py"):
+                path = os.path.join(root, name)
+                try:
+                    with open(path, encoding="utf-8") as fh:
+                        compile(fh.read(), path, "exec")
+                except (SyntaxError, ValueError, UnicodeDecodeError) as exc:
+                    problems.append(f"{os.path.relpath(path, pkg)}: {exc}")
+    setup = os.path.join(pkg, "setup.sh")
+    if os.path.exists(setup):
+        r = subprocess.run(["bash", "-n", setup], capture_output=True, text=True)
+        if r.returncode != 0:
+            problems.append(f"setup.sh: {r.stderr.strip()[:200]}")
+    if problems:
+        log.warning(
+            "Builder for %s ran out of time and its package does not compile; "
+            "treating it as a crash: %s",
+            child_id,
+            problems[:5],
+        )
+        return False
+    log.warning(
+        "Builder for %s ran out of time; keeping its package as it stands and "
+        "evaluating it",
+        child_id,
+    )
+    return True
+
+
 def stage_results_for_builder(
     variant_id: str,
     base_dir: str,

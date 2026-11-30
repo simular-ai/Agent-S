@@ -165,3 +165,82 @@ def test_command_has_no_extension_by_default(tmp_path):
         model="m", cwd=tmp_path, session_dir=tmp_path / "sessions",
     )
     assert "--extension" not in command
+
+
+def test_continue_flag_only_on_resume(tmp_path):
+    kwargs = dict(
+        prime_bin="prime-agent", task="t", system_prompt="s", model="m",
+        cwd=tmp_path, session_dir=tmp_path / "sessions",
+    )
+    assert "--continue" not in build_prime_command(**kwargs)
+    assert "--continue" in build_prime_command(**kwargs, continue_session=True)
+
+
+def test_provider_errors_split_into_transient_and_permanent():
+    from agent_s4.harness.prime.runner import provider_error_is_transient
+
+    for error in ("429 Too Many Requests", "503 Service Unavailable",
+                  "Provider overloaded", "stream interrupted", "request timed out"):
+        assert provider_error_is_transient(error), error
+    for error in (None, "", "401 invalid api key", "400 maximum context length exceeded",
+                  "something else"):
+        assert not provider_error_is_transient(error), error
+
+
+def _fake_prime(tmp_path, first_error):
+    """A stand-in prime-agent: the first call ends on a provider error, a
+    --continue call ends normally. Each call is logged to calls.jsonl."""
+    script = tmp_path / "fake_prime.py"
+    script.write_text(f'''import json, sys
+with open({str(tmp_path / "calls.jsonl")!r}, "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\\n")
+if "--continue" in sys.argv:
+    msg = {{"role": "assistant", "stopReason": "stop", "content": []}}
+else:
+    msg = {{"role": "assistant", "stopReason": "error", "errorMessage": {first_error!r}, "content": []}}
+print(json.dumps({{"type": "message_end", "message": msg}}))
+print(json.dumps({{"type": "agent_end", "messages": []}}))
+''')
+    return script
+
+
+def _run_args(tmp_path, script, delays):
+    import sys
+    from agent_s4.harness.prime.runner import parse_args
+
+    wrapper = tmp_path / "prime-agent"
+    wrapper.write_text(f"#!/bin/sh\nexec {sys.executable} {script} \"$@\"\n")
+    wrapper.chmod(0o755)
+    return parse_args([
+        "--prime-bin", str(wrapper), "--task", "do it", "--system-prompt", "s",
+        "--model", "m", "--cwd", str(tmp_path), "--session-dir", str(tmp_path / "sessions"),
+        "--provider-retry-delays", delays,
+    ])
+
+
+def test_transient_provider_error_resumes_the_session(tmp_path, capsys):
+    from agent_s4.harness.prime.runner import RESUME_MESSAGE, run
+
+    args = _run_args(tmp_path, _fake_prime(tmp_path, "429 rate limited"), "0")
+    assert run(args) == 0
+    calls = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
+    assert len(calls) == 2
+    assert "--continue" not in calls[0] and calls[0][-1] == "do it"
+    assert "--continue" in calls[1] and calls[1][-1] == RESUME_MESSAGE
+    out = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [e["attempt"] for e in out if e["type"] == "builder_provider_retry"] == [1]
+    assert out[-1]["type"] == "result" and out[-1]["provider_retries"] == 1
+    assert out[-1]["is_error"] is False
+
+
+def test_permanent_provider_error_and_no_delays_do_not_resume(tmp_path, capsys):
+    from agent_s4.harness.prime.runner import run
+
+    args = _run_args(tmp_path, _fake_prime(tmp_path, "401 invalid api key"), "0")
+    assert run(args) == 1
+    assert len((tmp_path / "calls.jsonl").read_text().splitlines()) == 1
+
+    (tmp_path / "calls.jsonl").unlink()
+    args = _run_args(tmp_path, _fake_prime(tmp_path, "429 rate limited"), "")
+    assert run(args) == 1
+    assert len((tmp_path / "calls.jsonl").read_text().splitlines()) == 1

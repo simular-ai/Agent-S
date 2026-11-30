@@ -135,6 +135,7 @@ def run_builder_subprocess(
             read_paths=sandbox_read_paths,
         )
 
+    timed_out = False
     try:
         with open(log_path, "w") as log_f:
             proc = subprocess.Popen(
@@ -151,6 +152,7 @@ def run_builder_subprocess(
                 else:
                     proc.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
+                timed_out = True
                 logger.warning("Builder timed out after %ds, terminating", timeout)
                 proc.terminate()
                 proc.wait(timeout=30)
@@ -211,4 +213,5 @@ def run_builder_subprocess(
         cost_usd=cost,
         log_path=log_path,
         crashed=crashed,
+        timed_out=timed_out,
     )

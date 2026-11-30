@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Iterable, TextIO
 
@@ -28,6 +30,7 @@ def build_prime_command(
     cwd: Path,
     session_dir: Path,
     extensions: Iterable[Path] = (),
+    continue_session: bool = False,
 ) -> list[str]:
     """Build the supported headless invocation without disabling sessions."""
     extension_args = [arg for path in extensions for arg in ("--extension", str(path))]
@@ -35,6 +38,7 @@ def build_prime_command(
         prime_bin,
         "--mode",
         "json",
+        *(["--continue"] if continue_session else []),
         # Do not use Prime's TMPDIR-derived shared socket here. Builder TMPDIR
         # is a short-lived Landlock-private directory and the detached daemon
         # startup can race its default socket-directory bookkeeping. Keep the
@@ -76,7 +80,11 @@ def _assistant_cost(event: dict[str, Any]) -> float:
         return 0.0
 
 
-def relay_jsonl(lines: Iterable[str], output: TextIO) -> tuple[float, bool, bool]:
+def relay_jsonl(
+    lines: Iterable[str],
+    output: TextIO,
+    state: dict[str, Any] | None = None,
+) -> tuple[float, bool, bool]:
     """Relay native events and return ``(cost, saw_agent_end, saw_error)``.
 
     Prime Agent promises JSON lines in this mode.  A future version emitting a
@@ -121,6 +129,12 @@ def relay_jsonl(lines: Iterable[str], output: TextIO) -> tuple[float, bool, bool
                     and message.get("role") == "assistant"
                 ):
                     pending_assistant_error = message.get("stopReason") == "error"
+                    if state is not None:
+                        state["last_error"] = (
+                            str(message.get("errorMessage") or "error")
+                            if pending_assistant_error
+                            else None
+                        )
                 if event.get("type") == "tool_execution_end":
                     tool_executions += 1
                     if event.get("isError") is not True:
@@ -131,6 +145,9 @@ def relay_jsonl(lines: Iterable[str], output: TextIO) -> tuple[float, bool, bool
     # mutation. Allow isolated/recovered tool failures, but reject a run with
     # no successful tool execution at all.
     all_tools_failed = tool_executions > 0 and successful_tool_executions == 0
+    if state is not None:
+        state["fatal"] = saw_fatal_error
+        state["all_tools_failed"] = all_tools_failed
     return (
         total_cost,
         saw_agent_end,
@@ -138,88 +155,169 @@ def relay_jsonl(lines: Iterable[str], output: TextIO) -> tuple[float, bool, bool
     )
 
 
+# Provider errors worth waiting out: refusals for capacity, rate limits, gateway and
+# stream failures. Anything else (bad request, auth, context overflow) ends the run.
+_TRANSIENT_PROVIDER_ERROR = re.compile(
+    r"\b(?:429|500|502|503|504|529)\b|concurrent request limit|rate.?limit|overloaded|"
+    r"endpoint busy|terminated|timed? ?out|timeout|connection error|econnreset|socket hang up|"
+    r"stream interrupted|connection to the upstream|connection was lost|upstream model server",
+    re.IGNORECASE,
+)
+_PERMANENT_PROVIDER_ERROR = re.compile(
+    r"\b(?:400|401|403|404)\b|context length|context window|maximum context|api key",
+    re.IGNORECASE,
+)
+RESUME_MESSAGE = "Continue the task from where you left off."
+
+
+def provider_error_is_transient(error: str | None) -> bool:
+    """True for a provider error that waiting can cure (see the patterns above)."""
+    return (
+        bool(error)
+        and bool(_TRANSIENT_PROVIDER_ERROR.search(error))
+        and not _PERMANENT_PROVIDER_ERROR.search(error)
+    )
+
+
 def run(args: argparse.Namespace) -> int:
     args.session_dir.mkdir(parents=True, exist_ok=True)
-    command = build_prime_command(
-        prime_bin=args.prime_bin,
-        task=args.task,
-        system_prompt=args.system_prompt,
-        model=args.model,
-        cwd=args.cwd,
-        session_dir=args.session_dir,
-        extensions=args.extension,
-    )
-    stderr_file = tempfile.TemporaryFile(mode="w+t", encoding="utf-8")
-    try:
+    # --provider-retry-delays "30,60,...": seconds to wait before each resume
+    # after a transient provider error. Empty: no resume (the old behaviour).
+    delays = [
+        float(x)
+        for x in (getattr(args, "provider_retry_delays", "") or "").split(",")
+        if x.strip()
+    ]
+    stop: dict[str, Any] = {"signal": None}
+    current: dict[str, Any] = {"process": None}
+
+    # The outer builder timeout targets this adapter process. Forward its
+    # termination to Prime Agent so a timed-out run cannot leave an orphaned
+    # model/tool process behind, and end a back-off wait at once.
+    def forward_signal(signum: int, _frame: Any) -> None:
+        stop["signal"] = signum
+        process = current["process"]
+        if process is not None and process.poll() is None:
+            process.send_signal(signum)
+
+    signal.signal(signal.SIGTERM, forward_signal)
+    signal.signal(signal.SIGINT, forward_signal)
+
+    total_cost = 0.0
+    saw_agent_end = False
+    saw_error = True
+    exit_code = 1
+    task = args.task
+    continue_session = False
+    retries = 0
+    while True:
+        command = build_prime_command(
+            prime_bin=args.prime_bin,
+            task=task,
+            system_prompt=args.system_prompt,
+            model=args.model,
+            cwd=args.cwd,
+            session_dir=args.session_dir,
+            extensions=args.extension,
+            continue_session=continue_session,
+        )
+        state: dict[str, Any] = {}
+        stderr_file = tempfile.TemporaryFile(mode="w+t", encoding="utf-8")
         try:
-            process = subprocess.Popen(
-                command,
-                cwd=str(args.cwd),
-                stdout=subprocess.PIPE,
-                stderr=stderr_file,
-                text=True,
-                encoding="utf-8",
+            try:
+                process = subprocess.Popen(
+                    command,
+                    cwd=str(args.cwd),
+                    stdout=subprocess.PIPE,
+                    stderr=stderr_file,
+                    text=True,
+                    encoding="utf-8",
+                )
+            except OSError as exc:
+                print(
+                    json.dumps(
+                        {
+                            "type": "prime_agent_launch_error",
+                            "error": str(exc),
+                        }
+                    ),
+                    flush=True,
+                )
+                return 127
+            current["process"] = process
+            assert process.stdout is not None
+            cost, saw_agent_end, saw_error = relay_jsonl(
+                process.stdout,
+                sys.stdout,
+                state,
             )
-        except OSError as exc:
+            total_cost += cost
+            exit_code = process.wait()
+            current["process"] = None
+            stderr_file.seek(0)
+            stderr_text = stderr_file.read()
+            if stderr_text:
+                print(
+                    json.dumps(
+                        {
+                            "type": "prime_agent_stderr",
+                            "text": stderr_text[-32768:],
+                            "truncated": len(stderr_text) > 32768,
+                        },
+                        ensure_ascii=False,
+                    ),
+                    flush=True,
+                )
+        finally:
+            stderr_file.close()
+        error = state.get("last_error")
+        if (
+            stop["signal"] is None
+            and saw_error
+            and not state.get("fatal")
+            and provider_error_is_transient(error)
+            and retries < len(delays)
+        ):
+            delay = delays[retries]
+            retries += 1
             print(
                 json.dumps(
                     {
-                        "type": "prime_agent_launch_error",
-                        "error": str(exc),
+                        "type": "builder_provider_retry",
+                        "attempt": retries,
+                        "of": len(delays),
+                        "delay_s": delay,
+                        "error": str(error)[:300],
                     }
                 ),
                 flush=True,
             )
-            return 127
-
-        # The outer builder timeout targets this adapter process. Forward its
-        # termination to Prime Agent so a timed-out run cannot leave an orphaned
-        # model/tool process behind.
-        def forward_signal(signum: int, _frame: Any) -> None:
-            if process.poll() is None:
-                process.send_signal(signum)
-
-        signal.signal(signal.SIGTERM, forward_signal)
-        signal.signal(signal.SIGINT, forward_signal)
-
-        assert process.stdout is not None
-        total_cost, saw_agent_end, saw_error = relay_jsonl(
-            process.stdout,
-            sys.stdout,
-        )
-        exit_code = process.wait()
-        stderr_file.seek(0)
-        stderr_text = stderr_file.read()
-        if stderr_text:
-            print(
-                json.dumps(
-                    {
-                        "type": "prime_agent_stderr",
-                        "text": stderr_text[-32768:],
-                        "truncated": len(stderr_text) > 32768,
-                    },
-                    ensure_ascii=False,
-                ),
-                flush=True,
-            )
-        print(
-            json.dumps(
-                {
-                    "type": "result",
-                    "subtype": "prime_agent_result",
-                    "total_cost_usd": total_cost,
-                    "prime_agent_exit_code": exit_code,
-                    "saw_agent_end": saw_agent_end,
-                    "is_error": exit_code != 0 or not saw_agent_end or saw_error,
-                }
-            ),
-            flush=True,
-        )
-        if exit_code != 0:
-            return exit_code
-        return 0 if saw_agent_end and not saw_error else 1
-    finally:
-        stderr_file.close()
+            deadline = time.monotonic() + delay
+            while stop["signal"] is None and time.monotonic() < deadline:
+                time.sleep(max(0.0, min(1.0, deadline - time.monotonic())))
+            if stop["signal"] is not None:
+                break
+            task = RESUME_MESSAGE
+            continue_session = True
+            continue
+        break
+    print(
+        json.dumps(
+            {
+                "type": "result",
+                "subtype": "prime_agent_result",
+                "total_cost_usd": total_cost,
+                "prime_agent_exit_code": exit_code,
+                "saw_agent_end": saw_agent_end,
+                "is_error": exit_code != 0 or not saw_agent_end or saw_error,
+                "provider_retries": retries,
+            }
+        ),
+        flush=True,
+    )
+    if exit_code != 0:
+        return exit_code
+    return 0 if saw_agent_end and not saw_error else 1
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -231,6 +329,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--cwd", type=Path, required=True)
     parser.add_argument("--session-dir", type=Path, required=True)
     parser.add_argument("--extension", type=Path, action="append", default=[])
+    parser.add_argument("--provider-retry-delays", default="")
     return parser.parse_args(argv)
 
 
