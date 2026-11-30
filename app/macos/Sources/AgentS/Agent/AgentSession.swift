@@ -83,6 +83,9 @@ struct AgentConfig: Codable, Identifiable, Equatable {
     var customModel: OpenAICompatibleModel?
     var codexWorkspacePath: String? = nil
     var codexSandboxMode: CodexSandboxMode? = nil
+    /// What the agent says about itself: what it can do, what it is good at, what it can access.
+    /// Optional so older saved agents load, and so a blank profile falls back to its settings.
+    var profile: AgentProfile? = nil
     var autoApproveActions: Bool? = nil
     // Older sandbox chats start on Send. Only a sandbox-specific choice changes that default.
     var askBeforeSandboxRuns: Bool? = nil
