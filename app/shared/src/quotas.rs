@@ -62,8 +62,9 @@ fn normalize_codex(data: &serde_json::Value) -> Result<NormalizedQuota, String> 
     for key in &["primary", "secondary"] {
         if let Some(window) = snapshot.get(*key) {
             let duration = window.get("windowDurationMins").and_then(|v| v.as_i64());
-            let used = window.get("usedPercent").and_then(|v| v.as_f64().or_else(|| v.as_i64().map(|i| i as f64)));
-            let reset = window.get("resetsAt").and_then(|v| v.as_f64().or_else(|| v.as_i64().map(|i| i as f64)));
+            // Codex requires integer usedPercent and resetsAt; reject floating point representations
+            let used = window.get("usedPercent").and_then(|v| v.as_i64().map(|i| i as f64));
+            let reset = window.get("resetsAt").and_then(|v| v.as_i64().map(|i| i as f64));
 
             if duration == Some(7 * 24 * 60) {
                 if let (Some(used_val), Some(reset_val)) = (used, reset) {
@@ -147,6 +148,20 @@ mod tests {
         let res = normalize(req).unwrap();
         assert_eq!(res.percent_left, 3);
         assert_eq!(res.label, "Weekly limit · 3% left");
+    }
+
+    #[test]
+    fn test_codex_rejects_floating_point() {
+        let req = QuotaRequest {
+            provider: "codex".to_string(),
+            raw_data: json!({
+                "rateLimits": {
+                    "limitId": "codex",
+                    "primary": { "windowDurationMins": 10080, "usedPercent": 50.5, "resetsAt": 2000000000 }
+                }
+            }),
+        };
+        assert!(normalize(req).is_err());
     }
 
     #[test]
