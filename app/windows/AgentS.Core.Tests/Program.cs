@@ -97,6 +97,7 @@ await ThisPcTests.Run(Check);
 MarkdownTests.Run(Check);
 await BoxTests.Run(Check);
 ParityTests.Run(Check);
+ParityTests.Arm64HelperPeArchitectureAndPackagePayloadVerification(Check);
 MemoryTests.Run(Check);
 Console.WriteLine($"{passed} assertions passed.");
 return 0;
