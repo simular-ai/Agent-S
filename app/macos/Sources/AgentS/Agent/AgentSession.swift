@@ -89,6 +89,7 @@ struct AgentConfig: Codable, Identifiable, Equatable {
     var autoApproveActions: Bool? = nil
     // Older sandbox chats start on Send. Only a sandbox-specific choice changes that default.
     var askBeforeSandboxRuns: Bool? = nil
+    var isDefaultBoxAgent: Bool? = nil
 }
 
 /// An agent as saved on disk: its definition, its chat, and its harness sessions (so it resumes

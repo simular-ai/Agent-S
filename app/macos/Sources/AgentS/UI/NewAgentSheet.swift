@@ -11,6 +11,7 @@ struct NewAgentSheet: View {
     enum Mode {
         case firstAgent
         case cloudOnboarding(CloudSetup, back: () -> Void, finished: () -> Void)
+        case boxAgent
         case newAgent(AgentLocation)
         /// Continue a local chat on a cloud computer by sending a reviewed brief.
         case handoff(prompt: String, computer: CloudComputer, suggestedName: String)
@@ -31,6 +32,10 @@ struct NewAgentSheet: View {
         if case .handoff = mode { return true }
         return false
     }
+    private var isDefaultBoxSetup: Bool {
+        if case .boxAgent = mode { return true }
+        return false
+    }
     private var isBoxOnboarding: Bool { isCloudOnboarding && computer == .box }
     @State private var name: String
     @State private var handoffText: String = ""
@@ -49,6 +54,7 @@ struct NewAgentSheet: View {
     @State private var saiMachine = ""
     @State private var saiModel = "auto"
     @State private var computer: CloudComputer
+    @State private var installedBoxHarnesses: [Harness] = []
     @State private var boxName = ""
     @State private var saiEndpoint = EndpointDraft(computer: .sai)
     @State private var boxEndpoint = EndpointDraft(computer: .box)
@@ -80,6 +86,11 @@ struct NewAgentSheet: View {
                 _providerOverride = State(initialValue: provider)
                 _name = State(initialValue: "Box Agent")
             }
+        case .boxAgent:
+            _location = State(initialValue: .cloud)
+            _computer = State(initialValue: .box)
+            _harness = State(initialValue: .claudeCode)
+            _name = State(initialValue: "Box Agent")
         case let .newAgent(location):
             _location = State(initialValue: location)
             _computer = State(initialValue: .sai)
@@ -96,9 +107,9 @@ struct NewAgentSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if isFirstAgent || isCloudOnboarding || isHandoff {
+            if isFirstAgent || isCloudOnboarding || isHandoff || isDefaultBoxSetup {
                 VStack(spacing: 8) {
-                    if isHandoff {
+                    if isHandoff || isDefaultBoxSetup {
                         CloudHandoffLogo(computer: computer)
                     } else {
                         SaiAvatar(size: 40)
@@ -116,7 +127,7 @@ struct NewAgentSheet: View {
             }
             Form {
                 if isHandoff { handoffDestinationSection }
-                if !isHandoff || configuresHandoffAgent {
+                if !isDefaultBoxSetup, !isHandoff || configuresHandoffAgent {
                     Section {
                         if isFirstAgent {
                             Label(location.displayName, systemImage: location.symbol)
@@ -161,7 +172,9 @@ struct NewAgentSheet: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                if setsUpComputer, location == .cloud, computer == .box || (!isCloudOnboarding && !isHandoff) {
+                if isDefaultBoxSetup {
+                    defaultBoxComputerSection
+                } else if setsUpComputer, location == .cloud, computer == .box || (!isCloudOnboarding && !isHandoff) {
                     Section("Computer") {
                         if !isBoxOnboarding, !isHandoff {
                             Picker("Computer", selection: $computer) {
@@ -213,16 +226,16 @@ struct NewAgentSheet: View {
                         if configuresNativeCodex {
                             CodexSandboxPicker(selection: $codexSandboxMode)
                         }
-                        if isBoxOnboarding {
+                        if isBoxOnboarding || isDefaultBoxSetup {
                             Text("The harness runs on this Mac and controls your Box remotely.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         if location != .linuxVM, harness == .deepSeek, !DeepSeekTurn.isAvailable {
                             DeepSeekInstallHelp()
-                        } else if (isBoxOnboarding || isHandoff), computer == .box,
+                        } else if (isBoxOnboarding || isHandoff || isDefaultBoxSetup), computer == .box,
                                   harness == .claudeCode, BoxAccount.claude == nil {
                             Link("Install Claude Code on this Mac", destination: URL(string: "https://code.claude.com/docs/en/setup")!)
-                        } else if (isBoxOnboarding || isHandoff), computer == .box,
+                        } else if (isBoxOnboarding || isHandoff || isDefaultBoxSetup), computer == .box,
                                   harness == .codex, CodexAccount.executable == nil {
                             Link("Install Codex on this Mac", destination: URL(string: "https://learn.chatgpt.com/docs/cli")!)
                         }
@@ -283,7 +296,7 @@ struct NewAgentSheet: View {
                         }
                     }
                 }
-                if !isFirstAgent, !isCloudOnboarding, !isHandoff {
+                if !isFirstAgent, !isCloudOnboarding, !isHandoff, !isDefaultBoxSetup {
                     Section {
                         Text("A new agent starts with its own chat and harness session.")
                             .font(.caption).foregroundStyle(.secondary)
@@ -310,7 +323,7 @@ struct NewAgentSheet: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if !isFirstAgent {
+                    if !isFirstAgent, !isDefaultBoxSetup {
                         Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                     }
                 }
@@ -320,9 +333,9 @@ struct NewAgentSheet: View {
             }
             .padding(12)
         }
-        .frame(width: 520)
-        .frame(minHeight: isFirstAgent || isCloudOnboarding ? nil : 600, idealHeight: 600,
-               maxHeight: isFirstAgent || isCloudOnboarding ? 620 : 600)
+        .frame(minWidth: isDefaultBoxSetup ? nil : 520, idealWidth: 520, maxWidth: 520)
+        .frame(minHeight: isDefaultBoxSetup || isFirstAgent || isCloudOnboarding ? nil : 600, idealHeight: 600,
+               maxHeight: isDefaultBoxSetup ? .infinity : isFirstAgent || isCloudOnboarding ? 620 : 600)
         .sheet(isPresented: $showsOllamaCatalog) {
             OllamaCatalogView(selection: Binding(get: { ollamaModel }, set: { selectedOllamaModel = $0 }))
         }
@@ -330,6 +343,10 @@ struct NewAgentSheet: View {
         .onChange(of: location) { _, _ in fitHarness() }
         .onAppear {
             if isHandoff { handoffAgentID = savedHandoffAgents.first?.id }
+            if isDefaultBoxSetup {
+                installedBoxHarnesses = BoxAccount.installedHarnesses
+                if let first = installedBoxHarnesses.first { selectHarness(first) }
+            }
         }
         .onChange(of: model.saiMachines) { _, machines in
             if saiMachine.isEmpty || (isHandoff && !machines.contains { $0.id == saiMachine }) {
@@ -340,6 +357,7 @@ struct NewAgentSheet: View {
             if setsUpComputer, harness != .sai, selectedProvider == .ollama { await model.refreshOllama() }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if isDefaultBoxSetup { installedBoxHarnesses = BoxAccount.installedHarnesses }
             if setsUpComputer, harness != .sai, selectedProvider == .ollama, !model.ollamaReady {
                 Task { await model.refreshOllama() }
             }
@@ -355,13 +373,34 @@ struct NewAgentSheet: View {
         .onDisappear { resetCustomSaiDiscovery() }
     }
 
+    private var defaultBoxComputerSection: some View {
+        Section("Private Cloud Computer") {
+            if let box = model.boxComputer {
+                LabeledContent("Box", value: box.name)
+                if let status = box.status { LabeledContent("Status", value: status) }
+                if let credits = box.creditsRemaining {
+                    LabeledContent("Credits left", value: credits.formatted())
+                }
+                Link("Open Box", destination: box.url ?? Box.portal)
+            } else if model.boxStatusChecked {
+                Text("Your Box is unavailable. Check your computer at box.simular.ai.")
+                    .foregroundStyle(.secondary)
+                Link("Open box.simular.ai", destination: Box.portal)
+            } else {
+                ProgressView("Checking for your Box…").controlSize(.small)
+            }
+        }
+    }
+
     private var setupTitle: String {
+        if isDefaultBoxSetup { return "Connect a harness and model" }
         if isFirstAgent { return "Set up your first agent" }
         if isHandoff { return computer == .sai ? "Continue in Sai" : "Continue in Box" }
         return isBoxOnboarding ? "Set up Simular Box" : "Set up Sai"
     }
 
     private var setupSubtitle: String {
+        if isDefaultBoxSetup { return "Box Agent works on a private cloud computer that you own." }
         if isFirstAgent { return "The open-source agent that uses apps and websites on its own private desktop." }
         if isHandoff {
             return "Choose a computer and review the brief before sending it."
@@ -375,6 +414,7 @@ struct NewAgentSheet: View {
         switch mode {
         case .firstAgent: "Set up agent"
         case .cloudOnboarding: isBoxOnboarding ? "Add Box agent" : "Add Sai agent"
+        case .boxAgent: "Create Box Agent"
         case .newAgent: "Create"
         case .handoff: computer == .sai ? "Continue in Sai" : "Continue in Box"
         }
@@ -450,6 +490,11 @@ struct NewAgentSheet: View {
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         if selectedProvider == .openAICompatible,
            customModel.configuration == nil || customModel.enteredKey.isEmpty { return false }
+        if isDefaultBoxSetup {
+            return model.defaultBoxAgent == nil && model.hasBoxKey && model.boxComputer != nil
+                && installedBoxHarnesses.contains(harness) && BoxAccount.installedHarnesses.contains(harness)
+                && (selectedProvider != .openRouter || model.hasOpenRouterKey)
+        }
         if let draft = activeEndpoint {
             guard case .success = draft.parsed else { return false }
             if !draft.usesProduction {
@@ -475,7 +520,8 @@ struct NewAgentSheet: View {
     }
 
     private var activeEndpoint: EndpointDraft? {
-        switch cloudComputer {
+        if isDefaultBoxSetup { return nil }
+        return switch cloudComputer {
         case .sai: saiEndpoint
         case .box: boxEndpoint
         case nil: nil
@@ -713,7 +759,8 @@ struct NewAgentSheet: View {
                 ? nil : boxName.trimmingCharacters(in: .whitespacesAndNewlines),
             endpoint: endpoint,
             customModel: usesCustomModel ? customModel.configuration : nil,
-            codexSandboxMode: configuresNativeCodex ? codexSandboxMode : nil)
+            codexSandboxMode: configuresNativeCodex ? codexSandboxMode : nil,
+            isDefaultBoxAgent: isDefaultBoxSetup ? true : nil)
         let newAgent: AgentSession?
         do {
             if isFirstAgent {
@@ -737,6 +784,8 @@ struct NewAgentSheet: View {
             Task { await model.prepareAndStartSandbox() }
         case let .cloudOnboarding(_, _, finished):
             finished()
+        case .boxAgent:
+            break
         case .newAgent:
             dismiss()
         case .handoff:

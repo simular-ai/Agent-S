@@ -25,6 +25,7 @@ struct ChatView: View {
     @State private var showsOpenRouterSettings = false
     @State private var showsCustomModelSettings = false
     @State private var showsOllamaCatalog = false
+    @State private var showsBoxSignIn = false
     @State private var handoff: HandoffRequest?
 
     private enum TranscriptAnchor: Hashable {
@@ -84,6 +85,7 @@ struct ChatView: View {
             .sheet(isPresented: $showsOllamaCatalog) {
                 OllamaCatalogView(selection: $model.agentModel)
             }
+            .sheet(isPresented: $showsBoxSignIn) { BoxSignInSheet(claimsComputer: true) }
             .sheet(item: $handoff) { request in
                 NewAgentSheet(.handoff(prompt: request.prompt, computer: request.computer,
                                        suggestedName: request.suggestedName))
@@ -121,6 +123,7 @@ struct ChatView: View {
                 highlightedMentionID = nil
                 dismissesMentionSuggestions = false
                 handoff = nil
+                showsBoxSignIn = false
             }
             .onChange(of: model.agents.map(\.handoffConversationID)) { _, conversations in
                 attachmentDrafts = attachmentDrafts.filter { conversations.contains($0.key) }
@@ -460,6 +463,14 @@ struct ChatView: View {
 
     /// Shows the local computer's status and available controls above the composer.
     private var computerBanner: AnyView? {
+        if model.defaultBoxAgent === agent, !model.hasSelectedBoxKey {
+            return AnyView(bannerRow(symbol: "cloud", text: "Your Box is privately owned by you.") {
+                Button(model.boxNeedsReconnect ? "Reconnect Simular Box" : "Sign in to claim your cloud computer") {
+                    showsBoxSignIn = true
+                }
+                .buttonStyle(.borderedProminent)
+            })
+        }
         guard model.agent.config.usesLocalComputer else { return nil }
         if model.isSavingSandbox {
             return AnyView(bannerRow(symbol: nil, text: "Saving sandbox…") { EmptyView() })
@@ -974,9 +985,10 @@ struct ChatView: View {
                 if !model.hasSelectedBoxKey, agent.config.endpoint != nil {
                     Text("Add the endpoint key in this agent’s settings.").foregroundStyle(.secondary)
                 }
-                if (!model.hasSelectedBoxKey && agent.config.endpoint == nil) || (model.provider == .openRouter && !model.hasOpenRouterKey) {
+                let needsBoxConnection = !model.hasSelectedBoxKey && agent.config.endpoint == nil && model.defaultBoxAgent !== agent
+                if needsBoxConnection || (model.provider == .openRouter && !model.hasOpenRouterKey) {
                     Form {
-                        if !model.hasSelectedBoxKey, agent.config.endpoint == nil { BoxConnectionSettings() }
+                        if needsBoxConnection { BoxConnectionSettings() }
                         if model.provider == .openRouter, !model.hasOpenRouterKey { KeySetup.openRouter(model) }
                     }
                     .formStyle(.grouped).frame(maxWidth: 480, maxHeight: 260)
