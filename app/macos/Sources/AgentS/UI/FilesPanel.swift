@@ -248,7 +248,7 @@ private struct FileRow: View {
             Button(entry.isDirectory ? "Open" : "Preview", action: open)
             if !entry.isDirectory {
                 Button("Save to Downloads…") {
-                    Task { await drive.download(entry) }
+                    Task { await drive.saveToDownloads(entry) }
                 }
             }
             Button("Copy Path") {
@@ -280,11 +280,9 @@ private struct FilePreviewSheet: View {
                 Image(systemName: entry.symbol).foregroundStyle(.secondary)
                 Text(entry.name).font(.headline).lineLimit(1).truncationMode(.middle)
                 Spacer()
-                if drive.source == .home {
-                    Button("Save to Downloads…") { Task { await drive.download(entry) } }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                }
+                Button("Save to Downloads…") { Task { await drive.saveToDownloads(entry) } }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 Button("Open") { openExternally() }
                     .buttonStyle(.bordered)
                     .controlSize(.small)

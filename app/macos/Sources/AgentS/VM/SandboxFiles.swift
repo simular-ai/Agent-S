@@ -2,77 +2,23 @@ import AgentSCore
 import AppKit
 import Foundation
 
-/// One row in the sandbox drive.
-struct SandboxEntry: Identifiable, Hashable {
-    /// Where the row sits below the drive's root: "Documents/notes.txt".
-    let path: String
-    let name: String
-    let isDirectory: Bool
-    let isSymbolicLink: Bool
-    let size: Int64
-    let modified: Date?
-
-    var id: String { path }
-
-    var symbol: String {
-        if isSymbolicLink { return "link" }
-        if isDirectory { return "folder.fill" }
-        return Self.symbol(for: name)
-    }
-
-    static func symbol(for name: String) -> String {
-        switch (name as NSString).pathExtension.lowercased() {
-        case "png", "jpg", "jpeg", "gif", "webp", "heic", "tif", "tiff", "bmp": return "photo"
-        case "pdf": return "doc.richtext"
-        case "zip", "gz", "tgz", "tar", "xz", "bz2", "7z": return "archivebox"
-        case "mp4", "mov", "m4v", "webm", "mkv": return "film"
-        case "mp3", "wav", "m4a", "flac", "ogg": return "waveform"
-        case "py", "swift", "sh", "js", "ts", "json", "yaml", "yml", "toml", "md", "txt",
-             "csv", "log", "html", "css", "xml", "ini", "cfg":
-            return "doc.plaintext"
-        default: return "doc"
-        }
-    }
-}
-
-/// The two places the drive can look: the folder the Mac and the guest both mount, and the
-/// guest's own home folder, read over SSH.
-enum SandboxDriveSource: String, CaseIterable, Identifiable {
-    case shared
-    case home
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .shared: return "Shared folder"
-        case .home: return "Sandbox files"
-        }
-    }
-}
-
 /// The sandbox's files, for the computer panel: list a folder, open it, copy files in and out, and
 /// stage a copy on the Mac to preview.
 ///
 /// The shared folder needs no SSH: it is the same directory on both sides (`/mnt/sai` in the
 /// guest), so a copy is instant and works even while the sandbox is off. The guest's home folder
 /// is read through `GuestShell`, one file at a time as base64 over the existing connection.
+/// The file rules themselves live in `SandboxFiles`, so they can be tested without a window.
 @MainActor
 final class SandboxDrive: ObservableObject {
-    /// One copy travels as base64 on a single SSH call; past this it stops feeling like a drive.
-    static let maximumTransferBytes: Int64 = 48_000_000
-    /// Enough for logs and notes, small enough to read on the main thread.
-    static let maximumPreviewBytes: Int64 = 8_000_000
-    static let previewTextBytes = 256_000
+    static var maximumTransferBytes: Int64 { SandboxFiles.maximumTransferBytes }
+    static var maximumPreviewBytes: Int64 { SandboxFiles.maximumPreviewBytes }
+    static var previewTextBytes: Int { SandboxFiles.previewTextBytes }
 
-    struct Failure: LocalizedError {
-        let message: String
-        init(_ message: String) { self.message = message }
-        var errorDescription: String? { message }
-    }
+    typealias Failure = SandboxFiles.Failure
 
     @Published var source: SandboxDriveSource = .shared
-    @Published private(set) var path: [String] = []
+    @Published var path: [String] = []
     @Published private(set) var entries: [SandboxEntry] = []
     @Published private(set) var loading = false
     @Published private(set) var activity: String?
@@ -94,8 +40,7 @@ final class SandboxDrive: ObservableObject {
 
     var shareFolder: URL? { model?.files.share }
 
-    /// The guest's own files need a live SSH connection; the shared folder never does.
-    var needsSandbox: Bool { source == .home }
+    var needsSandbox: Bool { source.needsSandbox }
 
     var canWrite: Bool { !needsSandbox || isSandboxReady }
 
@@ -144,10 +89,7 @@ final class SandboxDrive: ObservableObject {
         defer { loading = false }
         do {
             let listing = try await contents()
-            entries = listing.sorted { first, second in
-                if first.isDirectory != second.isDirectory { return first.isDirectory }
-                return first.name.localizedStandardCompare(second.name) == .orderedAscending
-            }
+            entries = SandboxFiles.sorted(listing)
             error = nil
         } catch is CancellationError {
             // The panel went away mid-read.
@@ -169,26 +111,8 @@ final class SandboxDrive: ObservableObject {
     }
 
     private func sharedContents() throws -> [SandboxEntry] {
-        let manager = FileManager.default
         guard let shareFolder else { throw Failure("This Mac’s shared folder is unavailable.") }
-        if path.isEmpty { try? manager.createDirectory(at: shareFolder, withIntermediateDirectories: true) }
-        let folder = try shareURL(for: path)
-        var isDirectory: ObjCBool = false
-        guard manager.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue else {
-            throw Failure("That folder no longer exists.")
-        }
-        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]
-        let contents = try manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys,
-                                                       options: [.skipsHiddenFiles, .skipsPackageDescendants])
-        return contents.compactMap { url in
-            let values = try? url.resourceValues(forKeys: Set(keys))
-            return SandboxEntry(path: (path + [url.lastPathComponent]).joined(separator: "/"),
-                                name: url.lastPathComponent,
-                                isDirectory: values?.isDirectory ?? false,
-                                isSymbolicLink: values?.isSymbolicLink ?? false,
-                                size: Int64(values?.fileSize ?? 0),
-                                modified: values?.contentModificationDate)
-        }
+        return try SandboxFiles.sharedEntries(inBase: shareFolder, path: path)
     }
 
     private func homeContents(on ip: String) async throws -> [SandboxEntry] {
@@ -203,22 +127,6 @@ final class SandboxDrive: ObservableObject {
             return Self.entries(fromFind: output, parent: path)
         } catch let failure as GuestShell.CommandFailure where failure.status == 3 {
             throw Failure("That folder no longer exists.")
-        }
-    }
-
-    static func entries(fromFind output: String, parent: [String]) -> [SandboxEntry] {
-        output.split(separator: "\0", omittingEmptySubsequences: true).compactMap { record in
-            let fields = record.split(separator: "\t", maxSplits: 3, omittingEmptySubsequences: false)
-            guard fields.count == 4 else { return nil }
-            let name = String(fields[3])
-            guard isSafeName(name) else { return nil }
-            let kind = fields[0].first ?? "-"
-            return SandboxEntry(path: (parent + [name]).joined(separator: "/"),
-                                name: name,
-                                isDirectory: kind == "d",
-                                isSymbolicLink: kind == "l",
-                                size: Int64(fields[1]) ?? 0,
-                                modified: TimeInterval(fields[2]).map(Date.init(timeIntervalSince1970:)))
         }
     }
 
@@ -321,6 +229,37 @@ final class SandboxDrive: ObservableObject {
         }
     }
 
+    /// Saves a copy of a row into Downloads, so the Mac keeps its own file.
+    @discardableResult
+    func saveToDownloads(_ entry: SandboxEntry) async -> URL? {
+        guard let model else { return nil }
+        error = nil
+        defer { activity = nil }
+        do {
+            guard !entry.isDirectory else {
+                throw Failure("Folders are copied file by file: open “\(entry.name)” and save what you need.")
+            }
+            let local: URL
+            switch source {
+            case .shared:
+                activity = "Copying \(entry.name)…"
+                let source = try shareURL(for: entry.path.split(separator: "/").map(String.init))
+                let folder = try Self.downloadsFolder()
+                local = Self.uniqueURL(in: folder, named: entry.name)
+                try FileManager.default.copyItem(at: source, to: local)
+            case .home:
+                guard let ip = model.guestIP else { throw Failure("Turn on the sandbox first.") }
+                activity = "Downloading \(entry.name)…"
+                local = try await copyFromHome(entry, on: ip)
+            }
+            NSWorkspace.shared.activateFileViewerSelecting([local])
+            return local
+        } catch let failure {
+            error = Self.message(failure)
+            return nil
+        }
+    }
+
     private func copyFromHome(_ entry: SandboxEntry, on ip: String) async throws -> URL {
         guard let model else { throw Failure("The sandbox is unavailable.") }
         guard entry.size <= Self.maximumTransferBytes else {
@@ -376,17 +315,7 @@ final class SandboxDrive: ObservableObject {
     /// A host URL inside the shared folder, refusing anything that resolves outside it.
     private func shareURL(for components: [String]) throws -> URL {
         guard let shareFolder else { throw Failure("This Mac’s shared folder is unavailable.") }
-        let base = shareFolder.standardizedFileURL
-        var url = base
-        for component in components {
-            guard Self.isSafeName(component) else { throw Failure("“\(component)” is not a folder the drive can open.") }
-            url.appendPathComponent(component)
-        }
-        let resolved = url.standardizedFileURL
-        guard resolved.path == base.path || resolved.path.hasPrefix(base.path + "/") else {
-            throw Failure("That path points outside the shared folder.")
-        }
-        return resolved
+        return try SandboxFiles.url(inBase: shareFolder, components: components)
     }
 
     static func downloadsFolder() throws -> URL {
@@ -403,37 +332,21 @@ final class SandboxDrive: ObservableObject {
         return folder
     }
 
+    // MARK: - Rules (in `SandboxFiles`, tested on their own)
+
+    static func entries(fromFind output: String, parent: [String]) -> [SandboxEntry] {
+        SandboxFiles.entries(fromFind: output, parent: parent)
+    }
+
     static func uniqueURL(in folder: URL, named name: String) -> URL {
-        let manager = FileManager.default
-        var candidate = folder.appendingPathComponent(name)
-        guard manager.fileExists(atPath: candidate.path) else { return candidate }
-        let base = (name as NSString).deletingPathExtension
-        let suffix = (name as NSString).pathExtension
-        var index = 2
-        while true {
-            let numbered = suffix.isEmpty ? "\(base) \(index)" : "\(base) \(index).\(suffix)"
-            candidate = folder.appendingPathComponent(numbered)
-            if !manager.fileExists(atPath: candidate.path) { return candidate }
-            index += 1
-        }
+        SandboxFiles.uniqueURL(in: folder, named: name)
     }
 
-    static func isSafeName(_ name: String) -> Bool {
-        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\0")
-    }
+    static func isSafeName(_ name: String) -> Bool { SandboxFiles.isSafeName(name) }
 
-    static func quote(_ value: String) -> String {
-        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
-    }
+    static func quote(_ value: String) -> String { SandboxFiles.quote(value) }
 
-    static func formatted(bytes: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-    }
+    static func formatted(bytes: Int64) -> String { SandboxFiles.formatted(bytes: bytes) }
 
-    static func message(_ error: any Error) -> String {
-        if let described = (error as? any LocalizedError)?.errorDescription, !described.isEmpty {
-            return described
-        }
-        return error.localizedDescription
-    }
+    static func message(_ error: any Error) -> String { SandboxFiles.message(error) }
 }
