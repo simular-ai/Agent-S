@@ -22,7 +22,7 @@ public enum SharedCoreError: LocalizedError {
     case timeout
 
     public var errorDescription: String? {
-        match self {
+        switch self {
         case .processNotRunning: return "Shared core process is not running"
         case .encodingError: return "Failed to encode request payload"
         case .invalidResponse(let msg): return "Invalid IPC response: \(msg)"
@@ -37,7 +37,7 @@ public final class SharedCoreClient {
     private var stdinPipe: Pipe?
     private var stdoutPipe: Pipe?
     private let queue = DispatchQueue(label: "ai.simular.agents-core-client")
-    private var pendingContinuations: [(String) -> Void] = []
+    private var pendingContinuations: [(Result<Any, Error>) -> Void] = []
     private var readBuffer = Data()
 
     public init(binaryPath: String? = nil) {
@@ -49,6 +49,9 @@ public final class SharedCoreClient {
             let outPipe = Pipe()
             proc.standardInput = inPipe
             proc.standardOutput = outPipe
+            proc.terminationHandler = { [weak self] _ in
+                self?.handleProcessTermination()
+            }
             do {
                 try proc.run()
                 self.process = proc
@@ -57,6 +60,15 @@ public final class SharedCoreClient {
                 setupReadLoop(pipe: outPipe)
             } catch {
                 print("Failed to start agents-core: \(error)")
+            }
+        }
+    }
+
+    private func handleProcessTermination() {
+        queue.async {
+            while !self.pendingContinuations.isEmpty {
+                let cont = self.pendingContinuations.removeFirst()
+                cont(.failure(SharedCoreError.processNotRunning))
             }
         }
     }
@@ -74,11 +86,31 @@ public final class SharedCoreClient {
                     if let line = String(data: lineData, encoding: .utf8), !line.isEmpty {
                         if !self.pendingContinuations.isEmpty {
                             let continuation = self.pendingContinuations.removeFirst()
-                            continuation(line)
+                            self.dispatchResponse(line: line, continuation: continuation)
                         }
                     }
                 }
             }
+        }
+    }
+
+    private func dispatchResponse(line: String, continuation: @escaping (Result<Any, Error>) -> Void) {
+        guard let lineData = line.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else {
+            continuation(.failure(SharedCoreError.invalidResponse("Malformed JSON")))
+            return
+        }
+
+        if let status = json["status"] as? String {
+            if status == "Ok", let data = json["data"] {
+                continuation(.success(data))
+            } else if let errorMsg = json["data"] as? String {
+                continuation(.failure(SharedCoreError.helperError(errorMsg)))
+            } else {
+                continuation(.failure(SharedCoreError.invalidResponse("Unknown status format")))
+            }
+        } else {
+            continuation(.failure(SharedCoreError.invalidResponse("Missing status field")))
         }
     }
 
@@ -119,26 +151,7 @@ public final class SharedCoreClient {
                 return
             }
 
-            self.pendingContinuations.append { line in
-                guard let lineData = line.data(using: .utf8),
-                      let json = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else {
-                    completion(.failure(SharedCoreError.invalidResponse("Malformed JSON")))
-                    return
-                }
-
-                if let status = json["status"] as? String {
-                    if status == "Ok", let data = json["data"] {
-                        completion(.success(data))
-                    } else if let errorMsg = json["data"] as? String {
-                        completion(.failure(SharedCoreError.helperError(errorMsg)))
-                    } else {
-                        completion(.failure(SharedCoreError.invalidResponse("Unknown status format")))
-                    }
-                } else {
-                    completion(.failure(SharedCoreError.invalidResponse("Missing status field")))
-                }
-            }
-
+            self.pendingContinuations.append(completion)
             stdin.write(writeData)
         }
     }
