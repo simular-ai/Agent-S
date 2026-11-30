@@ -1396,7 +1396,8 @@ struct ChatRow: View {
         case let .approval(id, linkOnly, url, answer):
             ApprovalCard(id: id, text: item.text, linkOnly: linkOnly, url: url, answer: answer,
                          isTaskApproval: item.isTaskApproval == true,
-                         requiresIndividualApproval: item.requiresIndividualApproval == true)
+                         requiresIndividualApproval: item.requiresIndividualApproval == true,
+                         isFilesystemApproval: item.isFilesystemApproval == true)
         case let .notice(isError):
             if let share = item.handoffShare {
                 HandoffShareCard(share: share, text: item.text, onDecision: onHandoffDecision)
@@ -1540,16 +1541,30 @@ struct ApprovalCard: View {
     let answer: String?
     var isTaskApproval = false
     var requiresIndividualApproval = false
+    var isFilesystemApproval = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label(text, systemImage: "hand.raised").font(.callout)
-            if let answer {
+            if isFilesystemApproval {
+                Label("Codex requests filesystem access", systemImage: "folder.badge.questionmark").font(.callout.bold())
+                Text(verbatim: text).font(.callout).textSelection(.enabled)
+            } else {
+                Label(text, systemImage: "hand.raised").font(.callout)
+            }
+            if let answer, isFilesystemApproval {
+                let status = answer == "approve_for_session" ? "Allowed for this session" : answer == "approve" ? "Allowed once" : "Denied"
+                Text(status).font(.caption).foregroundStyle(.secondary)
+            } else if let answer {
                 let status = answer == "deny" ? (isTaskApproval ? "Canceled" : "Denied") : "Approved"
                 Text(status).font(.caption).foregroundStyle(.secondary)
             } else if linkOnly {
                 if let url { Link("Open to continue", destination: url) }
                 Text("Sai continues once it's done.").font(.caption).foregroundStyle(.secondary)
+            } else if isFilesystemApproval {
+                ViewThatFits(in: .horizontal) {
+                    HStack { filesystemActions }
+                    VStack(alignment: .leading) { filesystemActions }
+                }
             } else {
                 HStack {
                     Button(isTaskApproval ? "Start task" : "Approve") { agent.answer(approval: id, with: "approve") }
@@ -1563,6 +1578,15 @@ struct ApprovalCard: View {
         }
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 16).stroke(Theme.hairline))
+    }
+
+    @ViewBuilder private var filesystemActions: some View {
+        Button("Allow once") { agent.answer(approval: id, with: "approve") }
+            .buttonStyle(.borderedProminent).tint(Theme.accent)
+        if agent.supportsCodexSessionGrants {
+            Button("Allow for this session") { agent.answer(approval: id, with: "approve_for_session") }
+        }
+        Button("Deny") { agent.answer(approval: id, with: "deny") }
     }
 }
 

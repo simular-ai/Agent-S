@@ -1,5 +1,6 @@
 import AppKit
 import CoreFoundation
+import Combine
 import Darwin
 import Foundation
 import AgentSCore
@@ -183,7 +184,7 @@ enum CodexAccount {
     }
 
     fileprivate static func connect(dataFolder: URL, inference: CodexInference = .account,
-                                    usesWorkspace: Bool = false) throws -> CodexConnection {
+                                    usesWorkspace: Bool = false, restrictsFilesystem: Bool = false) throws -> CodexConnection {
         guard let executable else { throw CodexFailure("Install Codex on this Mac to use this harness.") }
         let profile = dataFolder.appendingPathComponent(inference.profile, isDirectory: true)
         let home = profile.appendingPathComponent("home", isDirectory: true)
@@ -192,7 +193,7 @@ enum CodexAccount {
             try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         }
         return try CodexConnection(executable: executable, profile: profile, home: home, inference: inference,
-                                   usesWorkspace: usesWorkspace)
+                                   usesWorkspace: usesWorkspace, restrictsFilesystem: restrictsFilesystem)
     }
 }
 
@@ -203,7 +204,7 @@ private struct CodexFailure: LocalizedError {
 }
 
 /// A proxy turn gets its own Codex profile, separate from the user's ChatGPT credentials.
-private enum CodexInference {
+private enum CodexInference: Equatable {
     case account
     case proxy(provider: ModelProvider, url: URL, model: String, key: String, contextTokens: Int?)
 
@@ -263,7 +264,7 @@ private enum CodexInference {
     }
 }
 
-/// One JSON-RPC stream over stdio. Each connection owns only its current account operation or turn.
+/// One JSON-RPC stream over stdio. A local thread can keep its connection for session grants.
 @MainActor
 private final class CodexConnection {
     private let process: Process
@@ -275,19 +276,24 @@ private final class CodexConnection {
     private var events: AsyncStream<[String: Any]>.Iterator
     private var pending: [Int: CheckedContinuation<[String: Any], Error>] = [:]
     private var lastID = 0
-    private var closed = false
+    private(set) var closed = false
+    let id = UUID()
+    var tracksFilesystemGrants = false
+    static let localPermissionProfile = "agent-s-local"
 
     convenience init(executable: URL, profile: URL, home: URL, inference: CodexInference,
-                     usesWorkspace: Bool) throws {
+                     usesWorkspace: Bool, restrictsFilesystem: Bool) throws {
         let process = Process()
-        process.executableURL = executable
+        let binary = restrictsFilesystem ? executable.resolvingSymlinksInPath() : executable
+        process.executableURL = binary
         var arguments = [
             "app-server", "--listen", "stdio://",
             "-c", "web_search=\"disabled\"",
             "-c", "mcp_servers={}",
             usesWorkspace ? "--enable" : "--disable", "shell_tool", "--disable", "hooks", "--disable", "apps",
             "--disable", "plugins", "--disable", "remote_plugin", "--disable", "multi_agent_v2",
-            usesWorkspace ? "--enable" : "--disable", "code_mode", "--disable", "request_permissions_tool",
+            usesWorkspace ? "--enable" : "--disable", "code_mode",
+            usesWorkspace ? "--enable" : "--disable", "request_permissions_tool",
         ]
         if usesWorkspace {
             arguments += [
@@ -301,6 +307,17 @@ private final class CodexConnection {
                 "-c", "shell_environment_policy.inherit=\"core\"",
                 "-c", "shell_environment_policy.exclude=[\"AGENT_S_PROXY_KEY\",\"CODEX_HOME\"]",
                 "-c", "shell_environment_policy.set.PATH=\"/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\"",
+            ]
+        }
+        if restrictsFilesystem {
+            // The sandboxed filesystem helper re-executes this exact binary.
+            let encoded = try JSONSerialization.data(withJSONObject: [binary.path], options: [.withoutEscapingSlashes])
+            let binaryKey = String(decoding: encoded, as: UTF8.self).dropFirst().dropLast()
+            let profile = Self.localPermissionProfile
+            arguments += [
+                "-c", "default_permissions=\"\(profile)\"",
+                "-c", "permissions.\(profile).filesystem={\":minimal\"=\"read\",\":workspace_roots\"=\"write\",\(binaryKey)=\"read\"}",
+                "-c", "permissions.\(profile).network={enabled=false}",
             ]
         }
         process.arguments = arguments + inference.options
@@ -350,6 +367,17 @@ private final class CodexConnection {
         }
     }
 
+    deinit {
+        guard !closed else { return }
+        output.fileHandleForReading.readabilityHandler = nil
+        try? input.fileHandleForWriting.close()
+        if process.isRunning { process.terminate() }
+        if tracksFilesystemGrants {
+            let id = id
+            Task { @MainActor in CodexFilesystemAccess.shared.expire(connectionID: id) }
+        }
+    }
+
     func initialize(requiresWorkspaceSandbox: Bool = false) async throws {
         let response = try await request("initialize", [
             "clientInfo": ["name": "agent_s", "title": "Agent S", "version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"],
@@ -362,7 +390,7 @@ private final class CodexConnection {
             let parts = version?.split(separator: ".", omittingEmptySubsequences: false).compactMap { Int($0) } ?? []
             guard parts.count == 3, parts.allSatisfy({ $0 >= 0 }),
                   !parts.lexicographicallyPrecedes([0, 172, 0]) else {
-                throw CodexFailure("Update Codex to 0.172.0 or later to use a workspace on this Mac.")
+                throw CodexFailure("Update Codex to 0.172.0 or later to use filesystem access on this Mac.")
             }
         }
         try write(["method": "initialized"])
@@ -442,6 +470,7 @@ private final class CodexConnection {
         }
         try? input.fileHandleForWriting.close()
         if process.isRunning { process.terminate() }
+        if tracksFilesystemGrants { CodexFilesystemAccess.shared.expire(connectionID: id) }
     }
 
     func waitUntilStopped() async -> Bool {
@@ -449,7 +478,66 @@ private final class CodexConnection {
     }
 }
 
-/// Agent S supplies a local execution environment only for an explicitly selected workspace.
+@MainActor
+final class CodexFilesystemAccess: ObservableObject {
+    struct Grant: Identifiable {
+        let id = UUID()
+        let ownerID: UUID
+        let sessionLabel: String?
+        let connectionID: UUID
+        let path: CodexFilesystemRequest.Path
+        let scope: CodexFilesystemRequest.Scope
+    }
+
+    static let shared = CodexFilesystemAccess()
+    @Published private(set) var grants: [Grant] = []
+
+    fileprivate func record(_ request: CodexFilesystemRequest, scope: CodexFilesystemRequest.Scope,
+                            connectionID: UUID, ownerID: UUID, sessionLabel: String?) {
+        for path in request.paths {
+            guard !grants.contains(where: {
+                $0.connectionID == connectionID && $0.path == path && ($0.scope == .session || $0.scope == scope)
+            }) else { continue }
+            if scope == .session { grants.removeAll { $0.connectionID == connectionID && $0.path == path } }
+            grants.append(Grant(ownerID: ownerID, sessionLabel: sessionLabel, connectionID: connectionID, path: path, scope: scope))
+        }
+    }
+
+    fileprivate func expire(connectionID: UUID, scope: CodexFilesystemRequest.Scope? = nil) {
+        grants.removeAll { $0.connectionID == connectionID && (scope == nil || $0.scope == scope) }
+    }
+}
+
+/// Local session grants live in App Server memory, so keep that server for the same native thread.
+@MainActor
+final class CodexPermissionSession {
+    fileprivate struct Retained {
+        let connection: CodexConnection
+        let threadID: String
+        let model: String?
+        let work: URL
+        let inference: CodexInference
+    }
+
+    fileprivate var retained: Retained?
+
+    fileprivate func take(resume: String?, work: URL, inference: CodexInference) -> Retained? {
+        guard let retained, !retained.connection.closed, retained.threadID == resume,
+              retained.work == work, retained.inference == inference else {
+            close()
+            return nil
+        }
+        self.retained = nil
+        return retained
+    }
+
+    func close() {
+        retained?.connection.close()
+        retained = nil
+    }
+}
+
+/// Runs one Codex turn and handles requests from its execution environment.
 @MainActor
 final class CodexAccountTurn {
     private var connection: CodexConnection?
@@ -459,15 +547,24 @@ final class CodexAccountTurn {
 
     private struct Workspace {
         let directory: URL
+        let isSelected: Bool
         let approve: (String) async -> Bool
 
         var path: String { directory.path }
         var environments: [[String: Any]] {
             [["environmentId": "local", "cwd": path, "runtimeWorkspaceRoots": [path]]]
         }
-        var sandbox: [String: Any] {
-            ["type": "workspaceWrite", "writableRoots": [], "networkAccess": false,
-             "excludeTmpdirEnvVar": true, "excludeSlashTmp": true]
+        func policy(startingThread: Bool = false) -> [String: Any] {
+            var policy: [String: Any] = ["approvalPolicy": "on-request", "approvalsReviewer": "user"]
+            if !isSelected {
+                policy["permissions"] = CodexConnection.localPermissionProfile
+            } else if startingThread {
+                policy["sandbox"] = "workspace-write"
+            } else {
+                policy["sandboxPolicy"] = ["type": "workspaceWrite", "writableRoots": [], "networkAccess": false,
+                                           "excludeTmpdirEnvVar": true, "excludeSlashTmp": true]
+            }
+            return policy
         }
 
         func matchesPolicy(_ response: [String: Any], sandboxKey: String = "sandbox") -> Bool {
@@ -479,6 +576,11 @@ final class CodexAccountTurn {
                   sandbox["excludeTmpdirEnvVar"] as? Bool == true, sandbox["excludeSlashTmp"] as? Bool == true,
                   let writableRoots = sandbox["writableRoots"] as? [String],
                   writableRoots.allSatisfy({ Self.absolutePath($0) == path }) else { return false }
+            if !isSelected {
+                guard let profile = response["activePermissionProfile"] as? [String: Any],
+                      profile["id"] as? String == CodexConnection.localPermissionProfile,
+                      profile["extends"] == nil || profile["extends"] is NSNull else { return false }
+            }
             if let roots = response["runtimeWorkspaceRoots"] {
                 guard let roots = roots as? [String], roots.count == 1, Self.absolutePath(roots[0]) == path else { return false }
             }
@@ -494,7 +596,8 @@ final class CodexAccountTurn {
         }
 
         func commandApproval(_ params: [String: Any]) -> String? {
-            guard params["kind"] == nil || params["kind"] as? String == "command",
+            guard isSelected,
+                  params["kind"] == nil || params["kind"] as? String == "command",
                   params["environmentId"] == nil || params["environmentId"] is NSNull ||
                     params["environmentId"] as? String == "local",
                   params["additionalPermissions"] == nil || params["additionalPermissions"] is NSNull,
@@ -542,40 +645,46 @@ final class CodexAccountTurn {
     }
 
     private enum Target {
-        case mac(approve: (String) async -> Bool, workspace: Workspace?)
+        case mac(approve: (String) async -> Bool, workspace: Workspace)
         case box(CodexBoxTools)
 
         var workspace: Workspace? {
             if case let .mac(_, workspace) = self { return workspace }
             return nil
         }
+    }
 
-        var workFolder: String {
-            switch self {
-            case .mac: "codex-agents"
-            case .box: "codex-box-agents"
-            }
-        }
+    private struct FilesystemAccess {
+        let session: CodexPermissionSession
+        let ownerID: UUID
+        let sessionLabel: String?
+        let approve: (CodexFilesystemRequest) async -> CodexFilesystemRequest.Scope?
     }
 
     func run(prompt: String, resume: String?, dataFolder: URL, agentID: UUID,
              model: String = "", provider: ModelProvider = .codexAccount, baseURL: String = "", apiKey: String = "",
              modelLimits: ModelTokenLimits? = nil, workspace: URL? = nil,
+             permissionSession: CodexPermissionSession, grantOwnerID: UUID, grantSessionLabel: String?,
              approve: @escaping (String) async -> Bool,
-             approveWorkspaceAction: @escaping (String) async -> Bool = { _ in false },
+             approveWorkspaceAction: @escaping (String) async -> Bool,
+             approveFilesystem: @escaping (CodexFilesystemRequest) async -> CodexFilesystemRequest.Scope?,
              onSteeringReady: @escaping (Bool) -> Void = { _ in },
              onEvent: @escaping (ClaudeEvent) -> Void) async throws {
         let inference = try CodexInference(provider: provider, baseURL: baseURL, model: model, apiKey: apiKey,
                                            modelLimits: modelLimits)
-        let selected = try workspace.map { directory in
-            guard directory.isFileURL, Workspace.absolutePath(directory.path) == directory.path,
-                  try directory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
-                throw CodexFailure("The selected Codex workspace is unavailable. Choose it again in Agent Settings.")
-            }
-            return Workspace(directory: directory, approve: approveWorkspaceAction)
+        let directory: URL
+        if let workspace {
+            directory = try CodexWorkspace.verify(workspace.path)
+        } else {
+            let folder = dataFolder.appendingPathComponent("codex-agents/\(agentID.uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            directory = folder.resolvingSymlinksInPath().standardizedFileURL
         }
+        let local = Workspace(directory: directory, isSelected: workspace != nil, approve: approveWorkspaceAction)
+        let access = FilesystemAccess(session: permissionSession, ownerID: grantOwnerID, sessionLabel: grantSessionLabel,
+                                      approve: approveFilesystem)
         try await run(prompt: prompt, resume: resume, dataFolder: dataFolder, agentID: agentID,
-                      inference: inference, target: .mac(approve: approve, workspace: selected),
+                      inference: inference, target: .mac(approve: approve, workspace: local), filesystemAccess: access,
                       onSteeringReady: onSteeringReady, onEvent: onEvent)
     }
 
@@ -593,44 +702,60 @@ final class CodexAccountTurn {
     }
 
     private func run(prompt: String, resume: String?, dataFolder: URL, agentID: UUID,
-                     inference: CodexInference, target: Target, onSteeringReady: @escaping (Bool) -> Void,
+                     inference: CodexInference, target: Target, filesystemAccess: FilesystemAccess? = nil,
+                     onSteeringReady: @escaping (Bool) -> Void,
                      onEvent: (ClaudeEvent) -> Void) async throws {
         try checkRunning()
         let workspace = target.workspace
-        let connection = try CodexAccount.connect(dataFolder: dataFolder, inference: inference, usesWorkspace: workspace != nil)
+        let work: URL
+        if let workspace {
+            work = workspace.directory
+        } else {
+            work = dataFolder.appendingPathComponent("codex-box-agents/\(agentID.uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        }
+        let retained = filesystemAccess?.session.take(resume: resume, work: work, inference: inference)
+        let connection = try retained?.connection ?? CodexAccount.connect(
+            dataFolder: dataFolder, inference: inference, usesWorkspace: workspace != nil,
+            restrictsFilesystem: workspace?.isSelected == false
+        )
         self.connection = connection
+        var keepConnection = false
+        var hasSessionGrants = retained != nil
         defer {
             clearSteering()
-            connection.close()
+            if connection.tracksFilesystemGrants { CodexFilesystemAccess.shared.expire(connectionID: connection.id, scope: .turn) }
+            if !keepConnection { connection.close() }
         }
-        try await connection.initialize(requiresWorkspaceSandbox: workspace != nil)
+        if retained == nil {
+            try await connection.initialize(requiresWorkspaceSandbox: workspace != nil)
+        }
         if case .account = inference, try await CodexAccount.accountPlan(on: connection) == nil {
             throw CodexFailure("Sign in to Codex in Agent Settings.")
         }
-
-        let work: URL
-        if let workspace { work = workspace.directory }
-        else {
-            work = dataFolder.appendingPathComponent("\(target.workFolder)/\(agentID.uuidString)", isDirectory: true)
-            try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let thread: (id: String, model: String?)
+        if let retained {
+            thread = (retained.threadID, retained.model)
+        } else {
+            thread = try await openThread(connection, resume: resume, work: work, inference: inference, target: target)
         }
-        let thread = try await openThread(connection, resume: resume, work: work, inference: inference, target: target)
+
         var turnParams: [String: Any] = [
             "threadId": thread.id,
             "input": [["type": "text", "text": prompt, "text_elements": []]],
-            "environments": [], "approvalPolicy": "never",
-            "sandboxPolicy": ["type": "readOnly", "networkAccess": false],
         ]
         if let workspace {
             guard Workspace.absolutePath(workspace.path) == workspace.path else {
-                throw CodexFailure("The selected Codex workspace changed. Choose it again in Agent Settings.")
+                throw CodexFailure("The Codex working folder changed. Start a new turn.")
             }
             turnParams["cwd"] = workspace.path
             turnParams["runtimeWorkspaceRoots"] = [workspace.path]
             turnParams["environments"] = workspace.environments
-            turnParams["approvalPolicy"] = "on-request"
-            turnParams["approvalsReviewer"] = "user"
-            turnParams["sandboxPolicy"] = workspace.sandbox
+            turnParams.merge(workspace.policy()) { _, policy in policy }
+        } else {
+            turnParams["environments"] = [] as [Any]
+            turnParams["approvalPolicy"] = "never"
+            turnParams["sandboxPolicy"] = ["type": "readOnly", "networkAccess": false]
         }
         if let model = inference.model { turnParams["model"] = model }
         let result = try await connection.request("turn/start", turnParams)
@@ -652,6 +777,28 @@ final class CodexAccountTurn {
                     let result = await handleTool(params, target: target, onEvent: onEvent)
                     try checkRunning()
                     try connection.write(["id": requestID, "result": result])
+                } else if method == "item/permissions/requestApproval" {
+                    guard let id = ApprovalRequestID(requestID), workspaceApprovals.insert(id).inserted else { continue }
+                    let request = CodexFilesystemRequest(params)
+                    var scope: CodexFilesystemRequest.Scope?
+                    if let request, let workspace, let filesystemAccess,
+                       params["threadId"] as? String == thread.id, params["turnId"] as? String == turnID,
+                       params["environmentId"] as? String == "local",
+                       let itemID = params["itemId"] as? String, !itemID.isEmpty,
+                       let cwd = Workspace.absolutePath(params["cwd"]), cwd == workspace.path || cwd.hasPrefix(workspace.path + "/"),
+                       let decision = await filesystemAccess.approve(request), request.pathsStillMatch {
+                        scope = decision
+                    }
+                    try checkRunning()
+                    let result = request?.response(scope: scope) ?? ["permissions": [:], "scope": "turn"]
+                    try connection.write(["id": requestID, "result": result])
+                    if let scope, let request, let filesystemAccess {
+                        connection.tracksFilesystemGrants = true
+                        if scope == .session { hasSessionGrants = true }
+                        CodexFilesystemAccess.shared.record(request, scope: scope, connectionID: connection.id,
+                                                           ownerID: filesystemAccess.ownerID,
+                                                           sessionLabel: filesystemAccess.sessionLabel)
+                    }
                 } else if let workspace, method == "item/commandExecution/requestApproval" ||
                             method == "item/fileChange/requestApproval" {
                     guard let id = ApprovalRequestID(requestID), workspaceApprovals.insert(id).inserted else { continue }
@@ -705,7 +852,13 @@ final class CodexAccountTurn {
             case "turn/completed":
                 guard let turn = params["turn"] as? [String: Any], turn["id"] as? String == turnID else { continue }
                 switch turn["status"] as? String {
-                case "completed": return
+                case "completed":
+                    if let filesystemAccess, hasSessionGrants, !connection.closed {
+                        filesystemAccess.session.retained = .init(connection: connection, threadID: thread.id,
+                                                                 model: thread.model, work: work, inference: inference)
+                        keepConnection = true
+                    }
+                    return
                 case "interrupted": throw CancellationError()
                 default:
                     let details = (turn["error"] as? [String: Any])?["message"] as? String
@@ -718,13 +871,16 @@ final class CodexAccountTurn {
 
     private func openThread(_ connection: CodexConnection, resume: String?, work: URL,
                             inference: CodexInference, target: Target) async throws -> (id: String, model: String?) {
-        var params: [String: Any] = ["modelProvider": inference.providerID, "approvalPolicy": "never", "sandbox": "read-only"]
+        var params: [String: Any] = ["modelProvider": inference.providerID]
         let workspace = target.workspace
         if let workspace {
-            params["approvalPolicy"] = "on-request"
-            params["approvalsReviewer"] = "user"
-            params["sandbox"] = "workspace-write"
+            params.merge(workspace.policy(startingThread: true)) { _, policy in policy }
             params["runtimeWorkspaceRoots"] = [workspace.path]
+            params["developerInstructions"] = Self.instructions + Self.filesystemInstructions
+                + (workspace.isSelected ? Self.workspaceInstructions : "")
+        } else {
+            params["approvalPolicy"] = "never"
+            params["sandbox"] = "read-only"
         }
         if let model = inference.model { params["model"] = model }
         let response: [String: Any]
@@ -738,12 +894,13 @@ final class CodexAccountTurn {
                 guard workspace.matchesPolicy(response),
                       let resumed = response["thread"] as? [String: Any],
                       resumed["id"] as? String == resume, Workspace.absolutePath(resumed["cwd"]) == workspace.path else {
-                    throw CodexFailure("Codex couldn’t resume in the selected workspace. Start a new conversation.")
+                    throw CodexFailure("Codex couldn’t resume in its working folder. Start a new conversation.")
                 }
-                _ = try await connection.request("thread/settings/update", [
-                    "threadId": resume, "cwd": workspace.path, "environments": workspace.environments,
-                    "sandboxPolicy": workspace.sandbox, "approvalPolicy": "on-request", "approvalsReviewer": "user",
-                ])
+                var settings = workspace.policy()
+                settings["threadId"] = resume
+                settings["cwd"] = workspace.path
+                settings["environments"] = workspace.environments
+                _ = try await connection.request("thread/settings/update", settings)
                 thread = try await confirmWorkspaceEnvironment(connection, threadID: resume, workspace: workspace)
             } else {
                 _ = try await connection.request("thread/settings/update", ["threadId": resume, "environments": []])
@@ -755,7 +912,6 @@ final class CodexAccountTurn {
             switch target {
             case .mac:
                 params["dynamicTools"] = [Self.macTool]
-                params["developerInstructions"] = Self.instructions + (workspace == nil ? "" : Self.workspaceInstructions)
             case let .box(tools):
                 params["dynamicTools"] = tools.definitions
                 params["developerInstructions"] = tools.instructions
@@ -771,7 +927,7 @@ final class CodexAccountTurn {
         }
         if let workspace {
             guard workspace.matchesPolicy(response), workspace.matchesEnvironment(thread["environments"]) else {
-                throw CodexFailure("Codex did not confirm the selected workspace or its permissions. Update Codex and try again.")
+                throw CodexFailure("Codex did not confirm its working folder or filesystem permissions. Update Codex and try again.")
             }
         } else {
             guard let environments = thread["environments"] as? [[String: Any]], environments.isEmpty,
@@ -791,7 +947,7 @@ final class CodexAccountTurn {
         guard let thread = result["thread"] as? [String: Any], thread["id"] as? String == threadID,
               Workspace.absolutePath(thread["cwd"]) == workspace.path,
               workspace.matchesEnvironment(thread["environments"]) else {
-            throw CodexFailure("Codex did not use the selected workspace. The turn was stopped.")
+            throw CodexFailure("Codex didn’t use the expected working folder.")
         }
         return thread
     }
@@ -856,6 +1012,12 @@ final class CodexAccountTurn {
         Verify the result and tell the person what you did.
         """
     }
+
+    private static let filesystemInstructions = """
+
+
+        Use Codex’s built-in filesystem tools for local project work. When you need access outside the current sandbox, call request_permissions with the specific absolute paths, the access level, and a short reason. Ask for read access when reading is enough. Wait for the user’s decision and respect it.
+        """
 
     private static let workspaceInstructions = """
 

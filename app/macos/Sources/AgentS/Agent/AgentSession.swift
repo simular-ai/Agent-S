@@ -126,6 +126,7 @@ struct ChatItem: Identifiable, Equatable, Codable {
     var approvalTitle: String? = nil
     var isTaskApproval: Bool? = nil
     var requiresIndividualApproval: Bool? = nil
+    var isFilesystemApproval: Bool? = nil
     var handoffLabel: String? = nil
     var handoffSender: HandoffSender? = nil
     var handoffShare: HandoffShare? = nil
@@ -143,7 +144,17 @@ struct ChatItem: Identifiable, Equatable, Codable {
 /// Each computer and inference route keeps its own native continuation.
 @MainActor
 final class AgentSession: ObservableObject, Identifiable {
-    @Published var config: AgentConfig { didSet { onChange?() } }
+    @Published var config: AgentConfig {
+        didSet {
+            if config.privacy != oldValue.privacy || config.harness != oldValue.harness
+                || config.provider != oldValue.provider || config.codexWorkspacePath != oldValue.codexWorkspacePath
+                || config.customModel != oldValue.customModel || config.ollamaModel != oldValue.ollamaModel
+                || config.openRouterModel != oldValue.openRouterModel {
+                codexPermissionSession.close()
+            }
+            onChange?()
+        }
+    }
     @Published private(set) var items: [ChatItem] = []
     @Published private(set) var isRunning = false
     @Published private(set) var canSteer = false
@@ -164,6 +175,7 @@ final class AgentSession: ObservableObject, Identifiable {
     private let isTaskRun: Bool
     private let modelCredentialOwner: UUID?
     var modelCredentialID: UUID { modelCredentialOwner ?? config.id }
+    var supportsCodexSessionGrants: Bool { !isTaskRun }
     /// Called when something worth saving changed (the definition, or a finished turn).
     var onChange: (() -> Void)?
     var onTurnEnded: ((AgentSession, Bool) -> Void)?
@@ -963,6 +975,7 @@ final class AgentSession: ObservableObject, Identifiable {
     }
 
     func stop() {
+        codexPermissionSession.close()
         forcedFollowUpID = nil
         pauseQueuedFollowUps()
         requestStop()
@@ -1120,7 +1133,7 @@ final class AgentSession: ObservableObject, Identifiable {
     }
 
     /// Steps waiting for the person, by approval id.
-    private var pendingApprovals: [String: CheckedContinuation<Bool, Never>] = [:]
+    private var pendingApprovals: [String: CheckedContinuation<String, Never>] = [:]
     var pendingMacApprovals: [ChatItem] { pendingMacApprovals(in: items) }
 
     var pendingActionItems: [ChatItem] {
@@ -1270,14 +1283,22 @@ final class AgentSession: ObservableObject, Identifiable {
 
     private func requestLocalApproval(turn expectedTurn: String, title: String?, text: String,
                                       isTaskApproval: Bool = false, requiresIndividualApproval: Bool = false) async -> Bool {
+        await requestLocalDecision(turn: expectedTurn, title: title, text: text, isTaskApproval: isTaskApproval,
+                                   requiresIndividualApproval: requiresIndividualApproval) != "deny"
+    }
+
+    private func requestLocalDecision(turn expectedTurn: String, title: String?, text: String,
+                                      isTaskApproval: Bool = false, requiresIndividualApproval: Bool = false,
+                                      isFilesystemApproval: Bool = false) async -> String {
         let id = UUID().uuidString
-        let approved = await withTaskCancellationHandler {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-                guard isLiveTurn(expectedTurn) else { continuation.resume(returning: false); return }
+        let decision = await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<String, Never>) in
+                guard isLiveTurn(expectedTurn) else { continuation.resume(returning: "deny"); return }
                 pendingApprovals[id] = continuation
                 items.append(ChatItem(id: "approval/\(id)", kind: .approval(id: id, linkOnly: false, url: nil, answer: nil),
                                       text: text, approvalTitle: title, isTaskApproval: isTaskApproval ? true : nil,
-                                      requiresIndividualApproval: requiresIndividualApproval ? true : nil))
+                                      requiresIndividualApproval: requiresIndividualApproval ? true : nil,
+                                      isFilesystemApproval: isFilesystemApproval ? true : nil))
             }
         } onCancel: {
             Task { @MainActor [weak self] in
@@ -1285,13 +1306,26 @@ final class AgentSession: ObservableObject, Identifiable {
                 self.answer(approval: id, with: "deny")
             }
         }
-        return approved && isLiveTurn(expectedTurn)
+        return isLiveTurn(expectedTurn) ? decision : "deny"
+    }
+
+    private func requestFilesystemApproval(_ request: CodexFilesystemRequest, workspace: URL?) async -> CodexFilesystemRequest.Scope? {
+        let expectedTurn = turn
+        guard await waitForMacControl(turn: expectedTurn) else { return nil }
+        if let workspace, (try? CodexWorkspace.verify(workspace.path)) == nil { return nil }
+        let paths = request.paths.map { "\($0.access.label) · \($0.path)" }.joined(separator: "\n")
+        let detail = request.reason.map { "\(paths)\n\nReason from Codex\n\($0)" } ?? paths
+        let decision = await requestLocalDecision(turn: expectedTurn, title: "Codex requests filesystem access", text: detail,
+                                                  requiresIndividualApproval: true, isFilesystemApproval: true)
+        guard decision != "deny", await waitForMacControl(turn: expectedTurn) else { return nil }
+        if let workspace, (try? CodexWorkspace.verify(workspace.path)) == nil { return nil }
+        return decision == "approve_for_session" ? .session : .turn
     }
 
     /// Ends every step still waiting (the turn ended or was stopped): they don't run.
     private func denyPendingApprovals() {
         for (id, continuation) in pendingApprovals {
-            continuation.resume(returning: false)
+            continuation.resume(returning: "deny")
             if let index = items.firstIndex(where: { $0.id == "approval/\(id)" }),
                case let .approval(_, linkOnly, url, nil) = items[index].kind {
                 items[index].kind = .approval(id: id, linkOnly: linkOnly, url: url, answer: "deny")
@@ -1464,6 +1498,7 @@ final class AgentSession: ObservableObject, Identifiable {
 
     // MARK: App-managed harness turns
 
+    private let codexPermissionSession = CodexPermissionSession()
     private var stopHostedTurn: (() -> Void)?
     private var hostedTask: Task<Void, Never>?
 
@@ -1474,6 +1509,9 @@ final class AgentSession: ObservableObject, Identifiable {
         let runner = CodexAccountTurn()
         let config = config
         let usesBox = config.computer == .box
+        let permissionSession = codexPermissionSession
+        let grantOwnerID = modelCredentialID
+        let grantSessionLabel = isTaskRun ? config.name : nil
         let readiness: (Bool) -> Void = { [weak self] ready in self?.setSteeringReady(ready) }
         runHostedTurn(prompt, harness: .codex, stop: runner.stop, waitUntilStopped: runner.waitUntilStopped, steer: runner.steer,
                       memoryRoute: memoryRoute, verifyRoute: verifyRoute) { [weak self] promptForModel, resume, onEvent in
@@ -1489,7 +1527,8 @@ final class AgentSession: ObservableObject, Identifiable {
                 let workspace = try config.codexWorkspacePath.map(CodexWorkspace.verify)
                 try await runner.run(prompt: promptForModel, resume: resume, dataFolder: dataFolder, agentID: config.id,
                                      model: model, provider: config.provider, baseURL: baseURL, apiKey: apiKey,
-                                     modelLimits: limits, workspace: workspace,
+                                     modelLimits: limits, workspace: workspace, permissionSession: permissionSession,
+                                     grantOwnerID: grantOwnerID, grantSessionLabel: grantSessionLabel,
                                      approve: { command in
                     guard let self else { return false }
                     return await self.requestMacCommandApproval(command, requiresIndividualApproval: workspace != nil)
@@ -1498,6 +1537,8 @@ final class AgentSession: ObservableObject, Identifiable {
                     let approved = await self.requestLocalApproval(turn: self.turn, title: "Codex requests extra access",
                                                                    text: detail, requiresIndividualApproval: true)
                     return approved && (try? CodexWorkspace.verify(workspace.path)) != nil
+                }, approveFilesystem: { request in
+                    await self?.requestFilesystemApproval(request, workspace: workspace)
                 }, onSteeringReady: readiness, onEvent: onEvent)
             }
         }
@@ -1738,12 +1779,15 @@ final class AgentSession: ObservableObject, Identifiable {
               case let .approval(_, linkOnly, url, nil) = items[index].kind else { return }
         // A step on this Mac, waiting in the hook.
         if let continuation = pendingApprovals.removeValue(forKey: id) {
-            let decision = items[index].requiresIndividualApproval == true && response != "approve" ? "deny" : response
+            let isSessionGrant = supportsCodexSessionGrants && items[index].isFilesystemApproval == true
+                && response == "approve_for_session"
+            let decision = items[index].requiresIndividualApproval == true && response != "approve" && !isSessionGrant
+                ? "deny" : response
             items[index].kind = .approval(id: id, linkOnly: linkOnly, url: url, answer: decision)
             if decision == "approve_for_task", config.privacy == .thisMac, items[index].isTaskApproval != true {
                 allowRestOfTurn = true
             }
-            continuation.resume(returning: decision != "deny")
+            continuation.resume(returning: decision)
             return
         }
         guard config.harness == .sai, !isStopping, !linkOnly, let apiKey = activeSaiAPIKey, let endpoint = activeSaiEndpoint,
