@@ -365,15 +365,17 @@ LENGTH_CONTINUATION_PROMPT = (
 )
 
 
-def _length_truncated_without_tool(payload: bytes | str | None) -> bool:
-    """True when the episode's final assistant message hit the output cap
-    (stopReason=length) without calling a tool.
+STOP_CONTINUATION_PROMPT = (
+    "Your last reply called no tool, so the task would end here. If the task "
+    "is complete and its results are saved where the task asked, reply with "
+    "exactly DONE. Otherwise continue the task now by calling a tool."
+)
 
-    Prime's loop ends on any reply that carries no tool call, so such an
-    episode stops mid-thought while looking like a normal finish.
-    """
+
+def _last_assistant_message(payload: bytes | str | None) -> dict | None:
+    """The episode's final assistant message from Prime's JSONL, if any."""
     if not payload:
-        return False
+        return None
     text = (
         payload.decode("utf-8", errors="replace")
         if isinstance(payload, bytes)
@@ -397,21 +399,60 @@ def _length_truncated_without_tool(payload: bytes | str | None) -> bool:
         message = event.get("message")
         if isinstance(message, dict) and message.get("role") == "assistant":
             last = message
-    if last is None or last.get("stopReason") != "length":
-        return False
-    return not any(
+    return last
+
+
+def _calls_a_tool(message: dict) -> bool:
+    return any(
         isinstance(part, dict) and part.get("type") == "toolCall"
-        for part in last.get("content") or []
+        for part in message.get("content") or []
     )
+
+
+def _length_truncated_without_tool(payload: bytes | str | None) -> bool:
+    """True when the episode's final assistant message hit the output cap
+    (stopReason=length) without calling a tool.
+
+    Prime's loop ends on any reply that carries no tool call, so such an
+    episode stops mid-thought while looking like a normal finish.
+    """
+    last = _last_assistant_message(payload)
+    return bool(last) and last.get("stopReason") == "length" and not _calls_a_tool(last)
+
+
+def _stopped_without_tool(payload: bytes | str | None) -> bool:
+    """True when the final reply ended normally with text and no tool call,
+    and isn't the DONE confirmation STOP_CONTINUATION_PROMPT asks for.
+
+    Models often end a reply with a plan ("Let me check the file.") and no
+    call, which Prime treats as the end of the task.
+    """
+    last = _last_assistant_message(payload)
+    if not last or last.get("stopReason") != "stop" or _calls_a_tool(last):
+        return False
+    text = "\n".join(
+        part.get("text", "")
+        for part in last.get("content") or []
+        if isinstance(part, dict) and part.get("type") == "text"
+    )
+    lines = [
+        line.strip().strip("*`.!").upper() for line in text.splitlines() if line.strip()
+    ]
+    return not lines or lines[-1] != "DONE"
+
+
+def _max_continuations(name: str) -> int:
+    """Opt-in via the named variable; 0 keeps the old behaviour."""
+    raw = os.environ.get(name, "").strip()
+    value = int(raw) if raw else 0
+    if value < 0:
+        raise ValueError(f"{name} must be >= 0, got {raw!r}")
+    return value
 
 
 def _max_length_continuations() -> int:
     """Opt-in via SHADOW_EVOL_LENGTH_CONTINUATIONS; 0 keeps the old behaviour."""
-    raw = os.environ.get("SHADOW_EVOL_LENGTH_CONTINUATIONS", "").strip()
-    value = int(raw) if raw else 0
-    if value < 0:
-        raise ValueError(f"SHADOW_EVOL_LENGTH_CONTINUATIONS must be >= 0, got {raw!r}")
-    return value
+    return _max_continuations("SHADOW_EVOL_LENGTH_CONTINUATIONS")
 
 
 def _make_ask_user_bridge(env, args, example_result_dir, hitl_history):
@@ -420,12 +461,16 @@ def _make_ask_user_bridge(env, args, example_result_dir, hitl_history):
     Returns continuation text carrying the simulated user's answer, or None
     when the agent asked nothing and the episode is done. With
     SHADOW_EVOL_LENGTH_CONTINUATIONS > 0 it also resumes an episode whose
-    last reply was cut off at the output cap, up to that many times.
+    last reply was cut off at the output cap, up to that many times, and with
+    SHADOW_EVOL_STOP_CONTINUATIONS > 0 one whose last reply stopped without a
+    tool call or a DONE confirmation.
     """
     simulator = getattr(env, "user_simulator", None)
     max_user_turns = getattr(args, "max_user_turns", DEFAULT_MAX_USER_TURNS)
     max_length_continuations = _max_length_continuations()
     length_continuations = []
+    max_stop_continuations = _max_continuations("SHADOW_EVOL_STOP_CONTINUATIONS")
+    stop_continuations = []
 
     def ask_user(trajectory, attempt, phase_index):
         if len(
@@ -453,6 +498,29 @@ def _make_ask_user_bridge(env, args, example_result_dir, hitl_history):
             return LENGTH_CONTINUATION_PROMPT
         question = _extract_ask_user(trajectory)
         if not question:
+            if len(
+                stop_continuations
+            ) < max_stop_continuations and _stopped_without_tool(trajectory):
+                record = {
+                    "phase_index": phase_index,
+                    "attempt": attempt,
+                    "continuation": len(stop_continuations) + 1,
+                    "limit": max_stop_continuations,
+                }
+                stop_continuations.append(record)
+                with open(
+                    os.path.join(example_result_dir, "stop_continuations.jsonl"),
+                    "a",
+                    encoding="utf-8",
+                ) as f:
+                    f.write(json.dumps(record) + "\n")
+                logger.warning(
+                    "Episode ended on a reply with no tool call; asking the agent "
+                    "to continue or confirm DONE (%d/%d)",
+                    record["continuation"],
+                    max_stop_continuations,
+                )
+                return STOP_CONTINUATION_PROMPT
             return None
         if simulator is None:
             raise HarnessFailure(

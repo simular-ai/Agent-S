@@ -1068,3 +1068,40 @@ def test_length_continuation_resumes_up_to_the_limit(tmp_path, monkeypatch):
     assert ask(_LENGTH_CUT, 3, None) is None
     records = (tmp_path / "length_continuations.jsonl").read_text().splitlines()
     assert [json.loads(r)["continuation"] for r in records] == [1, 2]
+
+
+def _stop_reply(text, stop_reason="stop", parts=None):
+    content = parts if parts is not None else [{"type": "text", "text": text}]
+    return (json.dumps({"type": "message_end", "message": {
+        "role": "assistant", "stopReason": stop_reason, "content": content,
+    }}) + '\n{"type":"agent_end"}\n').encode()
+
+
+_EARLY_STOP = _stop_reply("Let me check what the subagent produced.")
+
+
+def test_early_stop_without_tool_call_is_detected():
+    assert osworld_v2._stopped_without_tool(_EARLY_STOP)
+    for confirmed in ("DONE", "All saved.\n**DONE**", "done."):
+        assert not osworld_v2._stopped_without_tool(_stop_reply(confirmed))
+    assert not osworld_v2._stopped_without_tool(
+        _stop_reply("", parts=[{"type": "toolCall", "name": "ipython"}]))
+    # Provider errors and length cuts are other paths, not an agent stop.
+    assert not osworld_v2._stopped_without_tool(_stop_reply("401 API key expired", "error"))
+    assert not osworld_v2._stopped_without_tool(_LENGTH_CUT)
+
+
+def test_stop_continuation_asks_to_continue_or_confirm_up_to_the_limit(tmp_path, monkeypatch):
+    monkeypatch.delenv("SHADOW_EVOL_STOP_CONTINUATIONS", raising=False)
+    env = _Env(_Controller([]))
+    ask = osworld_v2._make_ask_user_bridge(env, _args(tmp_path), str(tmp_path), [])
+    assert ask(_EARLY_STOP, 1, None) is None
+
+    monkeypatch.setenv("SHADOW_EVOL_STOP_CONTINUATIONS", "2")
+    ask = osworld_v2._make_ask_user_bridge(env, _args(tmp_path), str(tmp_path), [])
+    assert ask(_EARLY_STOP, 1, None) == osworld_v2.STOP_CONTINUATION_PROMPT
+    assert ask(_stop_reply("DONE"), 2, None) is None
+    assert ask(_EARLY_STOP, 3, None) == osworld_v2.STOP_CONTINUATION_PROMPT
+    assert ask(_EARLY_STOP, 4, None) is None
+    records = (tmp_path / "stop_continuations.jsonl").read_text().splitlines()
+    assert [json.loads(r)["continuation"] for r in records] == [1, 2]
