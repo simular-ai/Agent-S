@@ -1328,7 +1328,8 @@ struct ChatRow: View {
             ChatActivityBar(steps: ArraySlice([item]), isCurrentTurnRunning: false, showsWorking: false)
         case let .approval(id, linkOnly, url, answer):
             ApprovalCard(id: id, text: item.text, linkOnly: linkOnly, url: url, answer: answer,
-                         isTaskApproval: item.isTaskApproval == true)
+                         isTaskApproval: item.isTaskApproval == true,
+                         requiresIndividualApproval: item.requiresIndividualApproval == true)
         case let .notice(isError):
             if let share = item.handoffShare {
                 HandoffShareCard(share: share, text: item.text, onDecision: onHandoffDecision)
@@ -1471,6 +1472,7 @@ struct ApprovalCard: View {
     let url: URL?
     let answer: String?
     var isTaskApproval = false
+    var requiresIndividualApproval = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -1485,7 +1487,7 @@ struct ApprovalCard: View {
                 HStack {
                     Button(isTaskApproval ? "Start task" : "Approve") { agent.answer(approval: id, with: "approve") }
                         .buttonStyle(.borderedProminent).tint(Theme.accent)
-                    if !isTaskApproval {
+                    if !isTaskApproval && !requiresIndividualApproval {
                         Button("Approve for this task") { agent.answer(approval: id, with: "approve_for_task") }
                     }
                     Button(isTaskApproval ? "Cancel" : "Deny") { agent.answer(approval: id, with: "deny") }

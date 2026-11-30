@@ -70,6 +70,28 @@ struct AgentMemoryTests {
         #expect(memory.notes(for: secondSai).isEmpty)
     }
 
+    @Test func separatesCodexWorkspacesFromPreviouslySavedRoutes() throws {
+        let oldRoute = AgentMemoryRoute(privacy: .thisMac, harness: .codex, provider: .codexAccount)
+        let first = AgentMemoryRoute(privacy: .thisMac, harness: .codex, provider: .codexAccount,
+                                     codexWorkspacePath: "/tmp/first")
+        let second = AgentMemoryRoute(privacy: .thisMac, harness: .codex, provider: .codexAccount,
+                                      codexWorkspacePath: "/tmp/second")
+        let box = AgentMemoryRoute(privacy: .remote, harness: .codex, provider: .codexAccount,
+                                   codexWorkspacePath: "/tmp/first")
+        #expect(Set([oldRoute.continuationKey, first.continuationKey, second.continuationKey]).count == 3)
+        #expect(box.codexWorkspacePath == nil)
+        let oldData = try JSONEncoder().encode(oldRoute)
+        let oldJSON = try JSONSerialization.jsonObject(with: oldData) as? [String: Any]
+        #expect(oldJSON?["codexWorkspacePath"] == nil)
+        #expect(try JSONDecoder().decode(AgentMemoryRoute.self, from: oldData) == oldRoute)
+
+        var memory = AgentMemory()
+        try memory.apply([.add(kind: .workflow, text: "First project context")], expecting: memory.revision, route: first)
+        #expect(memory.context(for: first)?.contains("First project context") == true)
+        #expect(memory.context(for: oldRoute) == nil)
+        #expect(memory.context(for: second) == nil)
+    }
+
     @Test func updatesInPlaceAndRetainsResolvedHistory() throws {
         var memory = AgentMemory()
         let started = Date(timeIntervalSince1970: 10)

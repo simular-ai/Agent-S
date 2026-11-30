@@ -624,6 +624,33 @@ final class AppModel: ObservableObject {
         session.config.name = trimmed
     }
 
+    func canChangeCodexWorkspace(for session: AgentSession) -> Bool {
+        agents.contains(where: { $0 === session }) && session.config.privacy == .thisMac && session.config.harness == .codex
+            && !session.isRunning && !session.isStopping && !session.isSendingSteering
+            && !taskChats.activeSessions(using: .thisMac).contains(where: { $0.modelCredentialID == session.id })
+            && !needsFirstAgentSetup && !GuestFiles.legacyAppRunning
+    }
+
+    func setCodexWorkspace(_ folder: URL?, for session: AgentSession) throws {
+        guard canChangeCodexWorkspace(for: session) else { throw CodexWorkspaceChangeUnavailable() }
+        var config = session.config
+        config.codexWorkspacePath = try folder.map { try CodexWorkspace.select($0).path }
+        guard config != session.config else { return }
+        let snapshot = agents.map { agent -> SavedAgent in
+            var saved = agent.saved
+            if agent === session { saved.config = config }
+            return saved
+        }
+        try files.ensureFolders()
+        try writeAgents(snapshot, to: agentsFile)
+        session.config = config
+        invalidateHandoffs(involving: session)
+    }
+
+    private struct CodexWorkspaceChangeUnavailable: LocalizedError {
+        var errorDescription: String? { "The workspace can be changed when this agent is idle." }
+    }
+
     /// Deletes an agent and its context; the last agent stays.
     func delete(_ session: AgentSession) {
         guard agents.count > 1, !GuestFiles.legacyAppRunning else { return }
@@ -1045,7 +1072,8 @@ final class AppModel: ObservableObject {
         return AgentMemoryRoute(privacy: config.privacy, harness: config.harness, provider: config.provider,
                                 computer: config.computer, boxName: config.boxName, saiMachine: config.saiMachine,
                                 ollamaInference: inference, model: activeModel(for: config), endpoint: config.endpoint,
-                                modelEndpoint: config.customModel?.baseURL.absoluteString)
+                                modelEndpoint: config.customModel?.baseURL.absoluteString,
+                                codexWorkspacePath: config.codexWorkspacePath)
     }
 
     func openWork(for session: AgentSession) -> [AgentMemoryNote] {
@@ -1074,7 +1102,7 @@ final class AppModel: ObservableObject {
         }
         return AgentMemoryRoute(privacy: route.privacy, harness: route.harness, provider: route.provider,
                                 computer: route.computer, boxName: route.target, ollamaInference: inference,
-                                model: model, endpoint: route.endpoint)
+                                model: model, endpoint: route.endpoint, codexWorkspacePath: route.codexWorkspacePath)
     }
 
     /// Use the selected model's metadata so Ollama cloud models are identified as hosted.
@@ -1534,6 +1562,14 @@ final class AppModel: ObservableObject {
             case .deepSeek where !DeepSeekTurn.isAvailable:
                 return "Install DeepSeek Harness on this Mac to use this agent"
             default: break
+            }
+            if config.harness == .codex, let path = config.codexWorkspacePath {
+                do {
+                    _ = try CodexWorkspace.verify(path)
+                    return nil
+                } catch {
+                    return error.localizedDescription
+                }
             }
             if MacAccess.simulang == nil { return "Install simulang first: npm install -g @simular-ai/simulang" }
             if !macAccessibility { return "Allow Accessibility in Settings to use this Mac" }

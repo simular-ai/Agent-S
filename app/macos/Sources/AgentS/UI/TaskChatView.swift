@@ -702,6 +702,7 @@ private struct TaskChatLiveRun: View {
             return false
         }
         let status = statusTitle(steps: steps, needsApproval: !approvals.isEmpty)
+        let workspace = session.config.codexWorkspaceURL
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Button { showsActivity.toggle() } label: {
@@ -721,6 +722,10 @@ private struct TaskChatLiveRun: View {
                                 .help(status)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        if let workspace {
+                            TaskChatWorkspaceLabel(folder: workspace)
+                                .frame(maxWidth: 110, alignment: .trailing)
+                        }
                         Image(systemName: showsActivity ? "chevron.down" : "chevron.right")
                             .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                             .frame(width: 12)
@@ -731,7 +736,8 @@ private struct TaskChatLiveRun: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(steps.isEmpty)
-                .accessibilityLabel("\(member.name), \(status)")
+                .accessibilityLabel(workspace.map { "\(member.name), \(status), workspace folder \($0.path)" }
+                                    ?? "\(member.name), \(status)")
                 .accessibilityHint(showsActivity ? "Hide action history" : "Show action history")
                 Button("Stop", role: .destructive, action: stop)
                     .controlSize(.small).fixedSize().disabled(session.isStopping)
@@ -882,6 +888,8 @@ struct TaskChatEditor: View {
     }
 
     var body: some View {
+        let workspaceChanges = selectedWorkspaceChanges
+        let saveLabel = if room == nil { "Create" } else if workspaceChanges.isEmpty { "Save" } else { "Save workspace access" }
         VStack(alignment: .leading, spacing: 0) {
             Text(room == nil ? "New group chat" : "Manage members")
                 .font(.headline).padding(16)
@@ -894,7 +902,8 @@ struct TaskChatEditor: View {
                         }
                         ForEach(room.members) { member in
                             let session = model.agents.first { $0.id == member.id }
-                            memberToggle(id: member.id, name: member.name, handle: member.handle, session: session)
+                            memberToggle(id: member.id, name: member.name, handle: member.handle, session: session,
+                                         needsWorkspaceReview: workspaceChanges.contains(member.id))
                                 .disabled(session == nil && !memberIDs.contains(member.id))
                         }
                     }
@@ -927,9 +936,9 @@ struct TaskChatEditor: View {
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
-                Button(room == nil ? "Create" : "Save") {
+                Button(saveLabel) {
                     let accepted = taskChats.save(id: room?.id, title: title, memberIDs: memberIDs,
-                                                   description: groupDescription)
+                                                   description: groupDescription, reviewMemberRoutes: !workspaceChanges.isEmpty)
                     if accepted { dismiss() }
                     else { showsError = true }
                 }
@@ -940,6 +949,16 @@ struct TaskChatEditor: View {
         }
         .frame(width: 450, height: 500)
         .modifier(GroupSubscriptionLimits(memberIDs: memberIDs))
+    }
+
+    private var selectedWorkspaceChanges: Set<UUID> {
+        guard let room else { return [] }
+        let selectedMembers = Set(memberIDs).intersection(room.members.map(\.id))
+        return Set(model.agents.compactMap { agent in
+            guard selectedMembers.contains(agent.id),
+                  agent.config.codexWorkspaceURL != room.approvedCodexWorkspace(for: agent.id) else { return nil }
+            return agent.id
+        })
     }
 
     private func membership(_ id: UUID) -> Binding<Bool> {
@@ -953,9 +972,11 @@ struct TaskChatEditor: View {
         })
     }
 
-    private func memberToggle(id: UUID, name: String, handle: String? = nil, session: AgentSession?) -> some View {
+    private func memberToggle(id: UUID, name: String, handle: String? = nil, session: AgentSession?,
+                              needsWorkspaceReview: Bool = false) -> some View {
         Toggle(isOn: membership(id)) {
-            TaskChatMemberLine(name: name, handle: handle, session: session)
+            TaskChatMemberLine(name: name, handle: handle, session: session,
+                               workspace: session?.config.codexWorkspaceURL, needsWorkspaceReview: needsWorkspaceReview)
         }
         .toggleStyle(.checkbox)
     }
@@ -963,6 +984,24 @@ struct TaskChatEditor: View {
     private var availableAgents: [AgentSession] {
         let currentMemberIDs = Set(room?.members.map(\.id) ?? [])
         return model.agents.filter { !currentMemberIDs.contains($0.id) }
+    }
+}
+
+private struct TaskChatWorkspaceLabel: View {
+    let folder: URL
+    var showsFullPath = false
+
+    var body: some View {
+        Label {
+            Text(verbatim: showsFullPath ? folder.path : folder.lastPathComponent)
+                .lineLimit(showsFullPath ? nil : 1).truncationMode(.middle)
+        } icon: {
+            Image(systemName: "folder")
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .help(folder.path)
+        .accessibilityLabel("Workspace folder \(folder.path)")
     }
 }
 
@@ -987,6 +1026,8 @@ private struct TaskChatMemberLine: View {
     let name: String
     let handle: String?
     let session: AgentSession?
+    var workspace: URL? = nil
+    var needsWorkspaceReview = false
 
     var body: some View {
         let route = if let session {
@@ -1017,6 +1058,14 @@ private struct TaskChatMemberLine: View {
                 }
                 Text(verbatim: handle.map { "@\($0) · \(route)" } ?? route)
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                if let workspace {
+                    TaskChatWorkspaceLabel(folder: workspace, showsFullPath: needsWorkspaceReview)
+                }
+                if needsWorkspaceReview {
+                    Text(workspace == nil ? "Save to clear the workspace for this group."
+                         : "Save to use this workspace in the group.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
     }
