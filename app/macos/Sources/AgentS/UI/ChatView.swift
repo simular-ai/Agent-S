@@ -26,7 +26,6 @@ struct ChatView: View {
     @State private var showsCustomModelSettings = false
     @State private var showsOllamaCatalog = false
     @State private var handoff: HandoffRequest?
-    @State private var handoffDismissed = false
 
     private enum TranscriptAnchor: Hashable {
         case row(String)
@@ -122,7 +121,6 @@ struct ChatView: View {
                 highlightedMentionID = nil
                 dismissesMentionSuggestions = false
                 handoff = nil
-                handoffDismissed = false
             }
             .onChange(of: model.agents.map(\.handoffConversationID)) { _, conversations in
                 attachmentDrafts = attachmentDrafts.filter { conversations.contains($0.key) }
@@ -145,12 +143,6 @@ struct ChatView: View {
         return VStack(spacing: 0) {
             topBar
             transcript
-            if let card = handoffCard {
-                card
-                    .frame(maxWidth: 820)
-                    .padding(.horizontal, 24)
-                    .padding(.top, 8)
-            }
             if let banner = computerBanner {
                 banner
                     .frame(maxWidth: 820)
@@ -330,6 +322,7 @@ struct ChatView: View {
         HStack(spacing: 8) {
             modelPill(title: modelName, compact: compact).layoutPriority(1)
             approvalMenu(compact: compact).fixedSize()
+            if hasTaskToOffload { offloadMenu(compact: compact).fixedSize() }
         }
     }
 
@@ -346,6 +339,26 @@ struct ChatView: View {
         return ChatApprovalMenu(selection: agent.autoApproveActions, scope: scope, compact: compact,
                                 onSelect: agent.setAutoApproveActions)
         .disabled(agent.isStopping)
+    }
+
+    private var hasTaskToOffload: Bool {
+        agent.config.privacy != .remote && agent.items.contains { $0.kind == .user }
+    }
+
+    private func offloadMenu(compact: Bool) -> some View {
+        Menu {
+            Button("Continue in Sai…") { beginHandoff(.sai) }
+            Button("Continue in Simular Box…") { beginHandoff(.box) }
+        } label: {
+            ChatHeaderMenuLabel(title: compact ? nil : "Continue in cloud", icon: "icloud.and.arrow.up", compact: compact)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .modifier(ChatButtonHover())
+        .disabled(agent.isRunning || agent.isStopping)
+        .accessibilityLabel("Continue in cloud")
+        .help("Continue this task on Sai or Simular Box")
     }
 
     /// Picks the harness, provider and model for the next message.
@@ -512,44 +525,8 @@ struct ChatView: View {
         .background(RoundedRectangle(cornerRadius: 14).fill(Theme.bubble))
     }
 
-    /// Offers to continue a local chat on Sai or Box. The cloud agent starts with a short brief;
-    /// the local chat and its computer stay here.
-    private var handoffCard: AnyView? {
-        guard agent.config.privacy != .remote, !agent.isRunning, !handoffDismissed else { return nil }
-        guard agent.items.contains(where: { item in
-            if case .user = item.kind { return true }
-            return false
-        }) else { return nil }
-        return AnyView(
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    Image(systemName: "cloud").foregroundStyle(.secondary).accessibilityHidden(true)
-                    Text("Need more time or a computer that stays on?")
-                        .font(.callout.weight(.semibold))
-                        .accessibilityAddTraits(.isHeader)
-                }
-                Text("Continue this chat in the cloud. Sai runs it for you; Box gives your agent its own computer. The new agent starts with a brief from this chat.")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 8) {
-                    Button("Continue in Sai") { beginHandoff(.sai) }
-                        .buttonStyle(.borderedProminent).tint(Theme.accent)
-                    Button("Continue in Box") { beginHandoff(.box) }
-                        .buttonStyle(.bordered)
-                    Spacer(minLength: 8)
-                    Button("Not now") { handoffDismissed = true }
-                        .buttonStyle(.plain).font(.caption)
-                }
-                .controlSize(.small)
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
-            .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.hairline).allowsHitTesting(false) }
-        )
-    }
-
     private func beginHandoff(_ computer: CloudComputer) {
+        guard hasTaskToOffload, !agent.isRunning, !agent.isStopping else { return }
         handoff = HandoffRequest(
             computer: computer,
             prompt: handoffBrief,

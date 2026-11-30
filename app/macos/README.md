@@ -73,7 +73,7 @@ sandbox and model are ready, or use **Set up a cloud agent…** to add one.
 The new chat offers sample tasks. Click one to fill the composer, where you can
 edit it before sending.
 
-Click **+** in the sidebar, name the agent, and select **Runs**. For **Cloud Computer**, choose a
+Click **+** in the sidebar, name the agent, and select **Runs**. For **Private Cloud Computer**, choose a
 computer first. Choose the harness and **Provider** when prompted. To change an existing
 agent's configuration, right-click it and choose **Agent Settings…**. Each **Sandbox on This Mac**
 agent keeps the provider selected when it was created. To use a different provider,
@@ -87,10 +87,10 @@ create a new agent.
 | **This Mac** · your Mac apps and files | Claude Code | Ollama, OpenRouter, Claude Code account |
 | **This Mac** · your Mac apps and files | Codex | Codex account |
 | **This Mac** · your Mac apps and files | DeepSeek | Ollama, OpenRouter |
-| **Cloud Computer** · Sai computer | Sai | Sai API, with models available on your Sai account |
-| **Cloud Computer** · Simular Box | Claude Code | Ollama, OpenRouter, Claude Code account |
-| **Cloud Computer** · Simular Box | Codex | Ollama, OpenRouter, Codex account |
-| **Cloud Computer** · Simular Box | DeepSeek | Ollama, OpenRouter |
+| **Private Cloud Computer** · Sai computer | Sai | Sai API, with models available on your Sai account |
+| **Private Cloud Computer** · Simular Box | Claude Code | Ollama, OpenRouter, Claude Code account |
+| **Private Cloud Computer** · Simular Box | Codex | Ollama, OpenRouter, Codex account |
+| **Private Cloud Computer** · Simular Box | DeepSeek | Ollama, OpenRouter |
 
 The display button beside the chat opens the computer panel, where you can watch the
 Linux VM or cloud computer and see the agent's session context.
@@ -145,7 +145,7 @@ sandbox and choose **Sign in** above the composer.
 
 ### Sai computer
 
-Create a **Cloud Computer → Sai computer** agent. Add your Sai API key in **Settings → Accounts**
+Create a **Private Cloud Computer → Sai computer** agent. Add your Sai API key in **Settings → Accounts**
 or in the new-agent form, then choose a computer and model from your Sai account.
 Sending a message can wake a sleeping Sai cloud computer. You can also use **Wake computer**
 in the computer panel when Sai makes that action available. For a computer you enrolled,
@@ -154,7 +154,7 @@ make sure its Sai runtime is online.
 
 ### Simular Box
 
-Create a **Cloud Computer → Simular Box** agent. Add your personal Box key in **Settings → Accounts**
+Create a **Private Cloud Computer → Simular Box** agent. Add your personal Box key in **Settings → Accounts**
 and leave the **Box** field empty for your default Box, or enter the name of a specific Box.
 The selected CLI runs on your Mac and uses the Box's tools.
 [Box access keys](https://box.simular.ai/access)
