@@ -356,7 +356,7 @@ struct ChatView: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .modifier(ChatButtonHover())
-        .disabled(agent.isRunning || agent.isStopping)
+        .disabled(agent.isStopping)
         .accessibilityLabel("Continue in cloud")
         .help("Continue this task on Sai or Simular Box")
     }
@@ -526,7 +526,7 @@ struct ChatView: View {
     }
 
     private func beginHandoff(_ computer: CloudComputer) {
-        guard hasTaskToOffload, !agent.isRunning, !agent.isStopping else { return }
+        guard hasTaskToOffload, !agent.isStopping else { return }
         handoff = HandoffRequest(
             computer: computer,
             prompt: handoffBrief,
