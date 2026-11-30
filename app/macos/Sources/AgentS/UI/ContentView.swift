@@ -91,6 +91,9 @@ private struct ConversationWorkspace: View {
         }
         .background(Theme.canvas)
         .ignoresSafeArea(.container, edges: .top)
+        .task(id: model.saiAgentInventoryRevisions) {
+            await model.loadMissingSaiComputers()
+        }
         .onChange(of: showsAgentComputer) { _, open in
             if !open {
                 maximized = false
@@ -655,7 +658,8 @@ struct ConversationRow: View {
     var body: some View {
         let inference = model.sidebarInference(for: session.config)
         let preview = session.lastLine ?? summary
-        let detail = "\(inference.label) · \(inference.help)"
+        let platform = model.computerPlatform(for: session.config)
+        let detail = "\(platform.label) · \(inference.label) · \(inference.help)"
         let status = session.isRunning ? "\(detail), Working" : detail
         return Button(action: select) {
             HStack(spacing: 12) {
@@ -664,6 +668,7 @@ struct ConversationRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(session.config.name).font(.body.weight(.medium)).lineLimit(1)
+                        AgentComputerBadge(platform: platform).accessibilityHidden(true)
                         Image(systemName: inference.symbol)
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.secondary)
