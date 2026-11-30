@@ -563,7 +563,10 @@ struct TaskChatView: View {
                 VStack(spacing: 2) {
                     ForEach(suggestions, id: \.id) { member in
                         Button { choose(member) } label: {
-                            TaskChatMemberLine(name: member.name, handle: member.handle,
+                            TaskChatMemberLine(profile: memberProfile(id: member.id, name: member.name,
+                                                                      handle: member.handle,
+                                                                      session: model.agents.first { $0.id == member.id },
+                                                                      model: model),
                                                session: model.agents.first { $0.id == member.id })
                                 .padding(.horizontal, 8).padding(.vertical, 4)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -982,22 +985,24 @@ struct TaskChatEditor: View {
             Form {
                 if let room {
                     Section("Current members") {
-                        if room.members.isEmpty {
+                        if sections.currentMembers.isEmpty {
                             Text("No members yet.").foregroundStyle(.secondary)
                         }
-                        ForEach(room.members) { member in
-                            let session = model.agents.first { $0.id == member.id }
-                            memberToggle(id: member.id, name: member.name, handle: member.handle, session: session,
-                                         needsCodexAccessReview: codexAccessChanges.contains(member.id))
-                                .disabled(session == nil && !memberIDs.contains(member.id))
+                        ForEach(sections.currentMembers) { profile in
+                            let session = model.agents.first { $0.id == profile.id }
+                            memberToggle(profile, session: session,
+                                         needsCodexAccessReview: codexAccessChanges.contains(profile.id))
+                                .disabled(session == nil && !memberIDs.contains(profile.id))
                         }
                     }
                 }
                 if room == nil { groupDetails }
-                if !availableAgents.isEmpty || room == nil {
+                // Directly under the members, so their profiles stay inside the sheet even when
+                // the members above them have workspace and access lines.
+                if !sections.availableAgents.isEmpty || room == nil {
                     Section(room == nil ? "Members" : "Add members") {
-                        ForEach(availableAgents) { session in
-                            memberToggle(id: session.id, name: session.config.name, session: session)
+                        ForEach(sections.availableAgents) { profile in
+                            memberToggle(profile, session: model.agents.first { $0.id == profile.id })
                         }
                     }
                 }
@@ -1026,7 +1031,7 @@ struct TaskChatEditor: View {
             }
             .padding(12)
         }
-        .frame(width: 450, height: 500)
+        .frame(width: GroupMemberSheetLayout.width, height: sheetHeight)
         .modifier(GroupSubscriptionLimits(memberIDs: memberIDs))
     }
 
@@ -1063,18 +1068,33 @@ struct TaskChatEditor: View {
         })
     }
 
-    private func memberToggle(id: UUID, name: String, handle: String? = nil, session: AgentSession?,
+    private func memberToggle(_ profile: GroupMemberProfile, session: AgentSession?,
                               needsCodexAccessReview: Bool = false) -> some View {
-        Toggle(isOn: membership(id)) {
-            TaskChatMemberLine(name: name, handle: handle, session: session,
-                               workspace: session?.config.codexWorkspaceURL, needsCodexAccessReview: needsCodexAccessReview)
+        Toggle(isOn: membership(profile.id)) {
+            TaskChatMemberLine(profile: profile, session: session,
+                               needsCodexAccessReview: needsCodexAccessReview)
         }
         .toggleStyle(.checkbox)
     }
 
-    private var availableAgents: [AgentSession] {
+    /// The rows the dialog draws: current members, then the agents that can still be added.
+    private var sections: GroupMemberSections {
+        let members = (room?.members ?? []).map { member in
+            memberProfile(id: member.id, name: member.name, handle: member.handle,
+                          session: model.agents.first { $0.id == member.id }, model: model,
+                          needsCodexAccessReview: selectedCodexAccessChanges.contains(member.id), group: .currentMember)
+        }
         let currentMemberIDs = Set(room?.members.map(\.id) ?? [])
-        return model.agents.filter { !currentMemberIDs.contains($0.id) }
+        let available = model.agents
+            .filter { !currentMemberIDs.contains($0.id) }
+            .map { memberProfile(id: $0.id, name: $0.config.name, handle: nil, session: $0,
+                                 model: model, group: .available) }
+        return GroupMemberSections(currentMembers: members, available: available)
+    }
+
+    /// Tall enough to show every row and the footer; a long member list scrolls instead.
+    private var sheetHeight: Double {
+        GroupMemberSheetLayout.sheetHeight(for: sections, showsGroupDetails: true, hasError: showsError)
     }
 }
 
@@ -1110,29 +1130,39 @@ private struct GroupSubscriptionLimits: ViewModifier {
     }
 }
 
+/// Builds the row the dialogs draw for an agent: its route, its folder, and the lines that explain
+/// its Codex access. A member whose agent is gone still gets a row, marked unavailable.
+@MainActor
+private func memberProfile(id: UUID, name: String, handle: String?, session: AgentSession?,
+                           model: AppModel, needsCodexAccessReview: Bool = false,
+                           group: GroupMemberProfile.Group = .currentMember) -> GroupMemberProfile {
+    var details: [String] = []
+    if let mode = session?.config.localCodexSandboxMode { details.append(mode.title) }
+    if needsCodexAccessReview {
+        details.append("Save to apply this member\u{2019}s Codex access changes in this group.")
+    }
+    let route = session.map { model.memoryRoute(for: $0).displayName } ?? "Agent unavailable"
+    return GroupMemberProfile(id: id, name: name, handle: handle, route: route,
+                              workspace: session?.config.codexWorkspaceURL,
+                              details: details, group: group)
+}
+
 private struct TaskChatMemberLine: View {
     @EnvironmentObject private var model: AppModel
-    let name: String
-    let handle: String?
+    let profile: GroupMemberProfile
     let session: AgentSession?
-    var workspace: URL? = nil
     var needsCodexAccessReview = false
 
     var body: some View {
-        let route = if let session {
-            model.memoryRoute(for: session).displayName
-        } else {
-            "Agent unavailable"
-        }
         HStack(spacing: 8) {
             if let session {
                 AgentAvatar(config: session.config, size: 24).accessibilityHidden(true)
             } else {
-                AgentAvatar(name: name, avatarImage: nil, avatarColor: nil, size: 24).accessibilityHidden(true)
+                AgentAvatar(name: profile.name, avatarImage: nil, avatarColor: nil, size: 24).accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(verbatim: session?.config.name ?? name).font(.callout.weight(.medium)).lineLimit(1)
+                    Text(verbatim: session?.config.name ?? profile.name).font(.callout.weight(.medium)).lineLimit(1)
                     if let session {
                         AgentComputerBadge(platform: model.computerPlatform(for: session.config))
                     }
@@ -1148,17 +1178,13 @@ private struct TaskChatMemberLine: View {
                         .layoutPriority(1)
                     }
                 }
-                Text(verbatim: handle.map { "@\($0) · \(route)" } ?? route)
+                Text(verbatim: profile.profileLine)
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                if let workspace {
+                if let workspace = profile.workspace {
                     TaskChatWorkspaceLabel(folder: workspace, showsFullPath: needsCodexAccessReview)
                 }
-                if let mode = session?.config.localCodexSandboxMode {
-                    Text(mode.title).font(.caption).foregroundStyle(.secondary)
-                }
-                if needsCodexAccessReview {
-                    Text("Save to apply this member’s Codex access changes in this group.")
-                        .font(.caption).foregroundStyle(.secondary)
+                ForEach(profile.details, id: \.self) { detail in
+                    Text(verbatim: detail).font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
