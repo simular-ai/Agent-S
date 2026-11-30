@@ -9,11 +9,15 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/simular-ai/Agent-S/releases/download/v0.3.8/Agent-S-macOS-0.3.8-arm64.dmg">
-    <img src="https://img.shields.io/badge/Download%20Agent%20S-0969da?style=for-the-badge&amp;logo=apple&amp;logoColor=white" alt="Download Agent S for Mac">
+  <a href="https://github.com/simular-ai/Agent-S/releases/download/v0.3.12/Agent-S-macOS-0.3.12-arm64.dmg">
+    <img src="https://img.shields.io/badge/Download%20for%20macOS-0969da?style=for-the-badge&amp;logo=apple&amp;logoColor=white" alt="Download Agent S for macOS">
+  </a>
+  &nbsp;
+  <a href="https://github.com/simular-ai/Agent-S/releases/download/v0.3.12/AgentS-Windows-x64-Setup-v0.3.12.exe">
+    <img src="https://img.shields.io/badge/Download%20for%20Windows-0969da?style=for-the-badge" alt="Download Agent S for Windows">
   </a>
   <br>
-  Apple Silicon · macOS 14 or later
+  Apple Silicon · macOS 14 or later &nbsp;·&nbsp; Windows 10/11 x64 — installer <code>.exe</code>, or the <a href="https://github.com/simular-ai/Agent-S/releases/download/v0.3.12/AgentS-Windows-x64-Portable-v0.3.12.zip">portable <code>.zip</code></a>
 </p>
 
 <p align="center">
@@ -83,7 +87,7 @@
 
 ## 🚀 Quick Start
 
-- **[Agent S desktop apps](./app/README.md)** run computer-use agents on your own machine or on a cloud computer. On Apple Silicon Macs running macOS 14 or later, install Agent S from [GitHub Releases](https://github.com/simular-ai/Agent-S/releases/latest) or [build from source](./app/macos/README.md).
+- **[Agent S desktop apps](./app/README.md)** run computer-use agents on your own machine or on a cloud computer. Install the signed desktop app from [GitHub Releases](https://github.com/simular-ai/Agent-S/releases/latest) — [macOS `.dmg`](https://github.com/simular-ai/Agent-S/releases/download/v0.3.12/Agent-S-macOS-0.3.12-arm64.dmg) for Apple Silicon (macOS 14 or later) or the [Windows x64 installer `.exe`](https://github.com/simular-ai/Agent-S/releases/download/v0.3.12/AgentS-Windows-x64-Setup-v0.3.12.exe) — or [build the Mac app from source](./app/macos/README.md).
   - **Sandbox on This Mac** runs tools in a Linux VM. Choose Ollama for on-device inference with a local model or OpenRouter for hosted inference.
   - **This Mac** works in your apps, Terminal, and files with approvals for actions. Choose Claude Code or DeepSeek with a local Ollama model for on-device inference.
   - **Cloud Computer** works on a Sai computer or Simular Box.
