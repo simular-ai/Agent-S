@@ -81,8 +81,8 @@ def stage_results_for_builder(
     dest_name: str = "eval_results",
 ) -> None:
     """Copy the parent's eval_cache content into clone_dir/<dest_name>/
-    (default "eval_results"), omitting val task trajectories and the aggregate
-    latest_summary.json. dest_name lets a caller stage more than one variant
+    (default "eval_results"), omitting val task trajectories, re-scoring
+    rounds, host logs and every latest_summary.json. dest_name lets a caller stage more than one variant
     into distinct dirs (e.g. crossover stages both parents).
 
     SL-purity boundary: this is the single function through which eval_cache
@@ -94,11 +94,15 @@ def stage_results_for_builder(
       1. Per-task subdirs whose name appears in val_set are skipped (val IDs
          are UUIDs, no realistic collision with intermediate dirs like
          shadow_eval / screenshot / haiku).
-      2. latest_summary.json at the variant root is skipped — its results
-         array would otherwise leak val task IDs and scores.
-      3. Evaluator-local VM caches, recordings, and Prime's duplicate
+      2. latest_summary.json and host_logs/ are skipped at any depth — the
+         summary's results array lists val task IDs and scores, and host
+         logs print val task instructions.
+      3. validation_reevaluations/ at the variant root is skipped whole.
+         Re-scoring rounds re-run only val tasks, and each round writes its
+         own summary and host logs beside the per-task dirs.
+      4. Evaluator-local VM caches, recordings, and Prime's duplicate
          ``mini_stdout.log`` are not useful builder evidence and are skipped.
-      4. Prime trajectory ``message_update`` snapshots are removed while all
+      5. Prime trajectory ``message_update`` snapshots are removed while all
          semantically complete events and malformed diagnostic lines remain.
     """
     from agent_s4.db import get_val_task_ids
@@ -119,11 +123,14 @@ def stage_results_for_builder(
 
     def ignore(directory, names):
         skip = set()
-        # latest_summary.json only at the variant root level
-        if os.path.abspath(directory) == src_abs and "latest_summary.json" in names:
-            skip.add("latest_summary.json")
+        if os.path.abspath(directory) == src_abs and "validation_reevaluations" in names:
+            skip.add("validation_reevaluations")
         # Per-task dirs whose name is in val_ids, anywhere in the tree
         for name in names:
+            if name == "latest_summary.json":
+                skip.add(name)
+            if name == "host_logs" and os.path.isdir(os.path.join(directory, name)):
+                skip.add(name)
             if name == "_task_cache" and os.path.isdir(os.path.join(directory, name)):
                 skip.add(name)
             if name in {"mini_stdout.log", "recording.mp4"}:
