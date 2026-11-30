@@ -62,16 +62,25 @@
   </ItemGroup>
   <!-- Publishing must run the SDK resource target, not just managed compilation. -->
   <Target Name="BuildXamlResourceIndex" BeforeTargets="ComputeResolvedFilesToPublishList" DependsOnTargets="GenerateProjectPriFile" />
-    <!-- Build shared Rust core and stage into build output and publish output -->
+      <!-- Build shared Rust core matching target architecture and stage into publish output -->
   <Target Name="BuildSharedRustCore" BeforeTargets="BeforeBuild;BeforePublish">
-    <Exec Command="cargo build --manifest-path ..\..\shared\Cargo.toml --release" />
+    <PropertyGroup>
+      <RustTarget Condition="'$(PlatformTarget)' == 'ARM64' Or '$(RuntimeIdentifier)' == 'win-arm64'">aarch64-pc-windows-msvc</RustTarget>
+      <RustTarget Condition="'$(RustTarget)' == ''">x86_64-pc-windows-msvc</RustTarget>
+      <RustTargetArg Condition="'$(RustTarget)' != ''">--target $(RustTarget)</RustTargetArg>
+      <RustBinaryPath Condition="'$(RustTargetArg)' != ''">..\..\shared\target\$(RustTarget)\release\agents-core.exe</RustBinaryPath>
+      <RustBinaryPath Condition="'$(RustBinaryPath)' == ''">..\..\shared\target\release\agents-core.exe</RustBinaryPath>
+    </PropertyGroup>
+    <Exec Command="cargo build --manifest-path ..\..\shared\Cargo.toml --release $(RustTargetArg)" />
+    <Copy SourceFiles="$(RustBinaryPath)" DestinationFiles="$(OutputPath)agents-core.exe" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(RustBinaryPath)" DestinationFiles="$(PublishDir)agents-core.exe" Condition="'$(PublishDir)' != ''" SkipUnchangedFiles="true" />
   </Target>
 
   <ItemGroup>
-    <None Include="..\..\shared\target\release\agents-core.exe">
+    <None Include="..\..\shared\target\release\agents-core.exe" Condition="Exists('..\..\shared\target\release\agents-core.exe')">
       <Link>agents-core.exe</Link>
-      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
-      <CopyToPublishDirectory>Always</CopyToPublishDirectory>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
     </None>
   </ItemGroup>
 </Project>
