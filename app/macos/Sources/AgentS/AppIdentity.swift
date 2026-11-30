@@ -6,5 +6,8 @@ enum AppIdentity {
 
     static let isDevelopment = Bundle.main.bundleIdentifier != releaseBundleIdentifier
     static let bundleIdentifier = isDevelopment ? "\(releaseBundleIdentifier).dev" : releaseBundleIdentifier
-    static let displayName = isDevelopment ? "Agent S Dev" : "Agent S"
+    /// The bundle name decides the Keychain and app-data namespaces, so a copy renamed for
+    /// an isolated test run keeps its own profile instead of sharing the development one.
+    static let displayName = (Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+        .flatMap { $0.isEmpty ? nil : $0 } ?? (isDevelopment ? "Agent S Dev" : "Agent S")
 }
