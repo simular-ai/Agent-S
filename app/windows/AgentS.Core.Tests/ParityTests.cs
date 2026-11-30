@@ -256,7 +256,12 @@ internal static class ParityTests
             check(entry != null, "agents-core.exe present in ARM64 full.nupkg package");
 
             var extractedPath = Path.Combine(armOut, "extracted-agents-core.exe");
-            entry!.ExtractToFile(extractedPath);
+            using (var entryStream = entry!.Open())
+            using (var fileStream = File.Create(extractedPath))
+            {
+                entryStream.CopyTo(fileStream);
+            }
+
             var extractedBytes = File.ReadAllBytes(extractedPath);
             var extPeOffset = BitConverter.ToInt32(extractedBytes, 0x3C);
             var extMachine = BitConverter.ToUInt16(extractedBytes, extPeOffset + 4);
