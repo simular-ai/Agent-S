@@ -1,8 +1,20 @@
-<?xml version="1.0" standalone="yes"?><!-- sparkle-sign-warning:
+<?xml version="1.0" standalone="yes"?>
+<!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+-->
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
     <channel>
         <title>Agent S</title>
+        <item>
+            <title>0.3.13</title>
+            <pubDate>Mon, 30 Nov 2026 23:15:54 -0800</pubDate>
+            <sparkle:version>11</sparkle:version>
+            <sparkle:shortVersionString>0.3.13</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <sparkle:releaseNotesLink sparkle:edSignature="D11XpptcsYSgE2ym8lxnzTp1yc7golCRsxAp5hwqjVa0zzpzf7uwEhhGCBnVpgTAq0HmHMFPbXxMvlrZ1QrQBw==" sparkle:length="797">https://agent-s.ai/Agent-S-macOS-0.3.13-arm64.md</sparkle:releaseNotesLink>
+            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.13/Agent-S-macOS-0.3.13-arm64.dmg" length="189152714" type="application/octet-stream" sparkle:edSignature="YCdvqtS2m0nh+w7oMBcZumU/NEvbwNedTYzn+9oXSQHrenep05VotObW0hCgp0Vc9Qy6xrJFb/E1KaKfRB+TDA=="/>
+        </item>
         <item>
             <title>0.3.12</title>
             <pubDate>Mon, 30 Nov 2026 00:29:20 -0800</pubDate>
@@ -22,10 +34,11 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
 - Use Claude Code and Codex account providers in Agent S.
 - Choose the x64 installer for per-user setup and in-app updates, or download the portable ZIP.
 ]]></description>
-            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.12/Agent-S-macOS-0.3.12-arm64.dmg" length="186868702" type="application/octet-stream" sparkle:edSignature="cZTsdm9OmVuLlunHuBxMwJMzdbp8P+mDJ2NKzOuBE8M3OvYNF1zXaANkfIJsVZyTeXbtjY81+Gx36FY0LBB8BQ=="></enclosure>
+            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.12/Agent-S-macOS-0.3.12-arm64.dmg" length="186868702" type="application/octet-stream" sparkle:edSignature="cZTsdm9OmVuLlunHuBxMwJMzdbp8P+mDJ2NKzOuBE8M3OvYNF1zXaANkfIJsVZyTeXbtjY81+Gx36FY0LBB8BQ=="/>
         </item>
     </channel>
-</rss><!-- sparkle-signatures:
-edSignature: Otyc0JlEYev4jLrc1PfS2sdQ13VnVL5zINza824U97MBRrNAs5Ag/S/81s7xdD8Kig5MJjYhDkBipT83q+ETAQ==
-length: 2039
+</rss>
+<!-- sparkle-signatures:
+edSignature: 8CMjDyRLmSZLab/BfH3THxEIWXr/69oQK4coI8VXb9iCncY2qYEhxqp4N4BciuFxaQTJXdaAIZmzE8omUaHODg==
+length: 2976
 -->
