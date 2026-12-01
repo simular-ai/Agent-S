@@ -111,10 +111,14 @@ struct GroupMemberListTests {
                 == 2 * GroupMemberSheetLayout.detailLineHeight)
     }
 
-    @Test func theReportedGroupAndAddMembersFitInTheCompactSheet() {
+    /// Regression: a 900-point maximum could never fit the chat window (minimum content height
+    /// 560), so the sheet ran off the bottom edge. The cap must stay under that minimum, and a
+    /// group this size must then scroll rather than grow.
+    @Test func theReportedGroupStaysShorterThanTheWindowAndScrolls() {
         let sections = GroupMemberSections(currentMembers: reportedMembers(), available: [spareAgent()])
         let height = GroupMemberSheetLayout.sheetHeight(for: sections)
-        #expect(height == GroupMemberSheetLayout.requiredHeight(for: sections))
-        #expect(height < GroupMemberSheetLayout.maximumHeight)
+        #expect(height == GroupMemberSheetLayout.maximumHeight)
+        #expect(height < 560)
+        #expect(GroupMemberSheetLayout.requiredHeight(for: sections) > height)
     }
 }
