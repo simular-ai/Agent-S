@@ -454,6 +454,22 @@ def upload_shadow_interface(controller, shadow_dir):
 SETUP_DEADLINE_S = 600
 
 
+def _stop_setup_script(controller, pid_file, client_password):
+    """Kill setup.sh's whole process group: TERM, then KILL after a short grace.
+    Again under sudo, because apt/pip steps run as root and outlive a user kill."""
+    group = f'-- -"$(cat {pid_file} 2>/dev/null)"'
+    for sig in ("TERM", "KILL"):
+        r = _execute_shell_on_vm(
+            controller,
+            f"[ -s {pid_file} ] || exit 0; kill -{sig} {group} 2>/dev/null; "
+            f"echo '{client_password}' | sudo -S -p '' kill -{sig} {group} 2>/dev/null; "
+            f"sleep 3; true",
+            timeout=30,
+        )
+        if r is None:
+            logger.warning("Could not reach the VM to stop setup.sh (%s)", sig)
+
+
 def run_setup_script(controller, client_password="osworld-public-evaluation"):
     """Run the shadow_interface's setup.sh on the VM. Passes the VM password
     via CLIENT_PASSWORD so setup.sh can apt-install utilities under sudo.
@@ -467,13 +483,16 @@ def run_setup_script(controller, client_password="osworld-public-evaluation"):
     # polled with short calls. Installing into the VM's system python3 can make
     # OSWorld's control server (which runs on that python) restart, and a
     # single long call to it would be cut by that restart.
-    rc_file, log_file = "/tmp/shadow_setup.rc", "/tmp/shadow_setup.log"
+    # The detached shell is a session leader (setsid), so its pid is the process
+    # group id of everything setup.sh starts; it is recorded so a run past the
+    # deadline can be stopped instead of installing under the next task.
+    rc_file, log_file, pid_file = "/tmp/shadow_setup.rc", "/tmp/shadow_setup.log", "/tmp/shadow_setup.pgid"
     started = _execute_shell_on_vm(
         controller,
-        f"rm -f {rc_file} {log_file}; cd {VM_SHADOW_DIR} && "
+        f"rm -f {rc_file} {log_file} {pid_file}; cd {VM_SHADOW_DIR} && "
         f"PRIME_AGENT_KERNEL_PYTHON=$([ -x {PRIME_KERNEL_PYTHON} ] && echo {PRIME_KERNEL_PYTHON}) "
         f"CLIENT_PASSWORD='{client_password}' "
-        f"setsid nohup bash -c 'bash setup.sh > {log_file} 2>&1; echo $? > {rc_file}' "
+        f"setsid nohup bash -c 'echo $$ > {pid_file}; bash setup.sh > {log_file} 2>&1; echo $? > {rc_file}' "
         f"> /dev/null 2>&1 < /dev/null & echo started",
         timeout=60,
     )
@@ -490,7 +509,8 @@ def run_setup_script(controller, client_password="osworld-public-evaluation"):
             code = int(text)
             break
     if code is None:
-        logger.warning("Setup script gave no exit code within %ss", SETUP_DEADLINE_S)
+        logger.warning("Setup script gave no exit code within %ss; stopping it", SETUP_DEADLINE_S)
+        _stop_setup_script(controller, pid_file, client_password)
         return False
     if code != 0:
         tail = _execute_shell_on_vm(controller, f"tail -c 2000 {log_file} 2>/dev/null", timeout=30)
