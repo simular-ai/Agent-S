@@ -28,7 +28,7 @@ def package(tmp_path, monkeypatch):
         "def evaluate(env, task):\n    return {'score': 7}\n")
     monkeypatch.delenv(synthetic_tasks.VERIFIERS_ENV, raising=False)
     yield root
-    for name in [m for m in sys.modules if m == "verifiers" or m.startswith("verifiers.")]:
+    for name in [m for m in sys.modules if m == "verifiers" or m.startswith(("verifiers.", "s4_synthetic_verifiers_"))]:
         del sys.modules[name]
     if str(root) in sys.path:
         sys.path.remove(str(root))
@@ -53,6 +53,36 @@ def test_missing_broken_and_out_of_range_verifiers(package):
     assert broken["score"] == 0.0 and broken["verifier_error"] is True
     assert "boom" in broken["reason"]
     assert run_verifier(object(), {"id": "s_903"}, package)["score"] == 1.0
+
+
+def _root(base, weight, style):
+    root = base / f"pkg_{weight}"
+    (root / "verifiers").mkdir(parents=True)
+    (root / "verifiers" / "__init__.py").write_text("")
+    (root / "verifiers" / "_common.py").write_text(f"WEIGHT = {weight}\n")
+    (root / "verifiers" / "s_901.py").write_text(
+        f"{style}\n"
+        "def evaluate(env, task):\n"
+        "    return {'score': _common.WEIGHT}\n")
+    return root
+
+
+def test_two_package_roots_in_one_process_keep_their_own_verifiers(package, tmp_path):
+    a = _root(tmp_path, 0.25, "from . import _common")
+    b = _root(tmp_path, 0.5, "from verifiers import _common")
+    assert run_verifier(object(), {"id": "s_901"}, a)["score"] == 0.25
+    assert run_verifier(object(), {"id": "s_901"}, b)["score"] == 0.5
+    assert run_verifier(object(), {"id": "s_901"}, a)["score"] == 0.25
+
+
+def test_an_installed_verifiers_package_is_neither_used_nor_replaced(package, tmp_path):
+    import types
+
+    foreign = types.ModuleType("verifiers")
+    sys.modules["verifiers"] = foreign
+    root = _root(tmp_path, 0.75, "from verifiers import _common")
+    assert run_verifier(object(), {"id": "s_901"}, root)["score"] == 0.75
+    assert sys.modules["verifiers"] is foreign
 
 
 def test_verifiers_can_be_switched_off(package, monkeypatch):

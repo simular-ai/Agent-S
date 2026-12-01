@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 from pathlib import Path
 
 ROOT_ENV = "OSWORLD_SYNTHETIC_ROOT"
@@ -118,24 +119,72 @@ def verifiers_enabled() -> bool:
     return os.environ.get(VERIFIERS_ENV, "1").strip().lower() not in {"0", "false", "no", "off"}
 
 
-def load_verifier(root: Path, task_id: str):
-    """Import ``verifiers/<task_id>.py`` from the package root, or None if absent.
+_VERIFIER_LOCK = threading.Lock()
 
-    Imported as the package module ``verifiers.<task_id>`` with the root first
-    on sys.path, so the modules' import styles (``from . import _common``,
-    ``from verifiers import _common`` and a bare ``import _common`` after a
-    sys.path insert) all resolve to the one shared helper module.
+
+def _verifier_package(vdir: Path) -> str:
+    """Register ``verifiers/`` under a package name unique to its directory.
+
+    Not ``verifiers``: that is also a PyPI package, which would win the import
+    if it is installed, and a second package root in the same process would get
+    the first root's cached modules.
     """
-    import importlib
+    import importlib.util
     import sys
 
-    path = Path(root) / VERIFIERS_DIRNAME / f"{task_id}.py"
+    name = "s4_synthetic_verifiers_" + hashlib.sha1(str(vdir).encode()).hexdigest()[:12]
+    if name not in sys.modules:
+        init = vdir / "__init__.py"
+        spec = importlib.util.spec_from_file_location(
+            name, init if init.is_file() else None, submodule_search_locations=[str(vdir)])
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        if init.is_file():
+            spec.loader.exec_module(module)
+    return name
+
+
+def load_verifier(root: Path, task_id: str):
+    """Load ``verifiers/<task_id>.py`` from the package root by file path, or None if absent.
+
+    The modules import their shared helper as ``from . import _common`` or
+    ``from verifiers import _common``. Both resolve to this root's helper: the
+    module loads inside a per-directory package, and ``verifiers`` points at that
+    package only while the module executes, then is restored.
+    """
+    import importlib
+    import importlib.util
+    import sys
+
+    vdir = (Path(root) / VERIFIERS_DIRNAME).resolve()
+    path = vdir / f"{task_id}.py"
     if not path.is_file():
         return None
-    root_str = str(Path(root))
-    if root_str not in sys.path:
-        sys.path.insert(0, root_str)
-    return importlib.import_module(f"{VERIFIERS_DIRNAME}.{task_id}")
+    with _VERIFIER_LOCK:
+        package = _verifier_package(vdir)
+        name = f"{package}.{task_id}"
+        if name in sys.modules:
+            return sys.modules[name]
+        missing = object()
+        saved = sys.modules.get(VERIFIERS_DIRNAME, missing)
+        sys.modules[VERIFIERS_DIRNAME] = sys.modules[package]
+        try:
+            if (vdir / "_common.py").is_file():
+                sys.modules[package]._common = importlib.import_module(f"{package}._common")
+            spec = importlib.util.spec_from_file_location(name, path)
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[name] = module
+            try:
+                spec.loader.exec_module(module)
+            except BaseException:
+                del sys.modules[name]
+                raise
+        finally:
+            if saved is missing:
+                sys.modules.pop(VERIFIERS_DIRNAME, None)
+            else:
+                sys.modules[VERIFIERS_DIRNAME] = saved
+        return module
 
 
 def _verifier_result(score: float, reason: str, task_id: str | None, **extra) -> dict:
