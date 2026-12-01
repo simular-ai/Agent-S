@@ -198,6 +198,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Number of interfaces per island to reevaluate in parallel (default: 3).",
     )
     run.add_argument(
+        "--elimination-interval",
+        type=int,
+        help="Eliminate after every N completed steps, right after any "
+        "reevaluation due then (0 disables; default: 0). Does not consume "
+        "steps; use it instead of the scheduler's elimination cadence.",
+    )
+    run.add_argument(
         "--no-scratch-vm",
         dest="scratch_vm_enabled",
         action="store_false",
@@ -306,6 +313,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         "benchmark",
         "reevaluation_interval",
         "reevaluation_top_k",
+        "elimination_interval",
         "allow_v2_noncanonical_splits",
     ):
         v = getattr(args, field, None)
@@ -376,6 +384,7 @@ def _config_from_dict(payload: dict) -> ExperimentConfig:
         "benchmark",
         "reevaluation_interval",
         "reevaluation_top_k",
+        "elimination_interval",
         "allow_v2_noncanonical_splits",
     }
     kwargs: dict = {"islands": islands}

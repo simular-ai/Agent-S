@@ -105,3 +105,45 @@ def test_reevaluation_cli_and_saved_config_round_trip():
 def test_invalid_reevaluation_config(kwargs):
     with pytest.raises(ValueError):
         ExperimentConfig(islands=[], **kwargs)
+
+
+def elimination_config(**kwargs):
+    return ExperimentConfig(
+        islands=[IslandConfig(name="a", evaluator_harness="claude_code", eval_model="m")],
+        scheduler=DeterministicScheduler(0, 3, 0),
+        reevaluation_interval=5, elimination_interval=10, **kwargs,
+    )
+
+
+def test_elimination_interval_culls_right_after_denoising_without_a_step(tmp_path):
+    driver = Driver(elimination_config(max_steps=30), tmp_path)
+    calls = []
+    with patch.object(driver, "run_op_on_all_islands", side_effect=lambda op, step: calls.append((op, step))):
+        driver.run()
+    builds = [(op, step) for op, step in calls if op in ("mutation", "crossover")]
+    assert len(builds) == 30
+    assert sum(op == "crossover" for op, _ in builds) == 10
+    assert [step for op, step in calls if op == "elimination"] == [10, 20, 30]
+    for step in (10, 20, 30):
+        assert calls.index(("elimination", step)) == calls.index(("reevaluation", step)) + 1
+    assert get_current_step(driver.conn) == 30
+    driver.conn.close()
+
+
+def test_elimination_interval_conflicts_with_a_scheduled_cadence():
+    with pytest.raises(ValueError, match="elimination cadence"):
+        ExperimentConfig(
+            islands=[], scheduler=DeterministicScheduler(0, 2, 10), elimination_interval=10,
+        )
+    with pytest.raises(ValueError, match="elimination_interval"):
+        ExperimentConfig(islands=[], scheduler=DeterministicScheduler(0, 3, 0), elimination_interval=-1)
+
+
+def test_elimination_interval_round_trips_through_cli_and_saved_config():
+    args = parse_args([
+        "run", "--island", "name=a,evaluator_harness=claude_code,eval_model=m",
+        "--scheduler", "deterministic:0,3,0", "--reevaluation-interval", "5",
+        "--elimination-interval", "10",
+    ])
+    cfg = build_config_from_args(args)
+    assert _config_from_dict(_config_to_dict(cfg)).elimination_interval == 10

@@ -45,32 +45,40 @@ from agent_s4.tournament import _collect_per_task_records, tournament
 
 from agent_s4.benchmark_spec import ns
 from agent_s4.constants import BUILDER_LOGS_DIR, EVAL_SETS_DIR
-from agent_s4.git_utils import git_archive_variant, git_tag_variant
+from agent_s4.git_utils import (
+    git_archive_variant,
+    git_checkout_variant,
+    git_tag_variant,
+)
 from agent_s4.utils import (
     _load_val_tasks,
+    builder_run_failed,
     get_next_variant_num,
     now_iso,
     stage_results_for_builder,
 )
 
 
-def _assemble_crossover_prompt(
-    scratch_vm_enabled: bool, benchmark: str = "osworld"
-) -> str:
-    """Compose the crossover CLAUDE.md: base prompt + optional scratch
-    VM addendum. Mirrors the additive composition pattern from
-    initialize_clone — config-gated sections appended, never forked. The
-    scratch VM addendum is benchmark-specific (ScienceBoard launches its apps
-    via execute_python_command; OSWorld uses a SetupController)."""
-    text = prompt_path("crossover.md").read_text().rstrip() + "\n"
-    if scratch_vm_enabled:
-        scratch_fname = (
-            "scratch_vm_addendum_scienceboard.md"
-            if benchmark == "scienceboard"
-            else "scratch_vm_addendum.md"
-        )
-        text += "\n" + prompt_path(scratch_fname).read_text().rstrip() + "\n"
-    return text
+def _island_prompt(config) -> str:
+    """The island's usual Builder CLAUDE.md, exactly as the clone was created
+    with it (shared prompt plus any scratch-VM or benchmark addenda)."""
+    # Imported here: the orchestrator imports the operators at module load.
+    from agent_s4.orchestrator import assemble_prompt_v2
+
+    return assemble_prompt_v2(config)
+
+
+def _assemble_crossover_prompt(config) -> str:
+    """Compose the crossover CLAUDE.md: the island's usual Builder prompt with
+    the crossover section appended. A crossover Builder needs the same task,
+    scoring and constraint rules as any other Builder; replacing the prompt
+    with the crossover section alone dropped them."""
+    # SHADOW_EVOL_CROSSOVER_PROMPT lets a run name its own crossover section.
+    override = os.environ.get("SHADOW_EVOL_CROSSOVER_PROMPT", "").strip()
+    section = Path(override) if override else prompt_path("crossover.md")
+    return (
+        _island_prompt(config).rstrip() + "\n\n" + section.read_text().rstrip() + "\n"
+    )
 
 
 logger = logging.getLogger("agent_s4.operators.crossover")
@@ -143,6 +151,10 @@ class Crossover(Operator):
         scratch_handle = None
 
         try:
+            # Put HEAD on parent_a before staging. Otherwise HEAD stays on
+            # whichever variant was tagged last, and a Builder that reads git
+            # history merges that variant instead of parent_a.
+            git_checkout_variant(clone_dir, parent_a["tag"])
             git_archive_variant(clone_dir, parent_a["tag"], tmp_a)
             git_archive_variant(clone_dir, parent_b["tag"], tmp_b)
             for d in (pa_dir, pb_dir):
@@ -192,11 +204,8 @@ class Crossover(Operator):
                 else:
                     shutil.copy2(s, d)
 
-            # Write crossover prompt (with scratch VM addendum if enabled).
-            crossover_text = _assemble_crossover_prompt(
-                state.config.scratch_vm_enabled,
-                benchmark=state.config.benchmark,
-            )
+            # Write the crossover prompt (the island's prompt plus the crossover section).
+            crossover_text = _assemble_crossover_prompt(state.config)
             with open(os.path.join(clone_dir, "CLAUDE.md"), "w") as f:
                 f.write(crossover_text)
 
@@ -280,7 +289,9 @@ class Crossover(Operator):
                 log_name=f"{child_id}_crossover",
                 builder_bin=state.config.resolve_builder_bin(island_cfg),
             )
-            if result.crashed or result.exit_code != 0:
+            if builder_run_failed(
+                result, str(clone_dir), child_id, exit_code_counts=True
+            ):
                 raise RuntimeError(
                     f"Builder for {child_id} failed "
                     f"(exit_code={result.exit_code}); refusing crossover evaluation"
@@ -431,13 +442,14 @@ class Crossover(Operator):
             for d in (tmp_a, tmp_b, pa_dir, pb_dir, traj_a, traj_b):
                 if os.path.exists(d):
                     shutil.rmtree(d)
-            # Restore the global CLAUDE.md from the prompt template. If
-            # the prompt file is gone (someone deleted it mid-run) or the
-            # write fails, log and continue — the outer exception (if any)
-            # is more interesting to surface than a CLAUDE.md restore
-            # failure.
+            # Restore the island's usual CLAUDE.md, addenda included (the raw
+            # template alone dropped the scratch-VM addendum after every
+            # crossover). If the prompt files are gone (someone deleted them
+            # mid-run) or the write fails, log and continue — the outer
+            # exception (if any) is more interesting to surface than a
+            # CLAUDE.md restore failure.
             try:
-                prompt_text = Path(state.config.prompt_template).read_text()
+                prompt_text = _island_prompt(state.config)
                 tmp_path = os.path.join(clone_dir, "CLAUDE.md.restoring")
                 with open(tmp_path, "w") as f:
                     f.write(prompt_text)

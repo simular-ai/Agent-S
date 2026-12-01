@@ -330,7 +330,12 @@ def assemble_prompt_v2(config: ExperimentConfig) -> str:
             if config.benchmark == "scienceboard"
             else "scratch_vm_addendum.md"
         )
-        addendum = prompt_path(scratch_fname).read_text().rstrip() + "\n"
+        # SHADOW_EVOL_SCRATCH_ADDENDUM lets a run name its own scratch VM section.
+        scratch_override = os.environ.get("SHADOW_EVOL_SCRATCH_ADDENDUM", "").strip()
+        scratch_path = (
+            Path(scratch_override) if scratch_override else prompt_path(scratch_fname)
+        )
+        addendum = scratch_path.read_text().rstrip() + "\n"
         out = out + "\n" + addendum
     if config.benchmark == "scienceboard" and SB_UNGRADED_TRAIN_MARKER not in out:
         addendum = (
@@ -764,6 +769,7 @@ def _config_to_dict(config: ExperimentConfig) -> dict:
         "elimination_count": config.elimination_count,
         "reevaluation_interval": config.reevaluation_interval,
         "reevaluation_top_k": config.reevaluation_top_k,
+        "elimination_interval": config.elimination_interval,
         "max_steps": config.max_steps,
         "max_cost": config.max_cost,
         "seed": config.seed,

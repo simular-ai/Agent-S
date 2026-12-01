@@ -57,6 +57,7 @@ def _make_state(tmp_path: Path, *, step: int = 6,
     prompt_path = tmp_path / "prompt.md"
     prompt_path.write_text("# island prompt\n")
     island_cfg.prompt_template = str(prompt_path)
+    cfg.prompt_template = prompt_path
     state.current_config.return_value = island_cfg
 
     # Build a minimal clone_dir tree.
@@ -123,6 +124,7 @@ def _common_patches(local_pop):
         "record_builder_cost": MagicMock(),
         "record_eval_costs": MagicMock(),
         "git_archive_variant": MagicMock(),
+        "git_checkout_variant": MagicMock(),
         "git_tag_variant": MagicMock(),
         "get_next_variant_num": MagicMock(return_value=3),
         # Real fn reads eval_cache from disk + the DB; mock it here (the real
@@ -235,6 +237,12 @@ def test_crossover_both_parents_local(tmp_path):
     assert variant_dict["parent_id"] == "haiku-if-001"
     assert variant_dict["parent_b_id"] == "haiku-if-002"
     assert variant_dict["origin"] == "crossover"
+
+    # HEAD must sit on parent_a, not on whichever variant was tagged last,
+    # or the child's commit and the Builder's view of history are wrong.
+    patches["git_checkout_variant"].assert_called_once_with(
+        str(state.clone_dir), "evol/haiku/if-001",
+    )
     assert variant_dict["step"] == 6
     assert variant_dict["island"] == "haiku"
 
@@ -360,3 +368,52 @@ def test_crossover_stages_both_parent_trajectories(tmp_path):
     assert "train=80" in prompt and "train=90" in prompt
     assert "val=" not in prompt
     assert "trajectories" in prompt
+
+
+def test_crossover_prompt_keeps_the_island_prompt_and_says_parent_a_is_staged(tmp_path):
+    from agent_s4.config.experiment import ExperimentConfig
+    from agent_s4.config.island import IslandConfig
+    from agent_s4.operators.crossover import _assemble_crossover_prompt
+    from agent_s4.orchestrator import assemble_prompt_v2
+
+    prompt = tmp_path / "builder.md"
+    prompt.write_text("# Shadow Interface Builder\n\nTraining scores are real.\n")
+    for scratch in (False, True):
+        cfg = ExperimentConfig(
+            islands=[IslandConfig(name="a", evaluator_harness="prime_agent", eval_model="m")],
+            benchmark="osworld_v2", prompt_template=prompt, scratch_vm_enabled=scratch,
+        )
+        text = _assemble_crossover_prompt(cfg)
+        assert text.startswith(assemble_prompt_v2(cfg).rstrip())
+        assert text.count("## This step: crossover") == 1
+        assert "already holds Parent A's code" in text
+        assert "eval_results_parent_a/" in text and "eval_results_parent_b/" in text
+        assert "Parent B's code" not in text
+
+
+def test_paper_prompt_files_replace_the_sections(tmp_path, monkeypatch):
+    from agent_s4.config.experiment import ExperimentConfig
+    from agent_s4.config.island import IslandConfig
+    from agent_s4.harness.prime.builder import BUILDER_SYSTEM_PROMPT, builder_system_prompt
+    from agent_s4.operators.crossover import _assemble_crossover_prompt
+    from agent_s4.paths import prompt_path
+
+    prompt = prompt_path("synthetic_trajectories_v4_qwen.md")
+    cfg = ExperimentConfig(
+        islands=[IslandConfig(name="a", evaluator_harness="prime_agent", eval_model="m")],
+        benchmark="osworld_v2", prompt_template=prompt, scratch_vm_enabled=True,
+    )
+    for name in ("SHADOW_EVOL_SCRATCH_ADDENDUM", "SHADOW_EVOL_CROSSOVER_PROMPT",
+                 "SHADOW_EVOL_BUILDER_SYSTEM_PROMPT_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    assert builder_system_prompt() == BUILDER_SYSTEM_PROMPT
+    monkeypatch.setenv("SHADOW_EVOL_SCRATCH_ADDENDUM", str(prompt_path("scratch_vm_addendum_v4_qwen.md")))
+    monkeypatch.setenv("SHADOW_EVOL_CROSSOVER_PROMPT", str(prompt_path("crossover_v4_qwen.md")))
+    monkeypatch.setenv("SHADOW_EVOL_BUILDER_SYSTEM_PROMPT_FILE",
+                       str(prompt_path("builder_system_prompt_v4_qwen.txt")))
+    text = _assemble_crossover_prompt(cfg)
+    assert text.startswith(prompt.read_text().rstrip())
+    assert prompt_path("scratch_vm_addendum_v4_qwen.md").read_text().rstrip() in text
+    assert text.rstrip().endswith(prompt_path("crossover_v4_qwen.md").read_text().rstrip())
+    assert "## This step: crossover" not in text
+    assert builder_system_prompt().startswith("You are the Builder.")

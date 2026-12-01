@@ -320,3 +320,36 @@ def test_builder_leaves_real_openai_models_to_prime(tmp_path, monkeypatch):
     assert not (
         Path(captured["env"]["PRIME_AGENT_CODING_AGENT_DIR"]) / "models.json"
     ).exists()
+
+
+def test_builder_has_no_wrap_up_or_retry_by_default(tmp_path, monkeypatch):
+    monkeypatch.delenv("SHADOW_EVOL_BUILDER_WRAP_UP_SECONDS", raising=False)
+    monkeypatch.delenv("SHADOW_EVOL_BUILDER_RETRY_DELAYS", raising=False)
+    _, captured = _launch(tmp_path)
+    argv = captured["argv"]
+    assert "--provider-retry-delays" not in argv
+    assert not any(a.endswith("build_wrap_up.ts") for a in argv)
+    home = Path(captured["env"]["HOME"])
+    assert "retry" not in json.loads((home / "settings.json").read_text())
+
+
+def test_builder_wrap_up_reminder_and_retry_delays(tmp_path, monkeypatch):
+    monkeypatch.setenv("SHADOW_EVOL_BUILDER_WRAP_UP_SECONDS", "500")
+    monkeypatch.setenv("SHADOW_EVOL_BUILDER_RETRY_DELAYS", "30,60")
+    _, captured = _launch(tmp_path, timeout=600)
+    argv = captured["argv"]
+    assert argv[argv.index("--provider-retry-delays") + 1] == "30,60"
+    reminder = Path(argv[[i for i, a in enumerate(argv) if a.endswith("build_wrap_up.ts")][0]])
+    assert argv[argv.index(str(reminder)) - 1] == "--extension"
+    source = reminder.read_text()
+    assert '"wrapUpAfterSeconds": 500' in source and '"budgetSeconds": 600' in source
+    assert "Whatever is in shadow_interface/ when time runs out" in source
+    home = Path(captured["env"]["HOME"])
+    assert json.loads((home / "settings.json").read_text())["retry"] == {"enabled": False}
+
+
+@pytest.mark.parametrize("raw,timeout", [("700", 600), ("0", 600), ("x", 600), ("500", None)])
+def test_builder_ignores_a_wrap_up_outside_the_time_limit(tmp_path, monkeypatch, raw, timeout):
+    monkeypatch.setenv("SHADOW_EVOL_BUILDER_WRAP_UP_SECONDS", raw)
+    _, captured = _launch(tmp_path, timeout=timeout)
+    assert not any(a.endswith("build_wrap_up.ts") for a in captured["argv"])

@@ -19,6 +19,7 @@ class BuilderResult:
     cost_usd: float
     log_path: Path
     crashed: bool  # auth / rate-limit / short-exit signal
+    timed_out: bool = False  # stopped by the Builder time limit
 
 
 @dataclass

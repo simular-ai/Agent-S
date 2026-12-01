@@ -192,6 +192,7 @@ def _build_operator_patch_stack(train_ids: list[str], val_ids: list[str]):
               return_value=None),
         patch("agent_s4.operators.crossover.git_archive_variant",
               side_effect=_fake_archive),
+        patch("agent_s4.operators.crossover.git_checkout_variant"),
     ])
 
     # --- migration (two-phase; uses evaluator + git_archive/git_tag) ---

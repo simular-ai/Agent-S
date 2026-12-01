@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from agent_s4.harness.base import BuilderHarness, BuilderResult
@@ -27,6 +28,12 @@ from agent_s4.harness.prime.compaction import (
     compaction_settings,
     context_window_from_config,
     load_compaction_config,
+)
+from agent_s4.harness.prime.wrap_up import (
+    EXTENSION_FILENAME as WRAP_UP_EXTENSION_FILENAME,
+    WRAP_UP_ENV,
+    wrap_up_extension_source,
+    wrap_up_seconds,
 )
 from agent_s4.harness.prime.openrouter import (
     DEFAULT_MAX_OUTPUT_TOKENS,
@@ -64,6 +71,12 @@ sessions, and configuration. Never delete, rename, or clean it or its contents.
 For disposable validation files, create your own subdirectory under /tmp and
 clean only that directory. Leave runtime cleanup to the orchestrator.
 """
+
+
+def builder_system_prompt() -> str:
+    """BUILDER_SYSTEM_PROMPT, or the file named by SHADOW_EVOL_BUILDER_SYSTEM_PROMPT_FILE."""
+    path = os.environ.get("SHADOW_EVOL_BUILDER_SYSTEM_PROMPT_FILE", "").strip()
+    return Path(path).read_text() if path else BUILDER_SYSTEM_PROMPT
 
 
 def resolve_prime_agent_binary() -> Path:
@@ -246,6 +259,11 @@ class PrimeAgentBuilder(BuilderHarness):
                 + "\n",
                 encoding="utf-8",
             )
+        # SHADOW_EVOL_BUILDER_RETRY_DELAYS="30,60,...": seconds to wait before
+        # each resume after a transient provider error (see runner.py).
+        provider_retry_delays = os.environ.get(
+            "SHADOW_EVOL_BUILDER_RETRY_DELAYS", ""
+        ).strip()
         (agent_dir / "settings.json").write_text(
             json.dumps(
                 {
@@ -256,6 +274,11 @@ class PrimeAgentBuilder(BuilderHarness):
                     ),
                     "autoRefine": {"enabled": False},
                     "telemetry": {"enabled": False},
+                    # With retry delays set, the runner waits and resumes the
+                    # session after a transient provider error. Prime's own
+                    # retry is then off, since in --mode json it never runs
+                    # (the CLI exits at the end of the turn).
+                    **({"retry": {"enabled": False}} if provider_retry_delays else {}),
                 },
                 indent=2,
             )
@@ -270,7 +293,7 @@ class PrimeAgentBuilder(BuilderHarness):
             "--task",
             prompt,
             "--system-prompt",
-            BUILDER_SYSTEM_PROMPT,
+            builder_system_prompt(),
             "--model",
             prime_model,
             "--cwd",
@@ -278,6 +301,8 @@ class PrimeAgentBuilder(BuilderHarness):
             "--session-dir",
             str(session_dir),
         ]
+        if provider_retry_delays:
+            argv.extend(("--provider-retry-delays", provider_retry_delays))
         temperature = sampling_temperature()
         if temperature is not None:
             extension = agent_dir / EXTENSION_FILENAME
@@ -286,6 +311,23 @@ class PrimeAgentBuilder(BuilderHarness):
                 encoding="utf-8",
             )
             argv.extend(("--extension", str(extension)))
+        # SHADOW_EVOL_BUILDER_WRAP_UP_SECONDS: a reminder to finish up this many
+        # seconds into the Builder's time limit (see wrap_up.py).
+        wrap_up_after = wrap_up_seconds(timeout, os.environ.get(WRAP_UP_ENV))
+        if wrap_up_after is not None:
+            budget_logs = agent_dir / "logs"
+            budget_logs.mkdir(parents=True, exist_ok=True)
+            reminder = agent_dir / WRAP_UP_EXTENSION_FILENAME
+            reminder.write_text(
+                wrap_up_extension_source(
+                    timeout,
+                    wrap_up_after,
+                    time.time_ns() // 1_000_000,
+                    audit_path=str(budget_logs / "build_wrap_up.jsonl"),
+                ),
+                encoding="utf-8",
+            )
+            argv.extend(("--extension", str(reminder)))
         env = build_subprocess_env(env_extra, strip_keys=("CLAUDECODE",))
         # Isolate all Prime configuration and session writes inside the clone.
         # Set both current and legacy upstream names for version compatibility.

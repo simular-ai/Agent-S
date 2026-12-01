@@ -700,12 +700,6 @@ def prepare_task_vm(env, example, args, model_cfg, shadow_dir):
                     "shadow interface upload failed",
                     "task_setup_failure",
                 )
-            if not run_setup_script(env.controller, client_password=client_password):
-                return _fail_result(
-                    example_id,
-                    "shadow interface setup failed",
-                    "task_setup_failure",
-                )
 
         if not installer(env.controller, client_password):
             return _fail_result(
@@ -713,6 +707,16 @@ def prepare_task_vm(env, example, args, model_cfg, shadow_dir):
                 f"agent install failed ({model_cfg['binary']})",
                 "agent_install_failure",
             )
+
+        # setup.sh runs after the agent runtime is installed, so it can install
+        # packages into the agent's own Python (see run_setup_script).
+        if not args.no_tool:
+            if not run_setup_script(env.controller, client_password=client_password):
+                return _fail_result(
+                    example_id,
+                    "shadow interface setup failed",
+                    "task_setup_failure",
+                )
         return None
 
     install_before_setup = bool(model_cfg.get("install_before_task_setup", False))

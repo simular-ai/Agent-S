@@ -269,16 +269,21 @@ class Driver:
         return True
 
     def _reevaluate_if_due(self, completed_step: int) -> None:
-        interval = getattr(self.config, "reevaluation_interval", 0)
-        if (
-            isinstance(interval, int)
-            and interval > 0
-            and completed_step > 0
-            and completed_step % interval == 0
+        """Between-step maintenance: denoise, then eliminate on the denoised
+        scores. Neither consumes a step or advances the scheduler."""
+        for op, interval in (
+            ("reevaluation", getattr(self.config, "reevaluation_interval", 0)),
+            ("elimination", getattr(self.config, "elimination_interval", 0)),
         ):
-            # Separate from dispatch_log/current_step: a failed maintenance
-            # round must not roll back the completed evolutionary operator.
-            self.run_op_on_all_islands("reevaluation", completed_step)
+            if (
+                isinstance(interval, int)
+                and interval > 0
+                and completed_step > 0
+                and completed_step % interval == 0
+            ):
+                # Separate from dispatch_log/current_step: a failed maintenance
+                # round must not roll back the completed evolutionary operator.
+                self.run_op_on_all_islands(op, completed_step)
 
     def run(self) -> None:
         self._resume_check()

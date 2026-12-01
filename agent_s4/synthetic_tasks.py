@@ -5,10 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 from pathlib import Path
 
 ROOT_ENV = "OSWORLD_SYNTHETIC_ROOT"
-IDS = [f"s_{i:03d}" for i in range(1, 31)]
+# The paper's 30 tasks (the 2026-10-26 package): s_005 s_008 s_017 s_019 s_029
+# were dropped and s_032 to s_036 added (there is no s_031).
+IDS = [f"s_{i:03d}" for i in range(1, 37) if i not in {5, 8, 17, 19, 29, 31}]
 
 
 def validate_package(root: Path) -> dict:
@@ -24,7 +27,9 @@ def validate_package(root: Path) -> dict:
     ):
         raise ValueError("Expected the 30-task synthetic package")
     if sorted(item["id"] for item in manifest["tasks"]) != IDS:
-        raise ValueError("Synthetic manifest must contain exactly s_001 through s_030")
+        raise ValueError(
+            "Synthetic manifest must contain exactly the 30 task IDs in IDS"
+        )
     for relative, expected in manifest["files_sha256"].items():
         path = (root / relative).resolve()
         if not path.is_relative_to(root) or not path.is_file():
@@ -93,7 +98,132 @@ def prepare_loaded_task(task: dict, task_path: str) -> dict:
         return task
     root = Path(task_path).resolve().parents[3]
     task["config"] = resolve_assets(task["config"], root)
-    return SyntheticTask(task)
+    prepared = SyntheticTask(task)
+    prepared.package_root = root
+    return prepared
+
+
+# ---------------------------------------------------------------------------
+# Per-task verifiers (data/osworld_synthetic_30/verifiers/<id>.py)
+# ---------------------------------------------------------------------------
+# The package JSONs keep their constant-zero placeholder evaluator, so
+# validate_package and every earlier run stay as they were. A verifier module,
+# when present, scores the VM end state instead; SHADOW_EVOL_SYNTHETIC_VERIFIERS=0
+# restores the placeholder result for runs that must keep the old semantics.
+
+VERIFIERS_ENV = "SHADOW_EVOL_SYNTHETIC_VERIFIERS"
+VERIFIERS_DIRNAME = "verifiers"
+
+
+def verifiers_enabled() -> bool:
+    return os.environ.get(VERIFIERS_ENV, "1").strip().lower() not in {"0", "false", "no", "off"}
+
+
+_VERIFIER_LOCK = threading.Lock()
+
+
+def _verifier_package(vdir: Path) -> str:
+    """Register ``verifiers/`` under a package name unique to its directory.
+
+    Not ``verifiers``: that is also a PyPI package, which would win the import
+    if it is installed, and a second package root in the same process would get
+    the first root's cached modules.
+    """
+    import importlib.util
+    import sys
+
+    name = "s4_synthetic_verifiers_" + hashlib.sha1(str(vdir).encode()).hexdigest()[:12]
+    if name not in sys.modules:
+        init = vdir / "__init__.py"
+        spec = importlib.util.spec_from_file_location(
+            name, init if init.is_file() else None, submodule_search_locations=[str(vdir)])
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        if init.is_file():
+            spec.loader.exec_module(module)
+    return name
+
+
+def load_verifier(root: Path, task_id: str):
+    """Load ``verifiers/<task_id>.py`` from the package root by file path, or None if absent.
+
+    The modules import their shared helper as ``from . import _common`` or
+    ``from verifiers import _common``. Both resolve to this root's helper: the
+    module loads inside a per-directory package, and ``verifiers`` points at that
+    package only while the module executes, then is restored.
+    """
+    import importlib
+    import importlib.util
+    import sys
+
+    vdir = (Path(root) / VERIFIERS_DIRNAME).resolve()
+    path = vdir / f"{task_id}.py"
+    if not path.is_file():
+        return None
+    with _VERIFIER_LOCK:
+        package = _verifier_package(vdir)
+        name = f"{package}.{task_id}"
+        if name in sys.modules:
+            return sys.modules[name]
+        missing = object()
+        saved = sys.modules.get(VERIFIERS_DIRNAME, missing)
+        sys.modules[VERIFIERS_DIRNAME] = sys.modules[package]
+        try:
+            if (vdir / "_common.py").is_file():
+                sys.modules[package]._common = importlib.import_module(f"{package}._common")
+            spec = importlib.util.spec_from_file_location(name, path)
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[name] = module
+            try:
+                spec.loader.exec_module(module)
+            except BaseException:
+                del sys.modules[name]
+                raise
+        finally:
+            if saved is missing:
+                sys.modules.pop(VERIFIERS_DIRNAME, None)
+            else:
+                sys.modules[VERIFIERS_DIRNAME] = saved
+        return module
+
+
+def _verifier_result(score: float, reason: str, task_id: str | None, **extra) -> dict:
+    out = {"score": score, "reason": reason, "checks": [], "verifier": task_id}
+    out.update(extra)
+    return out
+
+
+def run_verifier(env, task: dict, root: Path) -> dict:
+    """Score a synthetic task's end state with its verifier. Never raises."""
+    task_id = str(task.get("id", "?"))
+    if not verifiers_enabled():
+        return _verifier_result(0.0, "verifiers disabled", None)
+    try:
+        module = load_verifier(root, task_id)
+    except Exception as exc:  # noqa: BLE001 - a broken verifier must not become an infra failure
+        return _verifier_result(0.0, f"verifier import failed: {type(exc).__name__}: {exc}"[:400],
+                                task_id, verifier_error=True)
+    if module is None:
+        return _verifier_result(0.0, "no verifier", None)
+    try:
+        out = module.evaluate(env, dict(task))
+    except Exception as exc:  # noqa: BLE001
+        return _verifier_result(0.0, f"verifier error: {type(exc).__name__}: {exc}"[:400],
+                                task_id, verifier_error=True)
+    if not isinstance(out, dict) or "score" not in out:
+        return _verifier_result(0.0, f"verifier returned {type(out).__name__}", task_id, verifier_error=True)
+    try:
+        score = float(out["score"])
+    except (TypeError, ValueError):
+        score = 0.0
+    if score != score:  # NaN
+        score = 0.0
+    result = dict(out)
+    result["score"] = max(0.0, min(1.0, score))
+    result.setdefault("reason", "")
+    result.setdefault("checks", [])
+    result["verifier"] = task_id
+    return result
 
 
 def checked_guest_execute(controller, command: list[str]) -> None:
@@ -172,7 +302,20 @@ def verify_browser_utc(controller) -> None:
 
 
 class SyntheticTask(dict):
-    """Use V2's custom setup hook while retaining the supplied dummy evaluator."""
+    """Use V2's custom setup hook; score with the task's verifier when one exists.
+
+    ``package_root`` is set by prepare_loaded_task. desktop_env sees the
+    ``evaluate`` method and calls it with the live environment instead of the
+    placeholder evaluator in the JSON.
+    """
+
+    package_root: Path | None = None
+
+    def evaluate(self, env):
+        root = self.package_root
+        if root is None:
+            return _verifier_result(0.0, "no package root", None)
+        return run_verifier(env, self, Path(root))
 
     def setup(self, controller, use_proxy=False):
         # Order is load-bearing: the guest clock must be UTC before Chrome

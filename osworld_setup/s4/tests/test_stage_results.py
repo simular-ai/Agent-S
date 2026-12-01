@@ -92,6 +92,38 @@ def test_latest_summary_json_not_staged(tmp_db, tmp_path):
     assert not (clone_dir / "eval_results" / "latest_summary.json").exists()
 
 
+def test_reevaluation_rounds_and_nested_summaries_not_staged(tmp_db, tmp_path):
+    """A denoised parent's re-scoring round leaked val IDs, scores and
+    instructions: its summary and host log sit beside the val task dirs, so
+    the per-task filter never saw them."""
+    cache = _build_eval_cache(tmp_path, "v1", ["train_a"], ["val_x"])
+    round_dir = cache / "validation_reevaluations" / "step_000005"
+    (round_dir / "shadow_eval" / "screenshot" / "haiku" / "val_x").mkdir(parents=True)
+    (round_dir / "latest_summary.json").write_text(
+        json.dumps({"results": [{"task_id": "val_x", "score": 1.0}]})
+    )
+    (round_dir / "host_logs").mkdir()
+    (round_dir / "host_logs" / "shadow-eval.log").write_text("Running val_x: <instruction>")
+    task = cache / "shadow_eval" / "screenshot" / "haiku" / "train_a"
+    (task / "host_logs").mkdir()
+    (task / "host_logs" / "eval.log").write_text("Running val_x: <instruction>")
+    (task / "latest_summary.json").write_text("{}")
+    load_val_set(tmp_db, ["val_x"])
+
+    clone_dir = tmp_path / "clone"
+    clone_dir.mkdir()
+    stage_results_for_builder("v1", str(tmp_path), str(clone_dir), tmp_db)
+
+    staged = clone_dir / "eval_results"
+    assert not (staged / "validation_reevaluations").exists()
+    staged_task = staged / "shadow_eval" / "screenshot" / "haiku" / "train_a"
+    assert (staged_task / "claude_trajectory.jsonl").exists()
+    assert not (staged_task / "host_logs").exists()
+    assert not (staged_task / "latest_summary.json").exists()
+    leaked = [p for p in staged.rglob("*") if p.is_file() and "val_x" in p.read_text()]
+    assert leaked == []
+
+
 def test_empty_val_set_stages_all_tasks(tmp_db, tmp_path):
     """When val is disabled, all task subdirs copy through (regression for --val-set none)."""
     _build_eval_cache(tmp_path, "v1", ["a", "b", "c"], [], include_summary=False)

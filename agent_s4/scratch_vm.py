@@ -583,6 +583,17 @@ def provision_scratch_vm(
         if with_shadow_setup:
             _upload_parent_shadow_interface(env, clone_dir)
 
+            # With SHADOW_EVOL_SCRATCH_AGENT_RUNTIME=1 the task agent's runtime is
+            # installed first, as on task VMs, so the Builder tests its package on
+            # the agent's own Python and setup.sh can install packages into it.
+            if os.environ.get("SHADOW_EVOL_SCRATCH_AGENT_RUNTIME", "").strip() == "1":
+                from agent_s4.harness.prime.evaluator import install_prime_agent_on_vm
+
+                if not install_prime_agent_on_vm(
+                    env.controller, client_password=env.client_password
+                ):
+                    raise RuntimeError("scratch VM agent runtime install failed")
+
             # Run setup.sh so the scratch VM matches eval VMs (apt-installs
             # scrot/xdotool/xclip/curl/wmctrl on first run, idempotent after).
             from agent_s4.vm.utils import run_setup_script

@@ -53,3 +53,22 @@ def test_backup_refuses_when_the_database_path_is_unknown(tmp_path):
     conn = sqlite3.connect(":memory:")
     with pytest.raises(RuntimeError, match="could not resolve the database path"):
         backup_before_cull(conn, tmp_path, 10)
+
+
+def test_elimination_replayed_at_the_same_step_is_a_no_op(tmp_path, monkeypatch):
+    """A resume replays the maintenance due at the last completed step; the
+    island records where it last culled, so the replay must not cull again."""
+    from types import SimpleNamespace
+
+    from agent_s4.db import init_island, update_island
+    from agent_s4.operators import elimination
+
+    conn = _seeded_db(tmp_path / "agent_s4ution_osworld_v2_ns.db")
+    init_island(conn, "isl")
+    update_island(conn, "isl", last_elimination_at=10)
+    monkeypatch.setattr(elimination, "get_population",
+                        lambda *args: pytest.fail("replay must not reach the cull"))
+    state = SimpleNamespace(current_island="isl", current_config=lambda: None,
+                            conn=conn, step=10)
+    elimination.Elimination(count=5).apply(state)
+    assert conn.execute("SELECT count(*) FROM variants").fetchone()[0] == 1

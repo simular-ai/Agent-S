@@ -58,6 +58,7 @@ from agent_s4.git_utils import (
 )
 from agent_s4.utils import (
     _load_val_tasks,
+    builder_run_failed,
     get_next_variant_num,
     now_iso,
     stage_results_for_builder,
@@ -316,7 +317,9 @@ class Mutation(Operator):
                 teardown_scratch_vm(scratch_handle)
 
             # Fail-fast on builder crash BEFORE any per-child-id DB writes.
-            if result.crashed:
+            if builder_run_failed(
+                result, str(clone_dir), child_id, exit_code_counts=False
+            ):
                 revert_out_of_scope(clone_dir)
                 raise BuilderCrashError(
                     f"Builder for {child_id} crashed "

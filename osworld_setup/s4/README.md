@@ -152,10 +152,10 @@ point `OPENAI_BASE_URL` at it with `SHADOW_PRIME_MODEL_REQUEST_TIMEOUT=1800`.
 ### OSWorld-V2 evolution
 
 Fitness is 15 official validation tasks. The Builder learns from the
-trajectories of 30 ungraded synthetic training tasks, published on
+trajectories and verifier scores of 30 synthetic training tasks, published on
 [Hugging Face](https://huggingface.co/datasets/simular-ai/evolving_agent_interfaces_synthetic_tasks). Download them into `data/` as described in
 [data/README.md](data/README.md); the launcher unpacks the archive on first
-use. Nine of them open the OSWorld-V2 mock websites, so point the package at
+use. Thirteen of them open the OSWorld-V2 mock websites, so point the package at
 your deployment once before the first run (`WEBSITE_HOST_SUFFIX` gives
 `<scheme>://<app>.<suffix>`; `--origin` overrides one app):
 
@@ -177,6 +177,33 @@ bash scripts/eval/run_osworld_v2_qwen_synthetic_30_15.sh --yes --model <provider
 `--help` lists the options; `SHADOW_EVOL_*` environment variables override
 step count, concurrency, timeouts, scheduler and parent selection. The offline
 gate on its own is `python -m agent_s4.osworld_v2_preflight --help`.
+
+The paper's run also set the following (all off or unchanged by default).
+Give prompt files as absolute paths.
+
+```bash
+export SHADOW_EVOL_PARENT_SELECTION=tournament
+export SHADOW_EVOL_SCHEDULER_SPEC=deterministic:0,3,0   # crossover every 3 steps
+export SHADOW_EVOL_REEVALUATION_INTERVAL=5    # re-score the top versions on validation every 5 steps
+export SHADOW_EVOL_REEVALUATION_TOP_K=3       # (their validation score becomes the mean of their runs)
+export SHADOW_EVOL_ELIMINATION_INTERVAL=10    # drop the bottom 5 at steps 10, 20, 30, right after re-scoring
+export SHADOW_EVOL_SCRATCH_VM=1               # a VM of its own for each Builder
+export SHADOW_EVOL_SCRATCH_AGENT_RUNTIME=1    # with the task agent's runtime on it
+export SHADOW_EVOL_BUILDER_RESULTS=minimal    # instruction, trajectory and score per task
+export SHADOW_EVOL_STOP_CONTINUATIONS=3       # "continue or reply DONE" after a reply with no tool call
+export SHADOW_EVOL_LENGTH_CONTINUATIONS=3     # resume after a reply cut off at the output cap
+export SHADOW_EVOL_BUILDER_RETRY_DELAYS=30,60,120,240,480,600,600,600
+export SHADOW_EVOL_BUILDER_WRAP_UP_SECONDS=6300   # reminder 15 minutes before the 2-hour limit
+export SHADOW_EVOL_KEEP_TIMED_OUT_BUILDER=1   # evaluate a timed-out Builder's package if it compiles
+export SHADOW_EVOL_PROMPT_TEMPLATE=$PWD/prompts/synthetic_trajectories_v4_qwen.md
+export SHADOW_EVOL_SCRATCH_ADDENDUM=$PWD/prompts/scratch_vm_addendum_v4_qwen.md
+export SHADOW_EVOL_BUILDER_SYSTEM_PROMPT_FILE=$PWD/prompts/builder_system_prompt_v4_qwen.txt
+export SHADOW_EVOL_CROSSOVER_PROMPT=$PWD/prompts/crossover_v4_qwen.md
+```
+
+The four `*_v4_qwen` prompts describe exactly this setup (verifier scores,
+the agent's own Python for `setup.sh`, the scratch VM with the agent runtime,
+the 2-hour limit with its reminder), so use them together with these settings.
 
 ### Held-out evaluation of a variant
 

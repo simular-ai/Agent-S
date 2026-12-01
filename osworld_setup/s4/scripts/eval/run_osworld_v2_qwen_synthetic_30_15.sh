@@ -38,7 +38,14 @@ SYNTHETIC_ROOT="${OSWORLD_SYNTHETIC_ROOT:-$ROOT/data/osworld_synthetic_30}"
 if [[ ! -e "$SYNTHETIC_ROOT" && -f "$SYNTHETIC_ROOT.tar.xz" ]]; then
     tar -xJf "$SYNTHETIC_ROOT.tar.xz" -C "$(dirname "$SYNTHETIC_ROOT")"
 fi
-PROMPT_TEMPLATE="$ROOT/prompts/synthetic_trajectories.md"
+# A run may name its own Builder instructions (defaults unchanged). The
+# paper's run used the prompts/*_v4_qwen.* files; see README.md.
+PROMPT_TEMPLATE="${SHADOW_EVOL_PROMPT_TEMPLATE:-$ROOT/prompts/synthetic_trajectories.md}"
+# Optional: the run's own scratch VM section, Builder system prompt and
+# crossover section (read by the orchestrator).
+SCRATCH_ADDENDUM="${SHADOW_EVOL_SCRATCH_ADDENDUM:-}"
+BUILDER_SYSTEM_PROMPT_FILE="${SHADOW_EVOL_BUILDER_SYSTEM_PROMPT_FILE:-}"
+CROSSOVER_PROMPT="${SHADOW_EVOL_CROSSOVER_PROMPT:-}"
 VAL_SET="${SHADOW_EVOL_VAL_SET:-osworld_v2_val_15.json}"
 RUN_NAMESPACE="${SHADOW_EVOL_RUN_NAMESPACE:-qwen_synthetic30v15}"
 ISLAND_NAME="$RUN_NAMESPACE"
@@ -76,6 +83,12 @@ SEED=42
 
 SCHEDULER_SPEC="${SHADOW_EVOL_SCHEDULER_SPEC:-deterministic:0,0,0}"
 PARENT_SELECTION="${SHADOW_EVOL_PARENT_SELECTION:-latest}"
+# Denoising (re-score the top K on validation every N steps; a version's
+# validation score becomes the mean of its runs) and elimination right after
+# it. Neither uses a step. 0 turns each off.
+REEVALUATION_INTERVAL="${SHADOW_EVOL_REEVALUATION_INTERVAL:-0}"
+REEVALUATION_TOP_K="${SHADOW_EVOL_REEVALUATION_TOP_K:-3}"
+ELIMINATION_INTERVAL="${SHADOW_EVOL_ELIMINATION_INTERVAL:-0}"
 # 1 gives each Builder its own V2 VM to test its code on before it finishes.
 SCRATCH_VM="${SHADOW_EVOL_SCRATCH_VM:-0}"
 
@@ -106,7 +119,9 @@ Usage: $0 [--local-check | --dry-run | --preflight-only | --yes]
 Environment: SHADOW_EVOL_HARNESS=prime_agent|opencode, SHADOW_EVOL_MAX_STEPS=1 or 2,
   SHADOW_EVOL_EVAL_NUM_ENVS=45,
   SHADOW_EVOL_BUILDER_TIMEOUT=7200, SHADOW_EVOL_EVAL_BATCH_TIMEOUT=36000.
-Synthetic training scores are ungraded; only the older validation scores measure performance.
+  SHADOW_EVOL_REEVALUATION_INTERVAL=0 (TOP_K=3), SHADOW_EVOL_ELIMINATION_INTERVAL=0.
+Synthetic training scores come from the tasks' verifiers and go to the Builder;
+versions are selected on the older validation scores only.
 EOF
 }
 
@@ -161,7 +176,10 @@ for required_file in \
     "$ROOT/eval_sets/osworld_v2_train_50.json" \
     "$ROOT/eval_sets/osworld_v2_val_25.json" \
     "$ROOT/eval_sets/osworld_v2_test.json" \
-    "$PROMPT_TEMPLATE"; do
+    "$PROMPT_TEMPLATE" \
+    ${SCRATCH_ADDENDUM:+"$SCRATCH_ADDENDUM"} \
+    ${BUILDER_SYSTEM_PROMPT_FILE:+"$BUILDER_SYSTEM_PROMPT_FILE"} \
+    ${CROSSOVER_PROMPT:+"$CROSSOVER_PROMPT"}; do
     if [[ ! -f "$required_file" ]]; then
         printf 'ERROR: required file not found: %s\n' "$required_file" >&2
         exit 1
@@ -210,6 +228,17 @@ for name in MAX_EVOLUTION_STEPS BUILDER_TIMEOUT EVAL_BATCH_TIMEOUT EVAL_NUM_ENVS
         exit 2
     fi
 done
+for name in REEVALUATION_INTERVAL ELIMINATION_INTERVAL; do
+    if [[ ! "${!name}" =~ ^[0-9]+$ ]]; then
+        printf 'ERROR: SHADOW_EVOL_%s must be a non-negative integer, got %s\n' "$name" "${!name}" >&2
+        exit 2
+    fi
+done
+if [[ ! "$REEVALUATION_TOP_K" =~ ^[1-9][0-9]*$ ]]; then
+    printf 'ERROR: SHADOW_EVOL_REEVALUATION_TOP_K must be a positive integer, got %s\n' \
+        "$REEVALUATION_TOP_K" >&2
+    exit 2
+fi
 if [[ ! "$INFRA_RETRIES" =~ ^[0-9]+$ ]]; then
     printf 'ERROR: OSWORLD_INFRA_RETRIES must be a non-negative integer, got %s\n' \
         "$INFRA_RETRIES" >&2
@@ -517,6 +546,12 @@ CMD=(
     --region "$AWS_REGION_NAME"
     --seed "$SEED"
 )
+if [[ "$REEVALUATION_INTERVAL" != 0 ]]; then
+    CMD+=(--reevaluation-interval "$REEVALUATION_INTERVAL" --reevaluation-top-k "$REEVALUATION_TOP_K")
+fi
+if [[ "$ELIMINATION_INTERVAL" != 0 ]]; then
+    CMD+=(--elimination-interval "$ELIMINATION_INTERVAL")
+fi
 
 CONFIG_FILE="$ROOT/runs/${RUN_NAMESPACE}_run_config.json"
 mkdir -p "$ROOT/runs"
@@ -549,9 +584,13 @@ printf '  evaluator:          %s on %s\n' "$EVAL_HARNESS" "$MODEL"
 printf '  context window:     %s\n' "$CONTEXT_WINDOW_SOURCE"
 printf '  provider (pinned):  %s (allow_fallbacks=%s, zdr=%s, data_collection=%s)\n' \
     "$OR_PROVIDER_ORDER" "$OR_ALLOW_FALLBACKS" "$OR_ZDR" "$OR_DATA_COLLECTION"
-printf '  split:              synthetic train=30 (ungraded), old val=15, canonical test=33 held out\n'
+printf '  split:              synthetic train=30 (verifier-scored), old val=15, canonical test=33 held out\n'
 printf '  schedule:           %s\n' "$schedule_story"
 printf '  parent selection:   %s\n' "$parent_selection_story"
+printf '  denoising:          %s\n' \
+    "$([ "$REEVALUATION_INTERVAL" = 0 ] && echo off || echo "top $REEVALUATION_TOP_K re-scored on validation every $REEVALUATION_INTERVAL steps")"
+printf '  elimination:        %s\n' \
+    "$([ "$ELIMINATION_INTERVAL" = 0 ] && echo 'scheduler cadence only' || echo "bottom 5 after every $ELIMINATION_INTERVAL steps, right after denoising")"
 printf '  expected episodes:  %s (seed + %s children, each on 45 tasks)\n' \
     "$(( (MAX_EVOLUTION_STEPS + 1) * 45 ))" "$MAX_EVOLUTION_STEPS"
 printf '  agent budget:       %s steps/task, %ss wall clock/task\n' \
@@ -622,7 +661,7 @@ current = {
         Path("$SYNTHETIC_ROOT/evaluation_examples/synthetic_assets/PACKAGE_MANIFEST.json"),
         Path("$PROMPT_TEMPLATE"), Path("$ROOT/eval_sets/$TRAIN_SET"), Path("$ROOT/eval_sets/$VAL_SET"),
         Path("$ROOT/../../agent_s4/synthetic_tasks.py")
-    ]},
+    ] + [Path(p) for p in ["$SCRATCH_ADDENDUM", "$BUILDER_SYSTEM_PROMPT_FILE", "$CROSSOVER_PROMPT"] if p]},
     "builder_harness": "$BUILDER_HARNESS",
     "builder_model": "$BUILDER_MODEL",
     "builder_timeout": $BUILDER_TIMEOUT,
