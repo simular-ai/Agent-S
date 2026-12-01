@@ -1091,6 +1091,16 @@ def test_early_stop_without_tool_call_is_detected():
     assert not osworld_v2._stopped_without_tool(_LENGTH_CUT)
 
 
+def test_only_a_bare_done_line_confirms_the_task():
+    """The prompt asks for exactly DONE, and the paper's runs used this rule. A
+    sentence that ends in "done" is asked once more: it is often conditional
+    ("if nothing new arrives, the task is done")."""
+    for sentence in ("Task complete. DONE", "The task is done.",
+                     "If nothing new arrives, the task is done."):
+        assert osworld_v2._stopped_without_tool(_stop_reply(sentence)), sentence
+    assert not osworld_v2._stopped_without_tool(_stop_reply("Saved the report.\nDONE"))
+
+
 def test_stop_continuation_asks_to_continue_or_confirm_up_to_the_limit(tmp_path, monkeypatch):
     monkeypatch.delenv("SHADOW_EVOL_STOP_CONTINUATIONS", raising=False)
     env = _Env(_Controller([]))
