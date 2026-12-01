@@ -51,10 +51,10 @@ public sealed partial class MainWindow
     }
 
     /// <summary>Waits before the next action while the person takes over or edits in the floating chat.</summary>
-    private async Task WaitWhilePaused(CancellationToken cancellation)
+    private async Task WaitWhilePaused(AgentTurn turn, CancellationToken cancellation)
     {
         var canceled = Task.Delay(Timeout.Infinite, cancellation);
-        while (PcActionsPaused && PcTurn is { StopRequested: false } && !cancellation.IsCancellationRequested)
+        while (PcActionsPaused && !turn.StopRequested && TurnOf(turn.Owner) == turn && !cancellation.IsCancellationRequested)
             await Task.WhenAny(pcPauseChanged.Task, canceled);
     }
 
@@ -289,7 +289,7 @@ public sealed partial class MainWindow
     {
         if (entry.Answered || entry.LocalAnswer is not { } answer) return;
         entry.Answered = true;
-        if (rest && PcTurn is { } pcTurn) pcTurn.ApproveRest = true;
+        if (rest && conversations.FirstOrDefault(c => c.Entries.Contains(entry)) is { } entryOwner && TurnOf(entryOwner) is { } turn) turn.ApproveRest = true;
         answer(allowed);
         entry.Text += "\n" + note;
         foreach (var surface in Surfaces)

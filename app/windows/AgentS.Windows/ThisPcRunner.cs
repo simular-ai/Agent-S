@@ -186,15 +186,26 @@ internal static class ThisPcRunner
         }
     }
 
+    private static readonly object toolsLock = new();
+
     /// <summary>Refresh the desktop tools so they receive app updates.</summary>
+    /// <remarks>This PC agents run in parallel: one writer at a time, and a tool file is only rewritten when it changed.</remarks>
     private static void InstallTools()
+    {
+        lock (toolsLock) InstallToolsLocked();
+    }
+
+    private static void InstallToolsLocked()
     {
         Directory.CreateDirectory(ToolsFolder);
         foreach (var name in new[] { "pc", "pc.ps1" })
         {
             var text = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "PcTools", name));
             // Git Bash needs LF in the wrapper; PowerShell is fine either way.
-            File.WriteAllText(Path.Combine(ToolsFolder, name), name == "pc" ? text.Replace("\r\n", "\n") : text, new UTF8Encoding(name != "pc"));
+            if (name == "pc") text = text.Replace("\r\n", "\n");
+            var target = Path.Combine(ToolsFolder, name);
+            if (File.Exists(target) && File.ReadAllText(target) == text) continue;
+            File.WriteAllText(target, text, new UTF8Encoding(name != "pc"));
         }
     }
 }
