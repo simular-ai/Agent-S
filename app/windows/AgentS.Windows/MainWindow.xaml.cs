@@ -1791,12 +1791,12 @@ public sealed partial class MainWindow : Window
         if (!DispatcherQueue.TryEnqueue(async () =>
         {
             // Only the running This PC turn's own agent gets its actions approved.
-            var current = PcTurn;
-            if (current is null || current.Owner.Id != request.Agent) { answer.TrySetResult(false); return; }
+            var current = PcTurnOf(request.Agent);
+            if (current is null) { answer.TrySetResult(false); return; }
             var owner = current.Owner;
             // Wait before approving the next action while the person takes over or edits in the floating chat.
-            await WaitWhilePaused(cancellation);
-            if (PcTurn != current || current.StopRequested || cancellation.IsCancellationRequested) { answer.TrySetResult(false); return; }
+            await WaitWhilePaused(current, cancellation);
+            if (TurnOf(owner) != current || current.StopRequested || cancellation.IsCancellationRequested) { answer.TrySetResult(false); return; }
             bool uiWork = ThisPcAgent.IsUICommand(request.Tool, request.Input, ThisPcRunner.PcToolPath);
             if (current.ApproveRest || AutoApproves(owner))
             {
@@ -1936,8 +1936,12 @@ public sealed partial class MainWindow : Window
     {
         if (TurnOf(owner) is not { } current) return;
         current.StopRequested = true; Controls();
-        // A paused This PC turn stops too; its waiting step is denied.
-        if (owner.Target == ConversationTarget.ThisPc) SetPcPaused(false);
+        // A paused This PC turn stops too; its waiting step is denied. Other This PC agents stay paused while you're in control.
+        if (owner.Target == ConversationTarget.ThisPc)
+        {
+            if (turns.Values.Any(t => t != current && t.Owner.Target == ConversationTarget.ThisPc)) ActivityPauseChanged();
+            else SetPcPaused(false);
+        }
         if (owner.Target == ConversationTarget.Sai && current.Session is null) Show("Waiting for the session ID before sending the stop request…", false);
         else await Stop(owner);
     }

@@ -5,8 +5,8 @@ namespace AgentS.Windows;
 public sealed partial class MainWindow
 {
     /// <summary>
-    /// One agent's running turn. Agents work at the same time; a computer (its screen, mouse and keyboard, or a
-    /// Sai computer's session) runs one turn at a time, and a message for a busy computer waits in its queue.
+    /// One agent's running turn. Agents work at the same time. This PC agents run in parallel, each asking before
+    /// every action; a Private computer, Box or Sai session runs one turn at a time, and a message for it waits in its queue.
     /// </summary>
     private sealed class AgentTurn(Conversation owner)
     {
@@ -35,11 +35,11 @@ public sealed partial class MainWindow
     /// <summary>Prefixes the running turn's streamed entries for <paramref name="owner"/>.</summary>
     private string TurnId(Conversation owner) => TurnOf(owner)?.Id ?? "";
 
-    /// <summary>Which computer an agent works on: turns on the same one take turns.</summary>
+    /// <summary>Which lane an agent works in: turns in the same lane take turns. Each This PC agent has its own lane.</summary>
     private static string ComputerKey(Conversation owner) => owner.Target switch
     {
         ConversationTarget.Private => "private",
-        ConversationTarget.ThisPc => "pc",
+        ConversationTarget.ThisPc => "pc:" + owner.Id,
         ConversationTarget.Box => "box:" + (owner.BoxName ?? "").Trim().ToLowerInvariant(),
         _ => "sai:" + owner.ComputerId,
     };
@@ -47,8 +47,8 @@ public sealed partial class MainWindow
     /// <summary>The turn using <paramref name="owner"/>'s computer (its own or another agent's), if any.</summary>
     private AgentTurn? Blocking(Conversation owner) => turns.Values.FirstOrDefault(t => ComputerKey(t.Owner) == ComputerKey(owner));
 
-    /// <summary>The This PC turn, if one runs (This PC runs one at a time).</summary>
-    private AgentTurn? PcTurn => turns.Values.FirstOrDefault(t => t.Owner.Target == ConversationTarget.ThisPc);
+    /// <summary>The running This PC turn of the agent with <paramref name="agentId"/>, if any.</summary>
+    private AgentTurn? PcTurnOf(string agentId) => turns.Values.FirstOrDefault(t => t.Owner.Target == ConversationTarget.ThisPc && t.Owner.Id == agentId);
 
     /// <summary>Queued messages whose computer is free start now.</summary>
     private void StartWaiting()
