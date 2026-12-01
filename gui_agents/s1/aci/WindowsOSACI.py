@@ -280,7 +280,7 @@ class WindowsACI(ACI):
 
         for k in hold_keys:
             command += f"pyautogui.keyDown({repr(k)}); "
-        command += f"""pyautogui.click({x}, {y}, clicks={num_clicks}, button={repr(button_type)}); """
+        command += f"""pyautogui.click({x}, {y}, clicks={int(num_clicks)}, button={repr(button_type)}); """
         for k in hold_keys:
             command += f"pyautogui.keyUp({repr(k)}); "
         return command
@@ -394,9 +394,7 @@ class WindowsACI(ACI):
 
         x = int(coordinates[0] + sizes[0] // 2)
         y = int(coordinates[1] + sizes[1] // 2)
-        command = (
-            f"import pyautogui; pyautogui.moveTo({x}, {y}); pyautogui.scroll({clicks})"
-        )
+        command = f"import pyautogui; pyautogui.moveTo({x}, {y}); pyautogui.scroll({int(clicks)})"
         return command
 
     @agent_action
@@ -436,7 +434,7 @@ class WindowsACI(ACI):
         Args:
             time:float the amount of time to wait in seconds
         """
-        command = f"import time; time.sleep({time})"
+        command = f"import time; time.sleep({float(time)})"
         return command
 
     @agent_action

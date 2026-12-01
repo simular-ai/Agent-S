@@ -1,9 +1,12 @@
 """The format validator must never run the action it checks."""
 
+import ast
+
 import pytest
 
 from gui_agents.s3.utils.formatters import _valid_action_signature
-from gui_agents.utils import dispatch_agent_action
+from gui_agents.s3.agents.grounding import OSWorldACI
+from gui_agents.utils import dispatch_agent_action, parse_agent_action
 
 
 class FakeAgent:
@@ -43,3 +46,19 @@ def test_dispatch_rejects_non_literal_args():
     with pytest.raises(ValueError):
         dispatch_agent_action(agent, 'agent.click(__import__("os").system("x"))')
     assert agent.calls == []
+
+
+def test_parse_rejects_non_string():
+    with pytest.raises(ValueError):
+        parse_agent_action(FakeAgent(), None)
+
+
+def test_real_grounding_args_cannot_inject_code():
+    aci = OSWorldACI.__new__(OSWorldACI)
+    aci.platform = "linux"
+    assert "time.sleep(1.5)" in dispatch_agent_action(aci, "agent.wait(1.5)")
+    with pytest.raises(ValueError):
+        dispatch_agent_action(aci, 'agent.wait("1); print(1); (0")')
+    out = dispatch_agent_action(aci, "agent.switch_applications(\"x'); print(1); ('\")")
+    names = {n.id for n in ast.walk(ast.parse(out)) if isinstance(n, ast.Name)}
+    assert "print" not in names

@@ -57,6 +57,8 @@ def parse_agent_action(agent, code: str):
     single call on ``agent`` to a method flagged ``is_agent_action``, with literal-only
     arguments (no ``**kwargs`` unpacking, no duplicate keywords).
     """
+    if not isinstance(code, str):
+        raise ValueError("Grounded action must be a string.")
     try:
         call = ast.parse(code.strip(), mode="eval").body
     except SyntaxError as e:
