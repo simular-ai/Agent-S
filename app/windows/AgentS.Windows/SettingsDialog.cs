@@ -29,6 +29,14 @@ public sealed partial class MainWindow
             Secrets.ReadOpenRouter, Secrets.SaveOpenRouter, Secrets.DeleteOpenRouter),
     ];
 
+    private static readonly Uri DiscordInvite = new("https://discord.com/invite/Uru8geWNp4");
+
+    /// <summary>The Discord button at the bottom left, as on macOS: opens the invite in the browser.</summary>
+    private async void JoinDiscord(object sender, RoutedEventArgs e)
+    {
+        if (!await Launcher.LaunchUriAsync(DiscordInvite)) Show("Could not open Discord in your browser.");
+    }
+
     /// <summary>The gear button: Settings (it was Accounts).</summary>
     private async void Accounts(object sender, RoutedEventArgs e)
     {
