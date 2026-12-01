@@ -54,7 +54,9 @@ public enum GroupMemberSheetLayout {
     /// Room for the compact row, its route, and the Profile button.
     public static let width: Double = 560
     public static let minimumHeight: Double = 460
-    public static let maximumHeight: Double = 900
+    /// Capped below the chat window's 560-point minimum (AgentSApp.swift:16) so the sheet fits
+    /// at any window size; a longer member list scrolls inside the form instead.
+    public static let maximumHeight: Double = 520
 
     static let headerHeight: Double = 52
     static let footerHeight: Double = 52
