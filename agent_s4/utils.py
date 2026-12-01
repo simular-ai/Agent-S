@@ -75,6 +75,17 @@ BUILDER_RESULTS_ENV = "SHADOW_EVOL_BUILDER_RESULTS"
 _TASK_MARKERS = ("instruction.txt", "claude_trajectory.jsonl", "result.txt", "result.json")
 
 
+def _hidden_from_builder(directory: str, name: str, *, src_abs: str, val_ids: set, is_dir: bool) -> bool:
+    """The SL-purity skip rules, shared by the full and the minimal copy so a new
+    rule cannot reach one mode and leak through the other (see
+    stage_results_for_builder for why each rule exists)."""
+    if is_dir:
+        if name in val_ids or name in ("host_logs", "_task_cache"):
+            return True
+        return name == "validation_reevaluations" and os.path.abspath(directory) == src_abs
+    return name == "latest_summary.json"
+
+
 def _stage_minimal_results(src: str, dst: str, val_ids: set) -> None:
     """SHADOW_EVOL_BUILDER_RESULTS=minimal: one folder per training task.
 
@@ -90,10 +101,8 @@ def _stage_minimal_results(src: str, dst: str, val_ids: set) -> None:
     os.makedirs(dst)
     src_abs = os.path.abspath(src)
     for directory, dirnames, filenames in os.walk(src):
-        if os.path.abspath(directory) == src_abs and "validation_reevaluations" in dirnames:
-            dirnames.remove("validation_reevaluations")
-        dirnames[:] = [d for d in dirnames
-                       if d not in val_ids and d not in ("host_logs", "_task_cache")]
+        dirnames[:] = [d for d in dirnames if not _hidden_from_builder(
+            directory, d, src_abs=src_abs, val_ids=val_ids, is_dir=True)]
         task_id = os.path.basename(directory)
         if os.path.abspath(directory) == src_abs or task_id in val_ids:
             continue
@@ -129,6 +138,22 @@ def _stage_minimal_results(src: str, dst: str, val_ids: set) -> None:
 
 
 KEEP_TIMED_OUT_ENV = "SHADOW_EVOL_KEEP_TIMED_OUT_BUILDER"
+
+
+def builder_run_failed(result, clone_dir: str, child_id: str, *, exit_code_counts: bool) -> bool:
+    """Whether an operator must discard this Builder run.
+
+    A run stopped by its time limit is decided by SHADOW_EVOL_KEEP_TIMED_OUT_BUILDER
+    in both operators: with the flag, its package is kept only if it compiles
+    (keep_timed_out_package). Without it, and for every run that did not time
+    out, each operator keeps its own rule: mutation fails on ``crashed`` only,
+    crossover also on a non-zero exit (exit_code_counts=True). A real timeout
+    has ``crashed=False``, so mutation keeps an unflagged timed-out package as
+    it always has; that is how the paper's runs were made.
+    """
+    if getattr(result, "timed_out", False) and os.environ.get(KEEP_TIMED_OUT_ENV, "").strip() == "1":
+        return not keep_timed_out_package(result, clone_dir, child_id)
+    return bool(result.crashed or (exit_code_counts and result.exit_code != 0))
 
 
 def keep_timed_out_package(result, clone_dir: str, child_id: str) -> bool:
@@ -233,22 +258,12 @@ def stage_results_for_builder(
 
     def ignore(directory, names):
         skip = set()
-        if os.path.abspath(directory) == src_abs and "validation_reevaluations" in names:
-            skip.add("validation_reevaluations")
-        # Per-task dirs whose name is in val_ids, anywhere in the tree
         for name in names:
-            if name == "latest_summary.json":
+            is_dir = os.path.isdir(os.path.join(directory, name))
+            if _hidden_from_builder(directory, name, src_abs=src_abs, val_ids=val_ids, is_dir=is_dir):
                 skip.add(name)
-            if name == "host_logs" and os.path.isdir(os.path.join(directory, name)):
-                skip.add(name)
-            if name == "_task_cache" and os.path.isdir(os.path.join(directory, name)):
-                skip.add(name)
-            if name in {"mini_stdout.log", "recording.mp4"}:
-                skip.add(name)
-            if name in val_ids:
-                full = os.path.join(directory, name)
-                if os.path.isdir(full):
-                    skip.add(name)
+            elif name in {"mini_stdout.log", "recording.mp4"}:
+                skip.add(name)  # not useful evidence, and not a purity rule
         return skip
 
     def copy_for_builder(src_path, dst_path, *, follow_symlinks=True):

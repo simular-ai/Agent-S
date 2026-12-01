@@ -52,8 +52,8 @@ from agent_s4.git_utils import (
 )
 from agent_s4.utils import (
     _load_val_tasks,
+    builder_run_failed,
     get_next_variant_num,
-    keep_timed_out_package,
     now_iso,
     stage_results_for_builder,
 )
@@ -289,9 +289,9 @@ class Crossover(Operator):
                 log_name=f"{child_id}_crossover",
                 builder_bin=state.config.resolve_builder_bin(island_cfg),
             )
-            if (
-                result.crashed or result.exit_code != 0
-            ) and not keep_timed_out_package(result, str(clone_dir), child_id):
+            if builder_run_failed(
+                result, str(clone_dir), child_id, exit_code_counts=True
+            ):
                 raise RuntimeError(
                     f"Builder for {child_id} failed "
                     f"(exit_code={result.exit_code}); refusing crossover evaluation"
