@@ -9,6 +9,7 @@ from gui_agents.s1.core.BaseModule import BaseModule
 from gui_agents.s1.core.Knowledge import KnowledgeBase
 from gui_agents.s1.core.ProceduralMemory import PROCEDURAL_MEMORY
 from gui_agents.s1.utils import common_utils
+from gui_agents.utils import dispatch_agent_action
 from gui_agents.s1.utils.common_utils import Node, calculate_tokens, call_llm_safe
 
 logger = logging.getLogger("desktopenv.agent")
@@ -228,13 +229,13 @@ class Worker(BaseModule):
         )
         plan_code = common_utils.sanitize_code(plan_code)
         plan_code = common_utils.extract_first_agent_function(plan_code)
-        exec_code = eval(plan_code)
+        exec_code = dispatch_agent_action(agent, plan_code)
 
         # If agent selects an element that was out of range, it should not be executed just send a WAIT command.
         # TODO: should provide this as code feedback to the agent?
         if agent.index_out_of_range_flag:
             plan_code = "agent.wait(1.0)"
-            exec_code = eval(plan_code)
+            exec_code = dispatch_agent_action(agent, plan_code)
             agent.index_out_of_range_flag = False
 
         executor_info = {

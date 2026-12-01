@@ -1,6 +1,5 @@
 """This file contains various formatting checks used to reprompt an agent for correctly formatted responses."""
 
-import ast
 import inspect
 
 from gui_agents.s3.utils.common_utils import (
@@ -8,6 +7,7 @@ from gui_agents.s3.utils.common_utils import (
     parse_code_from_string,
     split_thinking_response,
 )
+from gui_agents.utils import parse_agent_action
 
 single_action_check = (
     lambda response: len(extract_agent_functions(parse_code_from_string(response))) == 1
@@ -24,30 +24,10 @@ SINGLE_ACTION_FORMATTER = lambda response: (
 def _valid_action_signature(agent, code):
     """Check one agent action and its literal arguments without executing it."""
     try:
-        action = ast.parse(code.strip(), mode="eval").body
-        if not (
-            isinstance(action, ast.Call)
-            and isinstance(action.func, ast.Attribute)
-            and isinstance(action.func.value, ast.Name)
-            and action.func.value.id == "agent"
-        ):
-            return False
-
-        method = getattr(agent, action.func.attr, None)
-        if not callable(method) or not getattr(method, "is_agent_action", False):
-            return False
-
-        # Reject argument expressions that would themselves execute code.
-        args = [ast.literal_eval(arg) for arg in action.args]
-        names = [keyword.arg for keyword in action.keywords]
-        if None in names or len(names) != len(set(names)):
-            return False
-        kwargs = {
-            keyword.arg: ast.literal_eval(keyword.value) for keyword in action.keywords
-        }
+        method, args, kwargs = parse_agent_action(agent, code)
         inspect.signature(method).bind(*args, **kwargs)
         return True
-    except (SyntaxError, ValueError, TypeError, AttributeError):
+    except (ValueError, TypeError):
         return False
 
 
