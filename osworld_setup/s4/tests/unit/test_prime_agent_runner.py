@@ -179,11 +179,17 @@ def test_continue_flag_only_on_resume(tmp_path):
 def test_provider_errors_split_into_transient_and_permanent():
     from agent_s4.harness.prime.runner import provider_error_is_transient
 
-    for error in ("429 Too Many Requests", "503 Service Unavailable",
-                  "Provider overloaded", "stream interrupted", "request timed out"):
+    for error in ("429 Too Many Requests", "503 Service Unavailable", "Error code: 529 - overloaded",
+                  "HTTP 502 from upstream", "status code 500", "Provider overloaded",
+                  "stream interrupted", "request timed out", "terminated",
+                  "Auto-compaction failed: Summarization failed: terminated", "Connection error.",
+                  "Stream interrupted: the connection to the upstream model server was lost"):
         assert provider_error_is_transient(error), error
+    # Words and numbers that look like provider failures but are not.
     for error in (None, "", "401 invalid api key", "400 maximum context length exceeded",
-                  "something else"):
+                  "something else", "max_tokens 500 exceeds the model limit",
+                  "tool returned 503 rows", "process terminated by user request",
+                  "timeout must be a positive number", "context timed out was not set"):
         assert not provider_error_is_transient(error), error
 
 

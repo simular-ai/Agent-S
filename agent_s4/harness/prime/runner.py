@@ -157,9 +157,18 @@ def relay_jsonl(
 
 # Provider errors worth waiting out: refusals for capacity, rate limits, gateway and
 # stream failures. Anything else (bad request, auth, context overflow) ends the run.
+# A status code counts only next to a status word ("status 503", "Error code: 529",
+# "503 Service Unavailable"), so "max_tokens 500" is not a server error. "terminated"
+# is undici's whole message when a stream is cut (it may follow "...failed: ").
+_TRANSIENT_STATUS = r"(?:429|5\d\d)"
 _TRANSIENT_PROVIDER_ERROR = re.compile(
-    r"\b(?:429|500|502|503|504|529)\b|concurrent request limit|rate.?limit|overloaded|"
-    r"endpoint busy|terminated|timed? ?out|timeout|connection error|econnreset|socket hang up|"
+    rf"(?:\bstatus(?: code)?|\bhttp|\bcode|\berror)[\s:=]*{_TRANSIENT_STATUS}\b|"
+    rf"\b{_TRANSIENT_STATUS}\s+(?:status code|too many requests|internal server error|bad gateway|"
+    r"service unavailable|gateway time-?out|overloaded)|"
+    r"concurrent request limit|rate.?limit|overloaded|endpoint busy|"
+    r"(?:^|:\s*)terminated\s*$|"
+    r"\b(?:request|connection|read|response|socket|stream|gateway)\s+(?:timed out|time-?out)\b|etimedout|"
+    r"connection error|econnreset|socket hang up|"
     r"stream interrupted|connection to the upstream|connection was lost|upstream model server",
     re.IGNORECASE,
 )
