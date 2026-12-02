@@ -12,6 +12,26 @@ struct TaskChatTests {
         TaskChatRouting.members(for: [(lead, "Lead"), (analyst, "Data Analyst"), (reviewer, "Reviewer")])
     }
 
+    @Test func savesStreamedRepliesWhereTheyAppearedEvenWhenRunsFinishOutOfOrder() throws {
+        let firstPrompt = TaskChatMessage(author: .user, text: "First prompt", transcriptOrder: 1)
+        let firstReply = TaskChatMessage(author: .bot(id: lead, name: "Lead", avatarColor: nil, avatarImage: nil),
+                                         text: "First reply", transcriptOrder: 2)
+        let followUp = TaskChatMessage(author: .user, text: "Follow-up", attachmentNames: ["Image.png"],
+                                       transcriptOrder: 3)
+        let secondReply = TaskChatMessage(author: .bot(id: reviewer, name: "Reviewer", avatarColor: nil, avatarImage: nil),
+                                          text: "Second reply", transcriptOrder: 4)
+        var messages = [TaskChatMessage(author: .user, text: "Older prompt"),
+                        TaskChatMessage(author: .notice, text: "Older notice"), firstPrompt, followUp]
+        let olderMessages = Array(messages.prefix(2))
+        messages.insertInTranscript(secondReply)
+        messages.insertInTranscript(firstReply)
+
+        let expected = olderMessages + [firstPrompt, firstReply, followUp, secondReply]
+        #expect(messages == expected)
+        let stored = try JSONEncoder().encode(messages)
+        #expect(try JSONDecoder().decode([TaskChatMessage].self, from: stored) == expected)
+    }
+
     @Test func waitsForSharedComputersAndAmbiguousDefaultBoxes() {
         let production = URL(string: "https://example.test")!
         let staging = URL(string: "https://staging.example.test")!

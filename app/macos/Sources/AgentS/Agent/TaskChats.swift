@@ -236,16 +236,19 @@ final class TaskChats: ObservableObject {
     private var rounds: [UUID: Round] = [:]
     private var responderSelections: [UUID: ResponderSelection] = [:]
     private var nextCloneNumber: [UUID: Int] = [:]
+    private var transcriptOrder = 0
 
     init(files: GuestFiles) {
         self.files = files
         do {
             let data = try Data(contentsOf: storageURL)
             rooms = try JSONDecoder().decode([TaskChatRoom].self, from: data)
+            transcriptOrder = rooms.lazy.flatMap(\.messages).map(\.orderInTranscript).max() ?? 0
             for index in rooms.indices where rooms[index].unfinishedRuns > 0 {
+                let notice = makeMessage(author: .notice,
+                    text: "The app closed before the agents finished. Send a new message to continue.")
                 rooms[index].unfinishedRuns = 0
-                rooms[index].messages.append(.init(author: .notice,
-                    text: "The app closed before the agents finished. Send a new message to continue."))
+                rooms[index].messages.append(notice)
                 recoveredInterruptedWork = true
             }
         } catch CocoaError.fileReadNoSuchFile {
@@ -408,7 +411,7 @@ final class TaskChats: ObservableObject {
             images = nil
         }
 
-        let message = TaskChatMessage(author: .user, text: text, attachmentNames: images?.files.map(\.lastPathComponent))
+        let message = makeMessage(author: .user, text: text, attachmentNames: images?.files.map(\.lastPathComponent))
         var updated = rooms
         updated[index].messages.append(message)
         updated[index].unfinishedRuns += max(1, recipients.count)
@@ -444,6 +447,17 @@ final class TaskChats: ObservableObject {
 
     func activeRuns(for roomID: UUID) -> [TaskChatRun] {
         running.filter { $0.run.taskID == roomID }.map(\.run)
+    }
+
+    private func nextTranscriptOrder() -> Int {
+        transcriptOrder += 1
+        return transcriptOrder
+    }
+
+    private func makeMessage(author: TaskChatMessage.Author, text: String, attachmentNames: [String]? = nil,
+                             transcriptOrder: Int? = nil) -> TaskChatMessage {
+        TaskChatMessage(author: author, text: text, attachmentNames: attachmentNames,
+                        transcriptOrder: transcriptOrder ?? nextTranscriptOrder())
     }
 
     func busyOffers(in roomID: UUID) -> [TaskChatBusyOffer] {
@@ -621,7 +635,7 @@ final class TaskChats: ObservableObject {
             var updated = rooms
             updated[index].unfinishedRuns = max(0, updated[index].unfinishedRuns - requests.count)
             let text = requests.count == 1 ? "Canceled one queued bot reply." : "Canceled \(requests.count) queued bot replies."
-            updated[index].messages.append(.init(author: .notice, text: text))
+            updated[index].messages.append(makeMessage(author: .notice, text: text))
             persistResult(updated)
         }
         for request in removed {
@@ -709,6 +723,8 @@ final class TaskChats: ObservableObject {
             let session = AgentSession(config: config, isTaskRun: true, modelCredentialOwner: bot.id)
             let run = TaskChatRun(taskID: room.id, member: member, session: session, cloneNumber: request.cloneNumber)
             running.append(RunningRequest(run: run, request: request))
+            session.nextTaskTranscriptOrder = { [weak self] in self?.nextTranscriptOrder() }
+            session.onTaskReplyOrderChanged = { [weak self] in self?.objectWillChange.send() }
             session.onTurnEnded = { [weak self] session, success in self?.complete(session, success: success) }
             if config.privacy == .thisMac { model.observeMacUIActivity(for: session) }
             let imageURLs = request.includesImages ? rounds[request.rootID]?.images?.files ?? [] : []
@@ -812,7 +828,7 @@ final class TaskChats: ObservableObject {
         if let index = rooms.firstIndex(where: { $0.id == request.taskID }) {
             var updated = rooms
             updated[index].unfinishedRuns = max(0, updated[index].unfinishedRuns - 1)
-            updated[index].messages.append(.init(author: .notice, text: note))
+            updated[index].messages.append(makeMessage(author: .notice, text: note))
             persistResult(updated)
         }
         closeRoundIfFinished(request.rootID)
@@ -830,9 +846,11 @@ final class TaskChats: ObservableObject {
             var updated = rooms
             updated[index].unfinishedRuns = max(0, updated[index].unfinishedRuns - 1)
             if success, !canceled, let text = session.taskReply {
-                let reply = TaskChatMessage(author: .bot(id: active.member.id, name: session.config.name,
-                    avatarColor: session.config.avatarColor, avatarImage: session.config.avatarImage), text: text)
-                updated[index].messages.append(reply)
+                let reply = makeMessage(author: .bot(id: active.member.id, name: session.config.name,
+                    avatarColor: session.config.avatarColor, avatarImage: session.config.avatarImage),
+                    text: text, transcriptOrder: session.taskReplyOrder)
+                // Keep the reply where it appeared while streaming, even if a follow-up arrived during teardown.
+                updated[index].messages.insertInTranscript(reply)
                 let members = updated[index].members.filter { rounds[request.rootID]?.routes[$0.id] != nil }
                 let queued = queue.filter { $0.rootID == request.rootID && $0.isUserRequest && !$0.steering }
                 let plan = TaskChatRouting.followUps(in: text, from: active.member.id, members: members,
@@ -871,8 +889,8 @@ final class TaskChats: ObservableObject {
                 let reason = if canceled { "stopped." }
                     else if success { "finished without a reply." }
                     else { "couldn’t finish. \(session.taskFailure ?? "")" }
-                updated[index].messages.append(.init(author: .notice,
-                                                     text: "\(active.displayName) \(reason)".trimmingCharacters(in: .whitespaces)))
+                updated[index].messages.append(makeMessage(author: .notice,
+                    text: "\(active.displayName) \(reason)".trimmingCharacters(in: .whitespaces)))
                 persistResult(updated)
             }
         }
