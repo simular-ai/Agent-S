@@ -132,11 +132,16 @@ public sealed partial class MainWindow
     /// </summary>
     private async void UpdateBadges()
     {
+        if (windowClosed) return;
+
         if (DateTime.UtcNow - ollamaCheckedAt > TimeSpan.FromSeconds(30))
         {
             ollamaCheckedAt = DateTime.UtcNow;
             ollamaInstalled = await OllamaSetup.Installed(TimeSpan.FromSeconds(2));
         }
+
+        // The dispatcher can resume the Ollama probe after the window has closed.
+        if (windowClosed) return;
         foreach (var agent in conversations)
         {
             string detail = agent.Target == ConversationTarget.Sai ? $"Sai · {(agent.ModelId is null or "auto" ? "auto" : agent.ModelId)}"
