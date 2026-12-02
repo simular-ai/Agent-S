@@ -35,6 +35,34 @@ public enum ChatURLDetector {
         return results
     }
 
+    // MARK: - Markdown destinations
+
+    /// An absolute path in a Markdown link needs a file URL before macOS can open it.
+    public static func localFileURL(for destination: String) -> URL? {
+        guard (destination.hasPrefix("/") && !destination.hasPrefix("//")) || destination.hasPrefix("~/")
+        else { return nil }
+
+        var path = destination
+        // Chat replies can append a source line (and column) to a path. Strip those
+        // before decoding so an escaped colon in an actual filename stays intact.
+        if let location = path.firstMatch(of: /:[0-9]+(?::[0-9]+)?$/) {
+            path.removeSubrange(location.range)
+        }
+        path = path.removingPercentEncoding ?? path
+        path = (path as NSString).expandingTildeInPath
+        return URL(fileURLWithPath: path)
+    }
+
+    public static func normalizingFileLinks(in content: AttributedString) -> AttributedString {
+        var normalized = content
+        for run in content.runs {
+            if let destination = run.link, let fileURL = localFileURL(for: destination.absoluteString) {
+                normalized[run.range].link = fileURL
+            }
+        }
+        return normalized
+    }
+
     // MARK: - Parsed text
 
     /// `content` with each bare address in its prose turned into a link.

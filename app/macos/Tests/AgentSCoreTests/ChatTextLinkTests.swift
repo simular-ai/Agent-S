@@ -21,6 +21,35 @@ struct ChatTextLinkTests {
         runs(content).first { $0.text == text }?.url
     }
 
+    @Test(arguments: [
+        ("/tmp/Agent S Dev.app", "/tmp/Agent S Dev.app"),
+        ("/tmp/Report%20%231%20(日本語).md", "/tmp/Report #1 (日本語).md"),
+        ("/tmp/src/ChatView.swift:42", "/tmp/src/ChatView.swift"),
+        ("/tmp/src/ChatView.swift:42:7", "/tmp/src/ChatView.swift"),
+        ("/tmp/Archive%3A42", "/tmp/Archive:42"),
+        ("/tmp/folder:123/README.md", "/tmp/folder:123/README.md"),
+        ("~/Workspace/README.md", FileManager.default.homeDirectoryForCurrentUser.path + "/Workspace/README.md"),
+    ])
+    func resolvesMarkdownPathsAsFileURLs(destination: String, path: String) {
+        let url = ChatURLDetector.localFileURL(for: destination)
+        #expect(url?.isFileURL == true)
+        #expect(url?.path == path)
+    }
+
+    @Test(arguments: ["https://example.com/README.md", "//example.com/README.md",
+                      "file:///tmp/README.md", "docs/README.md", "#heading"])
+    func onlyConvertsAbsoluteLocalPathDestinations(destination: String) {
+        #expect(ChatURLDetector.localFileURL(for: destination) == nil)
+    }
+
+    @Test func normalizesPathLinksInFallbackMarkdown() throws {
+        let markdown = "[**App**](</tmp/Agent S Dev.app>) [Source](/tmp/ChatView.swift:42) [Web](https://example.com)"
+        let content = ChatURLDetector.normalizingFileLinks(in: try parsedMarkdown(markdown))
+        #expect(link(for: "App", in: content) == "file:///tmp/Agent%20S%20Dev.app")
+        #expect(link(for: "Source", in: content) == "file:///tmp/ChatView.swift")
+        #expect(link(for: "Web", in: content) == "https://example.com")
+    }
+
     // MARK: - Adding links
 
     @Test func linksABareAddressInProse() {
