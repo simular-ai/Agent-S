@@ -148,7 +148,7 @@ struct TaskChatView: View {
         @MainActor var order: Int {
             switch self {
             case let .message(message): message.orderInTranscript
-            case let .activity(run): run.session.taskReplyOrder ?? .max
+            case let .activity(run): run.transcriptOrder
             }
         }
     }

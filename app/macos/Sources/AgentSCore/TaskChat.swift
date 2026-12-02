@@ -135,9 +135,9 @@ public enum TaskChatRouting {
         return canSend ? .send : .none
     }
 
-    public static func canStartReply(to memberID: UUID, explicitlyAddressed: Bool, activeMembers: Set<UUID>,
+    public static func canStartReply(to memberID: UUID, allowsParallelReply: Bool, activeMembers: Set<UUID>,
                                      waitingMembers: Set<UUID>, earlierReplyIsWaiting: Bool) -> Bool {
-        if explicitlyAddressed {
+        if allowsParallelReply {
             return !activeMembers.contains(memberID) && !waitingMembers.contains(memberID)
         }
         return activeMembers.isEmpty && !earlierReplyIsWaiting

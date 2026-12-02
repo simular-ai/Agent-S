@@ -156,6 +156,7 @@ struct TaskChatRun {
     let member: TaskChatMember
     let session: AgentSession
     let cloneNumber: Int?
+    let transcriptOrder: Int
 
     @MainActor var displayName: String {
         cloneNumber == nil ? member.name : session.config.name
@@ -195,7 +196,7 @@ final class TaskChats: ObservableObject {
         var botID: UUID?
         let includesImages: Bool
         var previousResponderID: UUID? = nil
-        var explicitlyAddressed = false
+        var allowsParallelReply = false
         var choseToWait = false
         var steering = false
         var cloneNumber: Int?
@@ -432,7 +433,7 @@ final class TaskChats: ObservableObject {
             queue += recipients.map { botID in
                 let triggerIDs = offers.first(where: { $0.id == botID })?.reply.triggerIDs ?? [message.id]
                 return Request(taskID: id, rootID: message.id, triggerIDs: triggerIDs, botID: botID,
-                               includesImages: hasImages, explicitlyAddressed: offers.isEmpty)
+                               includesImages: hasImages, allowsParallelReply: offers.isEmpty)
             }
         }
         advance()
@@ -650,7 +651,7 @@ final class TaskChats: ObservableObject {
         var blockedRooms = Set<UUID>()
         var choosingResponders = Set<UUID>()
         var waitingMembers: [UUID: Set<UUID>] = [:]
-        // Addressed requests can pass unrelated replies. Automatic replies stay ordered per room.
+        // Replies to new user requests can pass unrelated work. Delegated replies stay ordered per room.
         for queued in queue {
             var request = queued
             if request.steering { continue }
@@ -683,7 +684,7 @@ final class TaskChats: ObservableObject {
                 }
                 let previous = context.candidates.first { $0.id == context.previousResponderID }?.id
                 request.botID = continuing ? previous ?? fallback : fallback
-                assignResponder(request)
+                assignResponder(&request)
             }
             guard let botID = request.botID, let member = room.members.first(where: { $0.id == botID }) else {
                 skip(request, note: "A queued agent was removed from the group.")
@@ -699,7 +700,7 @@ final class TaskChats: ObservableObject {
                 continue
             }
             if request.cloneNumber == nil {
-                guard TaskChatRouting.canStartReply(to: member.id, explicitlyAddressed: request.explicitlyAddressed,
+                guard TaskChatRouting.canStartReply(to: member.id, allowsParallelReply: request.allowsParallelReply,
                                                     activeMembers: activeMembers,
                                                     waitingMembers: waitingMembers[room.id, default: []],
                                                     earlierReplyIsWaiting: !isFirst) else {
@@ -721,10 +722,9 @@ final class TaskChats: ObservableObject {
             config.autoApproveActions = room.autoApproveActions
             config.askBeforeSandboxRuns = room.askBeforeSandboxRuns
             let session = AgentSession(config: config, isTaskRun: true, modelCredentialOwner: bot.id)
-            let run = TaskChatRun(taskID: room.id, member: member, session: session, cloneNumber: request.cloneNumber)
+            let run = TaskChatRun(taskID: room.id, member: member, session: session, cloneNumber: request.cloneNumber,
+                                  transcriptOrder: nextTranscriptOrder())
             running.append(RunningRequest(run: run, request: request))
-            session.nextTaskTranscriptOrder = { [weak self] in self?.nextTranscriptOrder() }
-            session.onTaskReplyOrderChanged = { [weak self] in self?.objectWillChange.send() }
             session.onTurnEnded = { [weak self] session, success in self?.complete(session, success: success) }
             if config.privacy == .thisMac { model.observeMacUIActivity(for: session) }
             let imageURLs = request.includesImages ? rounds[request.rootID]?.images?.files ?? [] : []
@@ -750,6 +750,7 @@ final class TaskChats: ObservableObject {
     private func routingContext(for request: Request, in room: TaskChatRoom) -> TaskChatResponder.Context? {
         guard let model, let round = rounds[request.rootID],
               let index = room.messages.firstIndex(where: { $0.id == request.rootID }) else { return nil }
+        let activeMembers = Set(running.map(\.run.member.id))
         let candidates: [TaskChatResponder.Candidate] = room.members.compactMap { member in
             guard let bot = model.agents.first(where: { $0.id == member.id }),
                   let authorized = round.routes[member.id], authorized == room.routes[member.id],
@@ -766,7 +767,8 @@ final class TaskChats: ObservableObject {
             return .init(id: member.id, name: member.name, handle: member.handle,
                          capabilities: [config.harness.displayName, config.taskComputerName] + specialties,
                          profile: profile,
-                         isAvailable: !bot.isRunning && !bot.isSendingSteering && model.chatBlocker(for: bot) == nil)
+                         isAvailable: !activeMembers.contains(member.id) && !bot.isRunning
+                             && !bot.isSendingSteering && model.chatBlocker(for: bot) == nil)
         }
         // Earlier runs can finish after the user queued this message. Include their replies,
         // while excluding user messages queued after this one.
@@ -810,14 +812,15 @@ final class TaskChats: ObservableObject {
               selection.groupDescription == context.groupDescription else { return }
         request.botID = context.candidates.first { $0.id == selected }?.id ?? TaskChatResponder.fallback(for: context)
         if request.botID != nil {
-            assignResponder(request)
+            assignResponder(&request)
         } else {
             skip(request, note: "No eligible agent could respond. Review the group’s members and try again.")
         }
     }
 
-    private func assignResponder(_ request: Request) {
+    private func assignResponder(_ request: inout Request) {
         guard let botID = request.botID, let index = queue.firstIndex(where: { $0.id == request.id }) else { return }
+        request.allowsParallelReply = true
         queue[index] = request
         rounds[request.rootID]?.scheduledReplies[botID, default: 0] += 1
     }
@@ -848,8 +851,8 @@ final class TaskChats: ObservableObject {
             if success, !canceled, let text = session.taskReply {
                 let reply = makeMessage(author: .bot(id: active.member.id, name: session.config.name,
                     avatarColor: session.config.avatarColor, avatarImage: session.config.avatarImage),
-                    text: text, transcriptOrder: session.taskReplyOrder)
-                // Keep the reply where it appeared while streaming, even if a follow-up arrived during teardown.
+                    text: text, transcriptOrder: active.transcriptOrder)
+                // Keep the reply in its original position even if another run finishes first.
                 updated[index].messages.insertInTranscript(reply)
                 let members = updated[index].members.filter { rounds[request.rootID]?.routes[$0.id] != nil }
                 let queued = queue.filter { $0.rootID == request.rootID && $0.isUserRequest && !$0.steering }
