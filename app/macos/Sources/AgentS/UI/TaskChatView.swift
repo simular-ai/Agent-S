@@ -830,6 +830,9 @@ private struct TaskChatMessageRow: View {
                         if let session = model.agents.first(where: { $0.id == id }) {
                             AgentComputerBadge(platform: model.computerPlatform(for: session.config))
                         }
+                        if message.isPartialReply == true {
+                            Text("Partial reply").font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     if let quote {
                         TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal)
@@ -996,7 +999,7 @@ private struct TaskChatLiveRun: View {
         let approvals = session.pendingActionItems
         let approvalIDs = Set(approvals.map(\.id))
         let transcript = ChatTranscript(session.items)
-        let replies = session.items.filter { $0.kind == .agent && !$0.isBlankAssistantMessage }
+        let replies = session.taskProgressMessages
         let latestReplyID = replies.last?.id
         let steps = session.items.filter { item in
             if case .step = item.kind { return true }
