@@ -798,6 +798,7 @@ private enum TaskChatMessageLayout {
 
 private struct TaskChatMessageRow: View {
     @EnvironmentObject private var model: AppModel
+    @State private var isHovered = false
     let message: TaskChatMessage
     let mentionRanges: (String) -> [Range<String.Index>]
     let quote: TaskChatMessage?
@@ -807,6 +808,7 @@ private struct TaskChatMessageRow: View {
     var body: some View {
         content
             .contentShape(Rectangle())
+            .onHover { isHovered = $0 }
             .contextMenu {
                 Button("Reply to This Message", systemImage: "arrowshape.turn.up.left", action: reply)
             }
@@ -904,6 +906,9 @@ private struct TaskChatMessageRow: View {
         .buttonStyle(.plain)
         .modifier(ChatButtonHover())
         .fixedSize()
+        .opacity(isHovered ? 1 : 0)
+        .disabled(!isHovered)
+        .accessibilityHidden(!isHovered)
         .accessibilityLabel("Reply to this message")
         .help("Reply to this message")
     }
