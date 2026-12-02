@@ -166,6 +166,7 @@ struct ChatItem: Identifiable, Equatable, Codable {
     var attachmentNames: [String]? = nil
     /// Messages that started a turn. Older saved conversations have no provenance.
     var turnProvenance: TurnProvenance? = nil
+    var taskTranscriptOrder: Int? = nil
 
     var isBlankAssistantMessage: Bool {
         kind == .agent && text.allSatisfy(\.isWhitespace)
@@ -213,6 +214,9 @@ final class AgentSession: ObservableObject, Identifiable {
     /// Called when something worth saving changed (the definition, or a finished turn).
     var onChange: (() -> Void)?
     var onTurnEnded: ((AgentSession, Bool) -> Void)?
+    var nextTaskTranscriptOrder: (() -> Int?)?
+    var onTaskReplyOrderChanged: (() -> Void)?
+    private(set) var taskReplyOrder: Int?
     var onWeeklySubscriptionLimit: ((ModelProvider, Bool, WeeklySubscriptionLimit) -> Void)?
     var onForcedFollowUpReady: ((AgentSession, UUID) -> Void)?
     var onHandoffConversationReset: ((AgentSession) -> Void)?
@@ -776,18 +780,21 @@ final class AgentSession: ObservableObject, Identifiable {
         return handoff.reportedReply ?? visibleReply(in: items.suffix(from: items.index(after: index)))
     }
 
-    private func visibleReply(in turnItems: ArraySlice<ChatItem>) -> String? {
+    private func visibleReplyItems(in turnItems: ArraySlice<ChatItem>) -> LazyFilterSequence<ArraySlice<ChatItem>> {
         // Earlier segments can be narration before tools. EndConversation only closes the turn.
         let lastStep = turnItems.lastIndex { item in
             if case let .step(name, _, _, _) = item.kind { return name != "EndConversation" }
             return false
         }
         let start = lastStep.map { turnItems.index(after: $0) } ?? turnItems.startIndex
-        let reply = turnItems.suffix(from: start)
-            .filter {
-                $0.kind == .agent && $0.handoffLabel == nil && $0.handoffSender == nil && $0.handoffShare == nil
-                    && !$0.isBlankAssistantMessage
-            }
+        return turnItems.suffix(from: start).lazy.filter {
+            $0.kind == .agent && $0.handoffLabel == nil && $0.handoffSender == nil && $0.handoffShare == nil
+                && !$0.isBlankAssistantMessage
+        }
+    }
+
+    private func visibleReply(in turnItems: ArraySlice<ChatItem>) -> String? {
+        let reply = visibleReplyItems(in: turnItems)
             .map(\.text)
             .joined(separator: "\n\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1968,6 +1975,15 @@ final class AgentSession: ObservableObject, Identifiable {
     }
 
     private func applyVisible(_ event: ClaudeEvent, sandboxSessionKey: String?) {
+        defer {
+            if let onTaskReplyOrderChanged {
+                let order = visibleReplyItems(in: items[...]).first?.taskTranscriptOrder
+                if order != taskReplyOrder {
+                    taskReplyOrder = order
+                    onTaskReplyOrderChanged()
+                }
+            }
+        }
         switch event {
         case .steeringReady:
             setSteeringReady(true)
@@ -1981,7 +1997,7 @@ final class AgentSession: ObservableObject, Identifiable {
             else if let activeAccountProvider { accountSessions[activeAccountProvider] = id }
             else { sessions[harness] = id }
         case let .text(text):
-            items.append(ChatItem(id: UUID().uuidString, kind: .agent, text: text))
+            appendAssistantText(text, id: UUID().uuidString)
         case let .textDelta(id, text):
             updateText(id: id, text: text, append: true)
         case let .textSnapshot(id, text):
@@ -2016,15 +2032,32 @@ final class AgentSession: ObservableObject, Identifiable {
         let id = "\(turn)/text/\(id)"
         if let index = items.lastIndex(where: { $0.id == id }) {
             if append {
-                if !text.isEmpty { items[index].text += text }
+                if !text.isEmpty { updateAssistantText(at: index, text: items[index].text + text) }
             } else if text.isEmpty {
                 items.remove(at: index)
             } else if items[index].text != text {
-                items[index].text = text
+                updateAssistantText(at: index, text: text)
             }
         } else if !text.isEmpty {
-            items.append(ChatItem(id: id, kind: .agent, text: text))
+            appendAssistantText(text, id: id)
         }
+    }
+
+    private func appendAssistantText(_ text: String, id: String) {
+        let order = taskTranscriptOrder(for: text)
+        items.append(ChatItem(id: id, kind: .agent, text: text, taskTranscriptOrder: order))
+    }
+
+    private func updateAssistantText(at index: Int, text: String) {
+        var item = items[index]
+        item.text = text
+        if item.taskTranscriptOrder == nil { item.taskTranscriptOrder = taskTranscriptOrder(for: text) }
+        items[index] = item
+    }
+
+    private func taskTranscriptOrder(for text: String) -> Int? {
+        guard let nextTaskTranscriptOrder, !text.allSatisfy(\.isWhitespace) else { return nil }
+        return nextTaskTranscriptOrder()
     }
 
     private func finish(status: Int32, stderr: String, sandboxTurn: Bool = false, writerConflict: String? = nil,

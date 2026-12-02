@@ -27,12 +27,25 @@ public struct TaskChatMessage: Identifiable, Equatable, Codable, Sendable {
     public let author: Author
     public let text: String
     public let attachmentNames: [String]?
+    // Older transcripts are already ordered in storage and have no sequence numbers.
+    private let transcriptOrder: Int?
 
-    public init(id: UUID = UUID(), author: Author, text: String, attachmentNames: [String]? = nil) {
+    public var orderInTranscript: Int { transcriptOrder ?? 0 }
+
+    public init(id: UUID = UUID(), author: Author, text: String, attachmentNames: [String]? = nil,
+                transcriptOrder: Int? = nil) {
         self.id = id
         self.author = author
         self.text = text
         self.attachmentNames = attachmentNames
+        self.transcriptOrder = transcriptOrder
+    }
+}
+
+public extension Array where Element == TaskChatMessage {
+    mutating func insertInTranscript(_ message: TaskChatMessage) {
+        let next = lastIndex { $0.orderInTranscript <= message.orderInTranscript }.map { $0 + 1 } ?? startIndex
+        insert(message, at: next)
     }
 }
 
