@@ -101,6 +101,7 @@ private struct TaskSidebarAvatars: View {
 struct TaskChatView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var taskChats: TaskChats
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var showsComputer: Bool
     @State private var attachmentDrafts: [UUID: ComposerAttachmentDraft] = [:]
     @State private var attachmentPickerRoom: UUID?
@@ -112,6 +113,7 @@ struct TaskChatView: View {
     @State private var hidesSuggestions = false
     @State private var editing: TaskChatEditSheet?
     @State private var isTitleHovered = false
+    @State private var showsJumpToLatest = false
     @FocusState private var composerFocused: Bool
 
     fileprivate enum ScrollAnchor: Hashable {
@@ -396,6 +398,26 @@ struct TaskChatView: View {
                 .padding(.horizontal, 24).padding(.vertical, 16)
                 .frame(maxWidth: 820, alignment: .leading)
                 .frame(maxWidth: .infinity)
+                .onGeometryChange(for: Bool.self) { geometry in
+                    let space = NamedCoordinateSpace.scrollView(axis: .vertical)
+                    guard let viewport = geometry.bounds(of: space), viewport.height > 0 else { return false }
+                    return geometry.frame(in: space).maxY - viewport.height > 40
+                } action: { showsJumpToLatest = $0 }
+            }
+            .overlay(alignment: .bottom) {
+                Group {
+                    if showsJumpToLatest, let target {
+                        CircleButton(systemImage: "arrow.down", help: "Jump to latest message") {
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.88)) {
+                                proxy.scrollTo(target, anchor: .bottom)
+                            }
+                        }
+                        .accessibilityLabel("Jump to latest message")
+                        .padding(.bottom, 8)
+                        .transition(.opacity)
+                    }
+                }
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: showsJumpToLatest)
             }
             .task(id: revision) {
                 await Task.yield()
