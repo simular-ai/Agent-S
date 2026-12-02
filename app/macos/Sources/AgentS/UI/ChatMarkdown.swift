@@ -10,7 +10,6 @@ import SwiftUI
 struct ChatMarkdown: View {
     let markdown: String
     var mentionRanges: ((String) -> [Range<String.Index>])? = nil
-    var compact = false
 
     var body: some View {
         let blocks = MarkdownContent(parsing: markdown).blocks.map { $0.forChat(mentionRanges: mentionRanges) }
@@ -18,16 +17,7 @@ struct ChatMarkdown: View {
             Text(fallbackText).textSelection(.enabled)
         } else {
             formattedReply(blocks)
-                .frame(maxWidth: compact ? compactWidth(for: blocks) : nil, alignment: .leading)
         }
-    }
-
-    private func compactWidth(for blocks: [MarkdownBlock]) -> CGFloat? {
-        // The selectable text view fills its proposed width. Measure short plain text
-        // so the reply control can sit next to the text.
-        guard blocks.count == 1, case let .paragraph(inlines) = blocks[0],
-              inlines.count == 1, case let .text(text) = inlines[0], text.utf16.count <= 512 else { return nil }
-        return ceil((text as NSString).size(withAttributes: [.font: Self.theme.baseFont]).width) + 2
     }
 
     private var fallbackText: AttributedString {

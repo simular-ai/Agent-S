@@ -389,11 +389,12 @@ struct TaskChatTests {
         #expect(ranges.map { String(text[$0]) } == ["@Data Analyst", "@REVIEWER", "@lead"])
     }
 
-    @Test func keepsSenderIdentityWhenMessagesAreSaved() throws {
+    @Test func keepsSenderIdentityAndTimestampsWhenMessagesAreSaved() throws {
+        let sentAt = Date(timeIntervalSince1970: 1_700_000_000)
         let messages = [
-            TaskChatMessage(author: .user, text: "Please compare the reports."),
+            TaskChatMessage(author: .user, text: "Please compare the reports.", sentAt: sentAt),
             TaskChatMessage(author: .bot(id: analyst, name: "Data Analyst", avatarColor: 1, avatarImage: "avatar.png"),
-                            text: "The totals agree."),
+                            text: "The totals agree.", sentAt: sentAt.addingTimeInterval(60)),
             TaskChatMessage(author: .notice, text: "The task paused."),
         ]
         let saved = try JSONEncoder().encode(messages)

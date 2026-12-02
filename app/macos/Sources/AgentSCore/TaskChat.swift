@@ -26,6 +26,7 @@ public struct TaskChatMessage: Identifiable, Equatable, Codable, Sendable {
     public let id: UUID
     public let author: Author
     public let text: String
+    public let sentAt: Date?
     public let needsOpenRouterKey: Bool?
     public let isPartialReply: Bool?
     public let attachmentNames: [String]?
@@ -47,10 +48,11 @@ public struct TaskChatMessage: Identifiable, Equatable, Codable, Sendable {
     public init(id: UUID = UUID(), author: Author, text: String, attachmentNames: [String]? = nil,
                 attachmentPreviews: [Data?]? = nil, originalUserMessageID: UUID? = nil,
                 replyToMessageID: UUID? = nil, transcriptOrder: Int? = nil,
-                needsOpenRouterKey: Bool? = nil, isPartialReply: Bool? = nil) {
+                needsOpenRouterKey: Bool? = nil, isPartialReply: Bool? = nil, sentAt: Date? = nil) {
         self.id = id
         self.author = author
         self.text = text
+        self.sentAt = sentAt
         self.needsOpenRouterKey = needsOpenRouterKey
         self.isPartialReply = isPartialReply
         self.attachmentNames = attachmentNames
