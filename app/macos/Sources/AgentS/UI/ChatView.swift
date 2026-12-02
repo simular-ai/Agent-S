@@ -1472,6 +1472,7 @@ struct ChatRow: View {
                 VStack(alignment: .leading, spacing: 4) {
                     handoffAttribution
                     Text(item.text).font(.callout).foregroundStyle(isError ? Color.red : Color.secondary)
+                    if item.needsOpenRouterKey == true { OpenRouterKeyRecovery() }
                 }
                 .padding(.horizontal, 4)
             }

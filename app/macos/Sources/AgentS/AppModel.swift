@@ -1645,7 +1645,7 @@ final class AppModel: ObservableObject {
             }
         }
         if provider == .openRouter {
-            if !hasOpenRouterKey { return "Add your OpenRouter key in Settings first" }
+            if !hasOpenRouterKey { return OpenRouterAuthentication.missingKey }
             if config.openRouterModel.isEmpty { return "Choose an OpenRouter model in Settings first" }
         }
         if provider == .openAICompatible, customModelCredential(for: session)?.exists != true {

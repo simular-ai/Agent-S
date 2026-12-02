@@ -13,6 +13,8 @@ struct KeySetup: View {
     let hasKey: Bool
     let save: (String) async -> Bool
     let remove: () -> Void
+    var validate: ((String) async -> String?)? = nil
+    var onSaved: () -> Void = {}
 
     @State private var entered = ""
     @State private var status: String?
@@ -33,7 +35,7 @@ struct KeySetup: View {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     step(1)
                     VStack(alignment: .leading, spacing: 4) {
-                        Button("Get a \(service) key") { NSWorkspace.shared.open(page) }
+                        Button(service == "OpenRouter" ? "Get an OpenRouter key" : "Get a \(service) key") { NSWorkspace.shared.open(page) }
                             .buttonStyle(.borderedProminent).tint(Theme.accent)
                         Text(howTo).font(.caption).foregroundStyle(.secondary)
                     }
@@ -43,6 +45,7 @@ struct KeySetup: View {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             Button("Paste key") { paste() }
+                                .disabled(saving)
                             Text("or").font(.caption).foregroundStyle(.secondary)
                             SecureField("\(prefix)…", text: $entered).onSubmit { commit(entered) }
                             Button("Save") { commit(entered) }
@@ -71,6 +74,7 @@ struct KeySetup: View {
     }
 
     private func commit(_ key: String) {
+        guard !saving else { return }
         let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard key.hasPrefix(prefix) else {
             status = "That doesn't look like a \(service) key (they start with \(prefix))."
@@ -78,10 +82,18 @@ struct KeySetup: View {
         }
         saving = true
         Task {
-            let ok = await save(key)
-            saving = false
+            defer { saving = false }
+            if let error = await validate?(key) {
+                status = error
+                return
+            }
+            guard await save(key) else {
+                status = "Couldn’t save the key to the Keychain."
+                return
+            }
             entered = ""
-            status = ok ? nil : "Couldn't save the key to the Keychain."
+            status = nil
+            onSaved()
         }
     }
 }
@@ -100,10 +112,39 @@ extension KeySetup {
                  hasKey: BoxAccount.hasLegacyKey, save: { model.saveBoxKey($0) }, remove: { model.removeBoxKey() })
     }
 
-    static func openRouter(_ model: AppModel) -> KeySetup {
+    static func openRouter(_ model: AppModel, replacing: Bool = false,
+                           onSaved: @escaping () -> Void = {}) -> KeySetup {
         KeySetup(service: "OpenRouter", prefix: "sk-or-", page: URL(string: "https://openrouter.ai/keys")!,
                  howTo: "Sign in, click Create Key, then copy it. Setting a credit limit on it is a good idea.",
-                 hasKey: model.hasOpenRouterKey, save: { model.saveOpenRouterKey($0) }, remove: { model.removeOpenRouterKey() })
+                 hasKey: model.hasOpenRouterKey && !replacing,
+                 save: { model.saveOpenRouterKey($0) }, remove: { model.removeOpenRouterKey() },
+                 validate: replacing ? validateOpenRouterKey : nil, onSaved: onSaved)
+    }
+
+    private static func validateOpenRouterKey(_ key: String) async -> String? {
+        do {
+            _ = try await OpenRouter.keyUsage(using: key)
+            return nil
+        } catch OpenRouterKeyUsageError.rejectedKey {
+            return "OpenRouter didn’t accept this key. Check what you copied or create a new key."
+        } catch {
+            return "Couldn’t verify the key with OpenRouter. Try again."
+        }
+    }
+}
+
+struct OpenRouterKeyRecovery: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var saved = false
+
+    var body: some View {
+        if saved {
+            Label("OpenRouter key saved. Send your message again.", systemImage: "checkmark.circle.fill")
+                .font(.callout)
+                .foregroundStyle(.green)
+        } else {
+            KeySetup.openRouter(model, replacing: true) { saved = true }
+        }
     }
 }
 

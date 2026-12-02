@@ -26,6 +26,7 @@ public struct TaskChatMessage: Identifiable, Equatable, Codable, Sendable {
     public let id: UUID
     public let author: Author
     public let text: String
+    public let needsOpenRouterKey: Bool?
     public let attachmentNames: [String]?
     public let attachmentPreviews: [Data?]?
     /// The user request a bot's reply answers. Set on bot replies.
@@ -39,10 +40,12 @@ public struct TaskChatMessage: Identifiable, Equatable, Codable, Sendable {
 
     public init(id: UUID = UUID(), author: Author, text: String, attachmentNames: [String]? = nil,
                 attachmentPreviews: [Data?]? = nil, originalUserMessageID: UUID? = nil,
-                replyToMessageID: UUID? = nil, transcriptOrder: Int? = nil) {
+                replyToMessageID: UUID? = nil, transcriptOrder: Int? = nil,
+                needsOpenRouterKey: Bool? = nil) {
         self.id = id
         self.author = author
         self.text = text
+        self.needsOpenRouterKey = needsOpenRouterKey
         self.attachmentNames = attachmentNames
         self.attachmentPreviews = attachmentPreviews
         self.originalUserMessageID = originalUserMessageID

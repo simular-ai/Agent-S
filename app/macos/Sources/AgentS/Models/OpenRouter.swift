@@ -209,7 +209,7 @@ final class OpenRouterProxy: @unchecked Sendable {
             return
         }
         guard let key = OpenRouter.key() else {
-            respond(connection, status: 401, body: #"{"error":{"message":"Add your OpenRouter key in Agent S’s Settings."}}"#)
+            respondWithKeyError(connection, message: OpenRouterAuthentication.missingKey)
             return
         }
         // Only API paths under /v1; nothing else on openrouter.ai is reachable through the proxy.
@@ -257,6 +257,10 @@ final class OpenRouterProxy: @unchecked Sendable {
         do {
             let (bytes, response) = try await URLSession.shared.bytes(for: upstream)
             let http = response as? HTTPURLResponse
+            if http?.statusCode == 401 {
+                respondWithKeyError(connection, message: OpenRouterAuthentication.rejectedKey)
+                return
+            }
             if tracksUsage, let http {
                 generationID = OpenRouterUsage.generationID(http.value(forHTTPHeaderField: "X-Generation-Id"))
                 if (200..<300).contains(http.statusCode) {
@@ -330,6 +334,10 @@ final class OpenRouterProxy: @unchecked Sendable {
 
     static func chunked(_ data: Data) -> Data {
         Data(String(data.count, radix: 16).utf8) + Data("\r\n".utf8) + data + Data("\r\n".utf8)
+    }
+
+    private func respondWithKeyError(_ connection: NWConnection, message: String) {
+        respond(connection, status: 401, body: #"{"error":{"message":"\#(message)","code":401}}"#)
     }
 
     private func respond(_ connection: NWConnection, status: Int, body: String) {

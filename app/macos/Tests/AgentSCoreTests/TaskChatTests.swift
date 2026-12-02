@@ -26,6 +26,18 @@ struct TaskChatTests {
         #expect(restored.last?.originalUserMessageID != later.id)
     }
 
+    @Test func openRouterKeyRecoverySurvivesSaveAndReload() throws {
+        let notices = [
+            TaskChatMessage(author: .notice, text: "Old notice"),
+            TaskChatMessage(author: .notice, text: OpenRouterAuthentication.rejectedKey, needsOpenRouterKey: true)
+        ]
+        let data = try JSONEncoder().encode(notices)
+        let restored = try JSONDecoder().decode([TaskChatMessage].self, from: data)
+
+        #expect(restored[0].needsOpenRouterKey == nil)
+        #expect(restored[1].needsOpenRouterKey == true)
+    }
+
     @Test func replyToAMessageSurvivesSaveAndReload() throws {
         let question = TaskChatMessage(author: .user, text: "Can you check the build?")
         let answer = TaskChatMessage(author: .bot(id: lead, name: "Lead", avatarColor: nil, avatarImage: nil),
