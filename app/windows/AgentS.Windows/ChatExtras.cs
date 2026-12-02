@@ -185,7 +185,8 @@ public sealed partial class MainWindow
     {
         (string Text, string? Action)? banner = null;
         ChatAccountState? account = null;
-        if (selected is { } agent && !IsWorking(agent))
+        if (IsPrivate && PrivateComputerStarting) banner = (StartingComputerText, null);
+        else if (selected is { } agent && !IsWorking(agent))
         {
             if (agent.Target == ConversationTarget.Private)
             {

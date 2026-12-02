@@ -24,10 +24,15 @@ public sealed partial class MainWindow : Window
     private bool busy, allowClose, storageReady, closing;
     private readonly Dictionary<Conversation, AgentRow> rows = [];
     private readonly Microsoft.UI.Xaml.Data.CollectionViewSource agentGroups = new() { IsSourceGrouped = true };
-    private bool panelOpen, rebuilding, privateScreenShown, preferPrivate;
+    private bool panelOpen, rebuilding, preferPrivate;
+    private BitmapImage? privateScreenImage;
+    private bool privateScreenShown => privateScreenImage is not null;
+    private Task<byte[]>? privateScreenStart;
+    private const string StartingComputerText = "Starting computer…";
+    private bool PrivateComputerStarting => privateScreenStart is not null && !privateScreenShown;
     private HarnessUsage? usage;
-    /// <summary>Whose screen the panel's image shows: the Private computer, This PC (a pc screenshot) or a Box, by key.</summary>
-    private string screenKind = "private";
+    /// <summary>The last screenshot from This PC or a Box, kept separately from the Private desktop.</summary>
+    private (string Kind, BitmapImage Image)? otherScreen;
     private bool IsBox => selected?.Target == ConversationTarget.Box;
     /// <summary>The selected Box's state as shown ("Running", "Asleep"), or null before it's known.</summary>
     private string? boxState;
@@ -294,11 +299,13 @@ public sealed partial class MainWindow : Window
             AddAccountChoice(owner.Harness ?? PrivateHarness.AgentS);
             menu.Items.Add(new MenuFlyoutSeparator());
             menu.Items.Add(new MenuFlyoutItem { Text = "Harness", IsEnabled = false });
-            foreach (var harness in (PrivateHarness[])[.. HarnessRules.Runnable(ConversationTarget.Private), PrivateHarness.AgentS])
+            foreach (var harness in HarnessRules.Runnable(ConversationTarget.Private))
             {
-                var item = new ToggleMenuFlyoutItem { Text = harness.DisplayName(), IsChecked = (owner.Harness ?? PrivateHarness.AgentS) == harness };
+                var item = new ToggleMenuFlyoutItem { Text = harness.DisplayName(), IsChecked = owner.Harness == harness,
+                    IsEnabled = !IsWorking(owner) };
                 item.Click += async (_, _) =>
                 {
+                    if (IsWorking(owner)) return;
                     owner.Harness = harness;
                     if (!ModelProviders.Choices(harness).Contains(owner.Provider)) owner.Provider = ModelProvider.Ollama;
                     Row(owner).Refresh(); UpdateBadges(); Controls(); await Persist();
@@ -361,17 +368,18 @@ public sealed partial class MainWindow : Window
         UpdateStatusBanner();
 
         // Computer header and actions.
-        ScreenButton.IsEnabled = IsPrivate ? !busy && PrivateComputer.IsConfigured : !busy && CurrentComputer is not null;
+        bool privateActionsAvailable = !busy && privateScreenStart is null && PrivateComputer.IsConfigured;
+        ScreenButton.IsEnabled = IsPrivate ? privateActionsAvailable : !busy && CurrentComputer is not null;
         ScreenButtonIcon.Glyph = IsPrivate ? "" : "";
         ToolTipService.SetToolTip(ScreenButton, IsPrivate ? "Refresh screen" : "Open in browser");
         WakeButton.Text = IsPrivate ? "Stop computer" : "Wake computer";
-        WakeButton.IsEnabled = !busy && (IsPrivate ? PrivateComputer.IsConfigured : CurrentComputer?.CanWake == true);
+        WakeButton.IsEnabled = IsPrivate ? privateActionsAvailable : !busy && CurrentComputer?.CanWake == true;
         RefreshButton.Text = IsPrivate ? "Reset computer" : "Refresh computers";
-        RefreshButton.IsEnabled = !busy && (IsPrivate ? PrivateComputer.IsConfigured : client is not null);
+        RefreshButton.IsEnabled = IsPrivate ? privateActionsAvailable : !busy && client is not null;
         MoreButton.IsEnabled = selected is not null;
         ComputerName.Text = selected is null ? "No computer" : IsPrivate ? "Private computer" : CurrentComputer?.Name ?? "Sai computer";
         bool online = IsPrivate ? privateScreenShown : CurrentComputer?.Online == true;
-        ComputerState.Text = selected is null ? "" : computerBusy ? "Working…" : IsPrivate
+        ComputerState.Text = selected is null ? "" : IsPrivate && PrivateComputerStarting ? StartingComputerText : computerBusy ? "Working…" : IsPrivate
             ? PrivateComputer.IsConfigured ? privateScreenShown ? "Running on this PC" : "Off · starts with the next task" : "Not set up"
             : CurrentComputer?.Availability ?? (client is null ? "Connect Sai in Accounts" : "Unavailable");
         StatusDot.Fill = new Microsoft.UI.Xaml.Media.SolidColorBrush(online || computerBusy
@@ -405,8 +413,11 @@ public sealed partial class MainWindow : Window
 
     private void UpdatePlaceholder()
     {
-        bool showImage = ScreenKindFor(selected) is { } kind && kind == screenKind && PrivateScreen.Source is not null
-            && (!IsBox || (boxState == "Running" && Secrets.ReadBox() is not null));
+        var image = IsPrivate ? privateScreenImage
+            : otherScreen is { } screen && screen.Kind == ScreenKindFor(selected)
+                && (!IsBox || (boxState == "Running" && Secrets.ReadBox() is not null)) ? screen.Image : null;
+        if (PrivateScreen.Source != image) PrivateScreen.Source = image;
+        bool showImage = image is not null;
         bool showLive = !IsPrivate && !IsThisPc && !IsBox && liveViewUri is not null && CurrentComputer?.Online == true;
         PrivateScreen.Visibility = showImage ? Visibility.Visible : Visibility.Collapsed;
         LiveViewHost.Visibility = showLive ? Visibility.Visible : Visibility.Collapsed;
@@ -429,6 +440,8 @@ public sealed partial class MainWindow : Window
         }
         if (IsPrivate)
         {
+            if (PrivateComputerStarting)
+            { PlaceholderTitle.Text = StartingComputerText; PlaceholderText.Text = ""; return; }
             if (!PrivateComputer.IsConfigured)
             { PlaceholderTitle.Text = "Set up this PC"; PlaceholderText.Text = "A one-time setup creates the private Linux computer."; PlaceholderAction.Content = "Set up"; }
             else
@@ -483,12 +496,36 @@ public sealed partial class MainWindow : Window
 
     private async Task StartPrivateScreen()
     {
-        await UsePrivateComputer(async computer =>
+        if (busy || privateScreenStart is not null) return;
+        if (turns.Values.Any(t => t.Owner.Target == ConversationTarget.Private))
+        { Show("Wait for the current turn to finish, or stop it first."); return; }
+
+        Notice.IsOpen = false;
+        var start = privateScreenStart = Task.Run(async () =>
         {
+            var computer = new PrivateComputer();
             await computer.Start(CancellationToken.None);
-            await ShowPrivateScreen(await computer.Capture(CancellationToken.None));
+            return await computer.Capture(CancellationToken.None);
         });
+        Controls();
+        try
+        {
+            var screenshot = await start;
+            if (!windowClosed) await ShowPrivateScreen(screenshot);
+        }
+        catch (Exception error)
+        {
+            if (!windowClosed) Error(error);
+        }
+        finally
+        {
+            privateScreenStart = null;
+            if (!windowClosed) Controls();
+        }
     }
+
+    private static Task StartPrivateForTurn(PrivateComputer computer, Task? pendingStart, CancellationToken token) =>
+        pendingStart?.WaitAsync(token) ?? Task.Run(() => computer.Start(token), token);
 
     /// <summary>Shows the selected computer: a live Sai page in the panel, or the latest private screenshot.</summary>
     private async Task UpdateScreen()
@@ -570,7 +607,7 @@ public sealed partial class MainWindow : Window
         if (IsBox) { await RefreshBoxScreen(); return; }
         if (!IsPrivate) { await Refresh(); await UpdateScreen(); return; }
         bool privateBusy = turns.Values.Any(t => t.Owner.Target == ConversationTarget.Private);
-        if (busy || privateBusy) { if (privateBusy) Show("Wait for the Private computer's turn to finish, or stop it first."); return; }
+        if (busy || privateScreenStart is not null || privateBusy) { if (privateBusy) Show("Wait for the Private computer's turn to finish, or stop it first."); return; }
         var dialog = Dialog("Reset the Private computer?",
             "This erases guest changes since setup. Conversation history on Windows is kept.", "Reset computer");
         if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
@@ -579,7 +616,7 @@ public sealed partial class MainWindow : Window
             await computer.Reset();
             foreach (var key in chatAccounts.Keys.Where(key => key.Target == ConversationTarget.Private).ToArray())
                 chatAccounts.Remove(key);
-            PrivateScreen.Source = null; privateScreenShown = false;
+            privateScreenImage = null;
             // Harness sessions lived in the guest that was just erased.
             foreach (var conversation in conversations.Where(c => c.Target == ConversationTarget.Private))
             {
@@ -595,6 +632,7 @@ public sealed partial class MainWindow : Window
     {
         if (busy || !storageReady) return;
         bool privateReady = PrivateComputer.IsConfigured, loadingCloud = false;
+        bool privateAvailable = !privateReady || HarnessRunner.Supported;
         // Setup is app-wide: it may already be running from an earlier New agent, and it keeps going after this closes.
         bool setupRunning = PrivateSetupRunning;
         var wslState = WslComputer.Readiness.Ready;
@@ -614,7 +652,8 @@ public sealed partial class MainWindow : Window
         // Prefer whatever works on this PC right now: a set-up Private computer, else a connected Sai account.
         bool startCloud = preferCloud || (!preferPrivate && !privateReady && client is not null);
         preferPrivate = preferCloud = false;
-        var name = new TextBox { Header = "Name", Text = Suggested(startCloud ? CloudMode : PrivateMode), MaxLength = 100 };
+        int initialMode = preferPc ? PcMode : startCloud ? CloudMode : privateAvailable ? PrivateMode : PcMode;
+        var name = new TextBox { Header = "Name", Text = Suggested(initialMode), MaxLength = 100 };
 
         RadioButton Option(string id, string title, string detail)
         {
@@ -626,7 +665,9 @@ public sealed partial class MainWindow : Window
             return option;
         }
         var privateOption = Option("TargetPrivate", "Private · Linux computer on this PC",
-            "Works in a private Linux computer on this PC, with a model on this PC or from OpenRouter.");
+            privateAvailable ? "Works in a private Linux computer on this PC, with a model on this PC or from OpenRouter."
+                : "New Private agents require a WSL computer.");
+        privateOption.IsEnabled = privateAvailable;
         var pcOption = Option("TargetThisPc", "This PC · your apps and files",
             "Works on this PC itself. It asks you before every action, and you can stop it any time.");
         var cloudOption = Option("TargetCloud", "Cloud · Sai computer",
@@ -635,7 +676,7 @@ public sealed partial class MainWindow : Window
             "Works on your Simular Box, a cloud Ubuntu desktop. Claude Code, Codex or DeepSeek drives it from this PC.");
         var target = new RadioButtons { Header = "Where should it work?" };
         target.Items.Add(privateOption); target.Items.Add(pcOption); target.Items.Add(cloudOption); target.Items.Add(boxOption);
-        target.SelectedIndex = preferPc ? PcMode : startCloud ? CloudMode : PrivateMode;
+        target.SelectedIndex = initialMode;
         preferPc = false;
 
         // ---- This PC: one checklist, one button ----
@@ -695,8 +736,7 @@ public sealed partial class MainWindow : Window
             Description = "Runs on this PC through Ollama.",
         };
         Id(localModel, "PrivateModel");
-        // Like macOS: Claude Code, Codex or DeepSeek run inside the Private computer; Agent S is the built-in loop.
-        PrivateHarness[] harnessChoices = HarnessRunner.Supported || !privateReady ? [.. HarnessRules.Runnable(ConversationTarget.Private), PrivateHarness.AgentS] : [PrivateHarness.AgentS];
+        var harnessChoices = HarnessRules.Runnable(ConversationTarget.Private);
         var localHarness = new ComboBox
         {
             Header = "Harness", HorizontalAlignment = HorizontalAlignment.Stretch, Visibility = Visibility.Collapsed,
@@ -1532,6 +1572,8 @@ public sealed partial class MainWindow : Window
         bool pc = owner.Target == ConversationTarget.ThisPc;
         bool onBox = owner.Target == ConversationTarget.Box;
         bool succeeded = false;
+        // A turn can share the manual start even after the UI clears its startup state.
+        var pendingPrivateStart = local ? privateScreenStart : null;
         var history = owner.Entries.Where(entry => entry.Role is "You" or "Agent").TakeLast(12)
             .Select(entry => new PrivateMessage(entry.Role == "You" ? "user" : "assistant", entry.Text)).ToArray();
         var current = new AgentTurn(owner);
@@ -1560,6 +1602,7 @@ public sealed partial class MainWindow : Window
             if (allowed && local && staged is not null)
             {
                 if (!HarnessRunner.Supported) throw new PrivateComputerException("Attachments need the WSL Private computer.");
+                if (pendingPrivateStart is not null) await pendingPrivateStart.WaitAsync(cancellation.Token);
                 prompt = await ChatAttachments.Prompt(App.Core, message, await WslComputer.CopyIn(staged.Files, cancellation.Token), cancellation.Token);
             }
             if (!allowed)
@@ -1576,7 +1619,7 @@ public sealed partial class MainWindow : Window
             else if (local && (owner.Harness ?? PrivateHarness.AgentS) is var harness && harness.RunsInComputer())
             {
                 if (!panelOpen && owner == selected) TogglePanel(this, new RoutedEventArgs());
-                await RunHarness(owner, harness, prompt, cancellation.Token);
+                await RunHarness(owner, harness, prompt, pendingPrivateStart, cancellation.Token);
             }
             else if (local)
             {
@@ -1584,7 +1627,7 @@ public sealed partial class MainWindow : Window
                 using var agent = new LocalAgent();
                 if (!panelOpen && owner == selected) TogglePanel(this, new RoutedEventArgs());
                 Controls();
-                await computer.Start(cancellation.Token);
+                await StartPrivateForTurn(computer, pendingPrivateStart, cancellation.Token);
                 // OpenRouter goes through the app's key-holding proxy (ZDR applies); Ollama stays on this PC.
                 IAsyncEnumerable<PrivateEvent> turn;
                 if (owner.Provider == ModelProvider.OpenRouter)
@@ -1815,17 +1858,20 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>One Claude Code, Codex or DeepSeek turn inside the Private computer, as on macOS.</summary>
-    private async Task RunHarness(Conversation owner, PrivateHarness harness, string message, CancellationToken token)
+    private async Task RunHarness(Conversation owner, PrivateHarness harness, string message, Task? pendingStart, CancellationToken token)
     {
         var timing = new TurnTiming();
         if (!HarnessRunner.Supported)
-            throw new PrivateComputerException($"{harness.DisplayName()} needs the WSL Private computer. Choose Agent S (built-in) in the model menu.");
+            throw new PrivateComputerException($"{harness.DisplayName()} needs the WSL Private computer.");
         var model = owner.ModelId ?? "gemma4";
         var computer = new PrivateComputer();
         var status = new ChatEntry { Role = "Activity", Text = "Starting the Private computer…" };
         Add(owner, status);
-        await computer.Start(token);
-        try { await ShowPrivateScreen(await computer.Capture(token)); } catch (PrivateComputerException) { }
+        await StartPrivateForTurn(computer, pendingStart, token);
+        if (pendingStart is null)
+        {
+            try { await ShowPrivateScreen(await computer.Capture(token)); } catch (PrivateComputerException) { }
+        }
         status.Text = $"Getting {harness.DisplayName()} ready…"; Change(status);
         await HarnessRunner.EnsureInstalled(new Progress<string>(line =>
         {
@@ -1994,7 +2040,7 @@ public sealed partial class MainWindow : Window
             await UsePrivateComputer(async computer =>
             {
                 await computer.Stop();
-                PrivateScreen.Source = null; privateScreenShown = false;
+                privateScreenImage = null;
             });
             return;
         }
@@ -2006,7 +2052,8 @@ public sealed partial class MainWindow : Window
     }
     private async Task UsePrivateComputer(Func<PrivateComputer, Task> use)
     {
-        if (busy || turns.Values.Any(t => t.Owner.Target == ConversationTarget.Private)) { if (!busy) Show("Wait for the current turn to finish, or stop it first."); return; }
+        if (busy || privateScreenStart is not null) return;
+        if (turns.Values.Any(t => t.Owner.Target == ConversationTarget.Private)) { Show("Wait for the current turn to finish, or stop it first."); return; }
         busy = true; Controls();
         try { await use(new PrivateComputer()); Notice.IsOpen = false; }
         catch (Exception error) { Error(error); }
@@ -2015,8 +2062,6 @@ public sealed partial class MainWindow : Window
 
     private async Task ShowPrivateScreen(byte[] png, string kind = "private")
     {
-        bool fromPc = kind != "private";
-        screenKind = kind;
         using var stream = new InMemoryRandomAccessStream();
         using (var writer = new DataWriter(stream))
         {
@@ -2027,8 +2072,9 @@ public sealed partial class MainWindow : Window
         stream.Seek(0);
         var image = new BitmapImage();
         await image.SetSourceAsync(stream);
-        PrivateScreen.Source = image;
-        if (!fromPc) privateScreenShown = true;
+        if (windowClosed) return;
+        if (kind == "private") privateScreenImage = image;
+        else otherScreen = (kind, image);
         Controls();
     }
 

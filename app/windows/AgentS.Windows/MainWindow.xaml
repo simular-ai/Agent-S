@@ -273,7 +273,11 @@
                 <ToggleButton x:Name="TakeOverButton" Style="{StaticResource CircleToggleButton}" Click="ToggleTakeOver" Visibility="Collapsed"
                               AutomationProperties.AutomationId="TakeOverButton" AutomationProperties.Name="Take over the private computer"
                               ToolTipService.ToolTip="Control the private computer with your keyboard and mouse">
-                  <FontIcon Glyph="&#xE7C9;" FontSize="14" />
+                  <Viewbox Width="17" Height="17">
+                    <Path Data="M 7,13 V 5 A 1.5,1.5 0 0 1 10,5 V 10 V 3 A 1.5,1.5 0 0 1 13,3 V 10 V 5 A 1.5,1.5 0 0 1 16,5 V 11 V 8 A 1.5,1.5 0 0 1 19,8 V 15 C 19,19 17,22 13,22 H 11 C 8,22 7,21 5,18 L 2.5,14 A 1.5,1.5 0 0 1 5,12.5 L 7,15 Z"
+                          Stroke="{Binding Foreground, ElementName=TakeOverButton}" StrokeThickness="1.6"
+                          StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                  </Viewbox>
                 </ToggleButton>
                 <Button x:Name="MaximizeButton" Style="{StaticResource CircleButton}" Click="ToggleMaximized"
                         AutomationProperties.AutomationId="MaximizeButton" AutomationProperties.Name="Fill the window with the computer"

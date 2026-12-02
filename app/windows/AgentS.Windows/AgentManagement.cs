@@ -195,13 +195,10 @@ public sealed partial class MainWindow
         form.Children.Add(new TextBlock { Text = "Model", Style = (Style)Application.Current.Resources["SectionLabel"] });
         ComboBox? harness = null, provider = null, ollamaModel = null, saiComputer = null, saiModel = null;
         ComboBox? openRouterModel = null;
-        PrivateHarness[] harnesses = agent.Target switch
-        {
-            ConversationTarget.Private when HarnessRunner.Supported || !PrivateComputer.IsConfigured => [.. HarnessRules.Runnable(agent.Target), PrivateHarness.AgentS],
-            ConversationTarget.Private => [PrivateHarness.AgentS],
-            _ => HarnessRules.Runnable(agent.Target),
-        };
-        PrivateHarness SelectedHarness() => harnesses[Math.Max(0, harness?.SelectedIndex ?? -1)];
+        bool needsWsl = agent.Target == ConversationTarget.Private && PrivateComputer.IsConfigured && !HarnessRunner.Supported;
+        var harnesses = needsWsl ? [] : HarnessRules.Runnable(agent.Target);
+        var currentHarness = agent.Target == ConversationTarget.Private ? agent.Harness ?? PrivateHarness.AgentS : agent.ThisPcHarness;
+        PrivateHarness? SelectedHarness() => harness is { SelectedIndex: >= 0 } ? harnesses[harness.SelectedIndex] : null;
         PrivateHarness? ProviderHarness() => agent.Target == ConversationTarget.Box ? null : SelectedHarness();
         TextBox? boxName = null;
         OllamaModelPanel? panel = null;
@@ -216,9 +213,10 @@ public sealed partial class MainWindow
         else
         {
             harness = new ComboBox { Header = "Harness", HorizontalAlignment = HorizontalAlignment.Stretch, ItemsSource = harnesses.Select(h => h.DisplayName()).ToArray(),
-                SelectedIndex = Math.Max(0, Array.IndexOf(harnesses, agent.Target == ConversationTarget.ThisPc ? agent.ThisPcHarness
-                    : agent.Harness ?? (agent.Target == ConversationTarget.Private ? PrivateHarness.AgentS : PrivateHarness.ClaudeCode))),
+                SelectedIndex = Array.IndexOf(harnesses, currentHarness), PlaceholderText = "Choose a replacement harness",
                 IsEnabled = harnesses.Length > 1 };
+            if (needsWsl) form.Children.Add(Muted("Switching harnesses requires a WSL Private computer."));
+            else if (currentHarness == PrivateHarness.AgentS) form.Children.Add(Muted("Choose a harness to switch this agent. Its chat history is kept."));
             provider = new ComboBox { Header = "Provider", HorizontalAlignment = HorizontalAlignment.Stretch };
             SetProviderChoices(provider, ProviderHarness(), agent.Provider);
             var account = new HarnessAccountPanel(sandbox: agent.Target == ConversationTarget.Private);
@@ -256,7 +254,8 @@ public sealed partial class MainWindow
             };
             ollamaModel.SelectionChanged += async (_, _) => { if (models.SelectedItem is string m) await panel.Use(m); };
             ShowProvider();
-            form.Children.Add(harness); form.Children.Add(provider); form.Children.Add(ollamaPart); form.Children.Add(openRouterPart); form.Children.Add(account);
+            if (!needsWsl) form.Children.Add(harness);
+            form.Children.Add(provider); form.Children.Add(ollamaPart); form.Children.Add(openRouterPart); form.Children.Add(account);
             if (agent.Target == ConversationTarget.Box)
             {
                 boxName = new TextBox { Header = "Box", Text = agent.BoxName ?? "", PlaceholderText = "Your default box" };
@@ -278,9 +277,9 @@ public sealed partial class MainWindow
         if (name.Text.Trim() is { Length: > 0 } chosenName) agent.Name = chosenName;
         if (saiComputer?.SelectedItem is Computer computer && computer.Id != agent.ComputerId) { agent.ComputerId = computer.Id; agent.SessionId = null; agent.AutoApprove = null; }
         if (saiModel?.SelectedItem is SaiModel model) agent.ModelId = model.Id;
-        if (harness is not null && provider is not null && !isRunning)
+        if (provider is not null && !isRunning)
         {
-            agent.Harness = SelectedHarness();
+            if (SelectedHarness() is { } replacement) agent.Harness = replacement;
             var selection = SelectedProvider(provider);
             if (selection.UsesAccount())
             { agent.Provider = selection; agent.ModelId = null; }
