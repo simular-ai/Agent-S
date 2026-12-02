@@ -813,19 +813,12 @@ private struct TaskChatMessageRow: View {
     private var content: some View {
         switch message.author {
         case .user:
-            messageRow(name: LocalChatUserAvatar.displayName, avatar: LocalChatUserAvatar(size: avatarSize)) {
-                if !message.text.isEmpty {
-                    UserPromptBubble(prompt: message.text, mentionRanges: mentionRanges, embedded: true)
-                }
-                ChatMessageAttachments(names: message.attachmentNames ?? [], previews: message.attachmentPreviews)
-            }
+            userRow
         case let .bot(id, name, avatarColor, avatarImage):
             let platform = model.agents.first { $0.id == id }.map { model.computerPlatform(for: $0.config) }
-            messageRow(name: name, avatar: AgentAvatar(name: name, avatarImage: avatarImage,
-                                                       avatarColor: avatarColor, size: avatarSize),
-                       platform: platform) {
-                ChatMarkdown(markdown: message.text, mentionRanges: mentionRanges)
-            }
+            agentRow(name: name, avatar: AgentAvatar(name: name, avatarImage: avatarImage,
+                                                     avatarColor: avatarColor, size: avatarSize),
+                     platform: platform)
         case .notice:
             VStack(alignment: .leading, spacing: 6) {
                 Text(verbatim: message.text).font(.callout).foregroundStyle(.secondary)
@@ -835,9 +828,38 @@ private struct TaskChatMessageRow: View {
         }
     }
 
-    private func messageRow<Content: View>(name: String, avatar: some View,
-                                           platform: AgentComputerPlatform? = nil,
-                                           @ViewBuilder body: () -> Content) -> some View {
+    private var userRow: some View {
+        let hasBubble = quote != nil || !message.text.isEmpty
+        return HStack(alignment: .top, spacing: avatarSpacing) {
+            Spacer(minLength: 24)
+            replyButton.padding(.top, hasBubble ? 5 : 0)
+            VStack(alignment: .trailing, spacing: 4) {
+                if hasBubble {
+                    let shape = RoundedRectangle(cornerRadius: 20)
+                    VStack(alignment: .leading, spacing: 4) {
+                        if let quote {
+                            TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal, onBlack: true)
+                        }
+                        if !message.text.isEmpty {
+                            UserPromptBubble(prompt: message.text, mentionRanges: mentionRanges, embedded: true)
+                        }
+                    }
+                    .multilineTextAlignment(.leading)
+                    .foregroundStyle(.white)
+                    .tint(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(.black, in: shape)
+                    .overlay {
+                        shape.strokeBorder(.white.opacity(0.15)).allowsHitTesting(false)
+                    }
+                }
+                ChatMessageAttachments(names: message.attachmentNames ?? [], previews: message.attachmentPreviews)
+            }
+        }
+    }
+
+    private func agentRow(name: String, avatar: AgentAvatar, platform: AgentComputerPlatform?) -> some View {
         HStack(alignment: .top, spacing: avatarSpacing) {
             avatar.padding(.top, 8).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 5) {
@@ -860,12 +882,10 @@ private struct TaskChatMessageRow: View {
                 if let quote {
                     TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal)
                 }
-                body()
+                ChatMarkdown(markdown: message.text, mentionRanges: mentionRanges)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, messageInset).padding(.vertical, 8)
-            .background(message.author == .user ? Theme.bubble : .clear,
-                        in: RoundedRectangle(cornerRadius: 10))
         }
     }
 
@@ -888,9 +908,10 @@ private struct TaskChatMessageRow: View {
 private struct TaskChatReplyQuote: View {
     let message: TaskChatMessage
     let revealOriginal: (UUID) -> Void
+    var onBlack = false
 
     var body: some View {
-        let excerpt = TaskChatQuoteExcerpt(message: message)
+        let excerpt = TaskChatQuoteExcerpt(message: message, onBlack: onBlack)
         Button {
             revealOriginal(message.id)
         } label: {
@@ -906,12 +927,14 @@ private struct TaskChatReplyQuote: View {
 }
 
 private struct TaskChatQuoteExcerpt: View {
+    private static let accountName = NSFullUserName().trimmingCharacters(in: .whitespacesAndNewlines)
     let message: TaskChatMessage
     var inComposer = false
+    var onBlack = false
 
     var speaker: String {
         switch message.author {
-        case .user: LocalChatUserAvatar.displayName
+        case .user: Self.accountName.isEmpty ? String(localized: "You") : Self.accountName
         case let .bot(_, name, _, _): name
         case .notice: "Notice"
         }
@@ -942,6 +965,10 @@ private struct TaskChatQuoteExcerpt: View {
             }
         } else {
             let sender = Text(verbatim: speaker).bold()
+            let excerpt = Text(verbatim: preview)
+            let styledExcerpt = onBlack
+                ? excerpt.foregroundStyle(.white.opacity(0.75))
+                : excerpt.foregroundStyle(.secondary)
             HStack(spacing: 6) {
                 Image(systemName: "arrowshape.turn.up.left")
                     .accessibilityHidden(true)
@@ -949,7 +976,7 @@ private struct TaskChatQuoteExcerpt: View {
                     if preview.isEmpty {
                         sender
                     } else {
-                        Text("\(sender) · \(Text(verbatim: preview).foregroundStyle(.secondary))")
+                        Text("\(sender) · \(styledExcerpt)")
                     }
                 }
                 .lineLimit(1)

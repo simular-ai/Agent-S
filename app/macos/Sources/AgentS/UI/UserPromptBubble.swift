@@ -34,7 +34,7 @@ struct UserPromptBubble: View {
                     }
                 }
                 .textSelection(.enabled)
-                .foregroundStyle(incoming || neutral || embedded ? Color.primary : Theme.onAccent)
+                .foregroundStyle(embedded ? Color.white : incoming || neutral ? Color.primary : Theme.onAccent)
                 .padding(.horizontal, embedded ? 0 : incoming ? 14 : 16)
                 .padding(.vertical, embedded ? 0 : incoming ? 8 : 10)
                 .frame(maxWidth: incoming && showsActions ? .infinity : nil, alignment: .leading)
