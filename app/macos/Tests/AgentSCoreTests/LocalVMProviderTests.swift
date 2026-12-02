@@ -80,7 +80,7 @@ struct LocalVMProviderTests {
                                              model: "unused-model", ollamaURL: "http://127.0.0.1:11435",
                                              provider: .codexAccount, apiKey: "unused-token")
         #expect(!environment.isEmpty)
-        #expect(shell.contains(environment + "DISPLAY=:0 codex exec --json"))
+        #expect(shell.contains(environment + "DISPLAY=:0 exec node -e"))
         #expect(shell.contains("developer_instructions="))
         #expect(shell.contains(#"-c 'model_provider="openai"' -c 'forced_login_method="chatgpt"'"#))
         #expect(shell.contains(#"-c 'cli_auth_credentials_store="file"'"#))
@@ -88,6 +88,6 @@ struct LocalVMProviderTests {
         #expect(!shell.contains("AGENT_S_PROXY_KEY="))
         #expect(!shell.contains("unused-model"))
         #expect(!shell.contains("unused-token"))
-        #expect(shell.hasSuffix(resumes ? "resume 'session-id' -- '--help' </dev/null" : "-- '--help' </dev/null"))
+        #expect(shell.contains(resumes ? " -- 'session-id' '--help' app-server" : " -- '' '--help' app-server"))
     }
 }

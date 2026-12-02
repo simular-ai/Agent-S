@@ -359,7 +359,7 @@ final class AgentSession: ObservableObject, Identifiable {
     private var process: Process?
     private var activeAccountProvider: ModelProvider?
     private var submitSteering: ((String) async throws -> Void)?
-    private var deepSeekSteering: DeepSeekSteering?
+    private var sandboxSteering: SandboxSteering?
     private var memoryStore: AgentMemoryStore?
     private var memoryLoaded = false
     private var memoryTurn: MemoryTurn?
@@ -394,7 +394,7 @@ final class AgentSession: ObservableObject, Identifiable {
 
     var supportsSteering: Bool {
         // Keep unrelated follow-ups queued while a reply is being prepared for another agent.
-        activeHandoffTurn == nil && (config.harness == .deepSeek || (config.harness == .codex && !config.usesLocalComputer))
+        activeHandoffTurn == nil && (config.harness == .deepSeek || config.harness == .codex)
     }
 
     struct ChatItemRequest: Equatable {
@@ -865,7 +865,7 @@ final class AgentSession: ObservableObject, Identifiable {
                 guard self.turn == turnID else { return }
                 // An unacknowledged message might have arrived. Keep it queued for an explicit retry.
                 self.pauseQueuedFollowUps()
-                if self.deepSeekSteering?.isClosed == true { self.setSteeringReady(false) }
+                if self.sandboxSteering?.isClosed == true { self.setSteeringReady(false) }
                 if !(error is CancellationError) {
                     self.notice("Couldn’t confirm steering. \(error.localizedDescription)", isError: true)
                     self.onChange?()
@@ -884,8 +884,8 @@ final class AgentSession: ObservableObject, Identifiable {
         setSteeringReady(false)
         // The steering task still owns acknowledgement even after the transport closes.
         submitSteering = nil
-        deepSeekSteering?.close()
-        deepSeekSteering = nil
+        sandboxSteering?.close()
+        sandboxSteering = nil
     }
 
     private struct BoxApprovalTarget: Equatable {
@@ -985,7 +985,7 @@ final class AgentSession: ObservableObject, Identifiable {
                        acceptsImages: Bool, guestImages: [DeepSeekGuestImage]) {
         guard isRunning else { return } // stopped while the screen was being read
         let sessionKey = SandboxSessions.key(harness: harness, provider: provider)
-        let steering = harness == .deepSeek ? DeepSeekSteering() : nil
+        let steering = harness == .deepSeek || harness == .codex ? SandboxSteering() : nil
         let resume = resumeOnRoute(activeMemoryRoute, legacy: sandboxSessions[sessionKey])
         let guestTurn = SandboxCodexTurn(agentID: config.id, harness: harness)
         let command = harness.remoteShell(prompt: prompt, resume: resume, model: model, ollamaURL: ollamaURL,
@@ -1005,7 +1005,7 @@ final class AgentSession: ObservableObject, Identifiable {
         do {
             let (process, output) = try shell.stream(launch, on: ip, tunnel: tunnel, standardInput: steering?.input)
             self.process = process
-            deepSeekSteering = steering
+            sandboxSteering = steering
             submitSteering = steering.map { $0.send }
             read(output, harness: harness, turnID: turn, inApp: false, sandboxSessionKey: sessionKey,
                  stopSandboxTurn: stopGuestTurn)
@@ -1647,7 +1647,7 @@ final class AgentSession: ObservableObject, Identifiable {
 
     private func runHostedTurn(_ prompt: String, harness: Harness, stop: @escaping () -> Void,
                                waitUntilStopped: @escaping () async -> Bool,
-                               steer: ((String) async throws -> Void)? = nil, deepSeekInput: DeepSeekSteering? = nil,
+                               steer: ((String) async throws -> Void)? = nil,
                                memoryRoute: AgentMemoryRoute?,
                                verifyRoute: ((AgentMemoryRoute) async -> AgentMemoryRoute)? = nil,
                                run: @escaping (String, String?, @escaping (ClaudeEvent) -> Void) async throws -> Void) {
@@ -1660,7 +1660,6 @@ final class AgentSession: ObservableObject, Identifiable {
             return self.config.computer != .box || !self.hasUnfinishedToolSteps
         }
         submitSteering = steer
-        deepSeekSteering = deepSeekInput
         let item = beginTurnMessage(prompt, memoryRoute: memoryRoute)
         isRunning = true
         self.harness = harness
@@ -1980,7 +1979,9 @@ final class AgentSession: ObservableObject, Identifiable {
         case .steeringReady:
             setSteeringReady(true)
         case let .steeringResult(id, accepted):
-            deepSeekSteering?.acknowledge(id: id, accepted: accepted)
+            sandboxSteering?.acknowledge(id: id, accepted: accepted)
+        case let .steeringUnconfirmed(id):
+            sandboxSteering?.markUnconfirmed(id: id)
         case .userInputReceived, .weeklySubscriptionLimit:
             break
         case let .started(id, _):

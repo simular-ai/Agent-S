@@ -6,11 +6,11 @@ enum SteeringDeliveryError: Error {
     case notDelivered
 }
 
-/// The input side of one headless DeepSeek turn. Delivery is confirmed by the harness.
+/// The input side of one sandbox turn. Delivery is confirmed by the harness.
 @MainActor
-final class DeepSeekSteering {
+final class SandboxSteering {
     let input = Pipe()
-    private let writes = DispatchQueue(label: "agent-s.deepseek-input")
+    private let writes = DispatchQueue(label: "agent-s.sandbox-steering")
     private var pending: (id: String, reply: CheckedContinuation<Void, Error>)?
     private(set) var isClosed = false
 
@@ -43,6 +43,16 @@ final class DeepSeekSteering {
         pending = nil
         if accepted { request.reply.resume() }
         else { request.reply.resume(throwing: SteeringDeliveryError.notDelivered) }
+    }
+
+    func markUnconfirmed(id: String) {
+        guard let request = pending, request.id == id else { return }
+        pending = nil
+        request.reply.resume(throwing: DeliveryUnconfirmed())
+    }
+
+    private struct DeliveryUnconfirmed: LocalizedError {
+        var errorDescription: String? { "The sandbox didn’t acknowledge the message." }
     }
 
     func close() {

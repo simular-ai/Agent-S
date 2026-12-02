@@ -188,13 +188,11 @@ public struct CodexCommand: Equatable, Sendable {
         self.modelLimits = modelLimits
     }
 
-    /// Ollama uses Codex's built-in --oss provider. Hosted models use a Responses-API provider at
-    /// the tunnel, where the Mac's proxy applies the upstream key.
     var providerOptions: [String] {
         let name = provider == .openRouter ? "OpenRouter" : provider.displayName
         return switch provider {
         case .ollama:
-            ["--oss", "--local-provider", "ollama"]
+            ["-c", quote(#"model_provider="ollama""#)]
         case .openRouter, .openAICompatible:
             ["-c", quote("model_provider=\"saige\""),
              "-c", quote(#"model_providers.saige={name="\#(name) via Agent S",base_url="http://127.0.0.1:\#(guestPort)/v1",env_key="AGENT_S_PROXY_KEY",wire_api="responses"}"#)]
@@ -209,9 +207,13 @@ public struct CodexCommand: Equatable, Sendable {
     public var remoteShell: String {
         guard provider != .claudeAccount else { return "" }
         let usesAccount = provider == .codexAccount
-        var options = ["--json"] + providerOptions
+        // Keep web search disabled so the agent uses the guest's browser.
+        var options = ["app-server", "--listen", "stdio://", "-c", quote("web_search=\"disabled\"")] + providerOptions
         if !usesAccount {
-            options += ["-m", quote(model)]
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.withoutEscapingSlashes]
+            let encoded = try! encoder.encode(model)
+            options += ["-c", quote("model=" + String(decoding: encoded, as: UTF8.self))]
             if let context = modelLimits?.knownContextTokens {
                 options += ["-c", quote("model_context_window=\(context)")]
             }
@@ -219,24 +221,12 @@ public struct CodexCommand: Equatable, Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes]
         let instructions = try! encoder.encode(AgentInstructions.text(for: .codex))
-        options += [
-            "-c", quote("developer_instructions=" + String(decoding: instructions, as: UTF8.self)),
-            // Codex's web search goes to Ollama's cloud in --oss mode (needs an Ollama account) and
-            // tempts the model to answer from search instead of the screen.
-            "-c", quote("web_search=\"disabled\""),
-            // The guest is the sandbox; Codex's own sandbox would also block the X display.
-            "--dangerously-bypass-approvals-and-sandbox",
-            "--skip-git-repo-check",
-        ]
-        // Options go before `resume`: `codex exec resume` rejects them after it.
-        var codex = ["codex", "exec"] + options
-        if let resume { codex += ["resume", quote(resume)] }
-        if usesAccount { codex.append("--") }
-        codex.append(quote(prompt))
-        let ossEndpoint = provider == .ollama ? "CODEX_OSS_BASE_URL=http://127.0.0.1:\(guestPort)/v1 " : ""
-        let environment = usesAccount ? SandboxAccount.profileEnvironment(for: provider) + "DISPLAY=:0 "
+        options += ["-c", quote("developer_instructions=" + String(decoding: instructions, as: UTF8.self))]
+        var environment = usesAccount ? SandboxAccount.profileEnvironment(for: provider) + "DISPLAY=:0 "
             : "DISPLAY=:0 AGENT_S_PROXY_KEY=\(quote(apiKey)) "
-        return "cd ~/work && " + environment + ossEndpoint + codex.joined(separator: " ") + " </dev/null"
+        if provider == .ollama { environment += "CODEX_OSS_BASE_URL=http://127.0.0.1:\(guestPort)/v1 " }
+        let bridge = ["exec", "node", "-e", quote(SandboxCodexBridge.source), "--", quote(resume ?? ""), quote(prompt)]
+        return "cd ~/work && " + environment + (bridge + options).joined(separator: " ")
     }
 
     public func quote(_ value: String) -> String {
@@ -244,7 +234,7 @@ public struct CodexCommand: Equatable, Sendable {
     }
 }
 
-/// Parses `codex exec --json` output (one event per line) into the chat's events.
+/// Parses the sandbox Codex bridge’s newline-delimited events.
 public enum CodexStream {
     public static func parse(line: String) -> [ClaudeEvent] {
         guard let data = line.data(using: .utf8),
@@ -253,6 +243,14 @@ public enum CodexStream {
         else { return [] }
 
         switch type {
+        case "agent_s_steer_ready":
+            return [.steeringReady]
+        case "agent_s_steer_result":
+            guard let id = object["id"] as? String, let accepted = object["accepted"] as? Bool else { return [] }
+            return [.steeringResult(id: id, accepted: accepted)]
+        case "agent_s_steer_unconfirmed":
+            guard let id = object["id"] as? String else { return [] }
+            return [.steeringUnconfirmed(id: id)]
         case "thread.started":
             guard let id = object["thread_id"] as? String else { return [] }
             return [.started(sessionId: id, model: nil)]
