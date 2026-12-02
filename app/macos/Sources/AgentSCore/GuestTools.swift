@@ -8,6 +8,7 @@ import Foundation
 public enum GuestTools {
     public static let uiPath = "/usr/local/bin/ui"
     public static let uiScriptPath = "/usr/local/lib/sai/ui.ts"
+    static let desktopLeasePath = "/usr/local/lib/sai/desktop-lease"
     static let desktopLauncherPath = "/usr/local/lib/sai/launch-desktop-app"
 
     /// `/usr/local/bin/ui`: sets up the display and accessibility bus, then runs a verb.
@@ -22,6 +23,15 @@ public enum GuestTools {
 #   ui type <ref> <text> [--enter] type into a text field (replacing its text)
 #   ui key <keys...>               press keys, e.g. ui key ctrl+l   ui key Return
 #   ui screenshot                  save a half-size screenshot and print its path
+#   ui release                     let another turn use the desktop
+export DISPLAY="${DISPLAY:-:0}"
+exec \#(desktopLeasePath) "$@"
+"""#
+
+    static let uiActionPath = "/usr/local/lib/sai/ui-action"
+
+    static let uiAction = #"""
+#!/bin/bash
 if [ "${1:-}" = launch ]; then
   shift
   exec \#(desktopLauncherPath) "$@"
@@ -42,16 +52,17 @@ dbus-send --session --dest=org.a11y.Bus /org/a11y/bus org.freedesktop.DBus.Prope
 
 case "$1" in
   open)
-    # One browser for both tools: web opens Chromium with its debugging port and accessibility on.
     shift
-    exec web open "$@"
+    AGENT_S_BROWSER_AGENT= AGENT_S_BROWSER_FOREGROUND=1 exec web open "$@"
     ;;
   key)
     shift
     xdotool key "$@" && echo "Pressed $*."
     ;;
   screenshot)
-    scrot -o -t 50 /home/sai/work/screen.png && echo /home/sai/work/screen-thumb.png
+    capture="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/agent-s-desktop/${AGENT_S_DESKTOP_TURN:-manual}"
+    mkdir -p "$capture" || exit 1
+    scrot -o -t 50 "$capture/screen.png" && echo "$capture/screen-thumb.png"
     ;;
   *)
     # `simulang run` would take --flags as its own; hand them to the script as plain words.
@@ -60,6 +71,73 @@ case "$1" in
     simulang run /usr/local/lib/sai/ui.ts "${args[@]}" 2> >(grep -v -e OPENROUTER -e '^\[info\]' >&2)
     ;;
 esac
+"""#
+
+    /// Serialize desktop commands and reserve focus briefly across inspection and input calls.
+    static let desktopLease = #"""
+#!/bin/bash
+umask 077
+state="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/agent-s-desktop"
+mkdir -p "$state" || exit 1
+turn="${AGENT_S_DESKTOP_TURN:-}"
+if [[ ${1:-} == release ]]; then
+  exec flock --close -w 2 "$state/lock" "$0" --locked release
+fi
+if [[ ${1:-} != --locked ]]; then
+  deadline=$((SECONDS + 45))
+  while (( SECONDS < deadline )); do
+    flock --close -w 5 -E 75 "$state/lock" "$0" --locked "$@"
+    result=$?
+    if (( result != 75 )); then exit "$result"; fi
+    sleep 0.2
+  done
+  echo "The shared desktop is busy. Try again." >&2
+  exit 1
+fi
+shift
+verb="${1:-tree}"
+
+read -r owner expires window 2>/dev/null < "$state/lease" || :
+if [[ $verb == release ]]; then
+  if [[ -n $turn && $turn == "$owner" ]]; then : > "$state/lease"; fi
+  exit 0
+fi
+
+# Use monotonic time so a clock change cannot extend a desktop reservation.
+read -r now _ < /proc/uptime
+now=${now%%.*}
+if [[ -n $owner ]] && (( now < expires )); then
+  [[ $turn == "$owner" ]] || exit 75
+else
+  owner=
+  window=
+fi
+
+case "$verb" in
+  click|type|key)
+    if [[ -n $turn ]]; then
+      focused=$(xdotool getactivewindow 2>/dev/null) || focused=
+      if [[ -z $window || $window != "$focused" ]]; then
+        echo "Desktop focus is no longer reserved for this view. Run ui tree or ui screenshot again." >&2
+        exit 1
+      fi
+    fi
+    ;;
+esac
+
+/usr/bin/timeout --kill-after=2s 45s \#(uiActionPath) "$@"
+result=$?
+if [[ -n $turn && $result == 0 ]]; then
+  case "$verb" in
+    tree|screenshot) window=$(xdotool getactivewindow 2>/dev/null) || window= ;;
+    *) window= ;;
+  esac
+  read -r now _ < /proc/uptime
+  printf '%s %s %s\n' "$turn" "$((${now%%.*} + 20))" "$window" > "$state/lease"
+else
+  : > "$state/lease"
+fi
+exit "$result"
 """#
 
     /// The simulang script behind `ui tree`, `ui click` and `ui type`.
@@ -239,6 +317,8 @@ printf 'Requested launch of %s. Use ui tree or ui screenshot to check the deskto
     public static let webPath = "/usr/local/bin/web"
     public static let webScriptPath = "/usr/local/lib/sai/web.mjs"
     private static let browserServiceName = "agent-s-browser.service"
+    private static let backgroundBrowserServiceName = "agent-s-browser@"
+    private static let backgroundBrowserLauncherPath = "/usr/local/lib/sai/start-background-browser"
     private static let browserLauncherPath = "/usr/local/lib/sai/start-browser"
     /// Pinned so every computer runs the same browser driver.
     public static let playwrightVersion = "1.65.1"
@@ -269,6 +349,24 @@ exec /usr/bin/chromium --no-first-run --start-maximized \
   about:blank
 """#
 
+    static let backgroundBrowserService = """
+        [Unit]
+        Description=Agent S background Chromium (%i)
+        [Service]
+        Type=exec
+        ExecStart=\(backgroundBrowserLauncherPath) %i
+        """
+
+    static let backgroundBrowserLauncher = #"""
+#!/bin/bash
+umask 077
+profile="$HOME/.agent-s/browsers/$1"
+mkdir -p "$profile" || exit 1
+# Chromium writes the chosen loopback port to DevToolsActivePort.
+exec /usr/bin/chromium --headless --no-first-run --user-data-dir="$profile" \
+  --remote-debugging-port=0 --remote-debugging-address=127.0.0.1 about:blank
+"""#
+
     /// `/usr/local/bin/web`: the agent's browser, like box's browser tools. Drives the computer's
     /// Chromium through its debugging port (on the computer's loopback only) with Playwright.
     public static let web = #"""
@@ -280,8 +378,34 @@ exec /usr/bin/chromium --no-first-run --start-maximized \
 #   web type <ref> <text> [--enter]  fill a text field, optionally press Enter
 #   web read                         the page's visible text
 #   web key <key> | web back | web scroll [down|up] | web tabs
+service='\#(browserServiceName)'
+port_file=
+if [[ -n ${AGENT_S_BROWSER_AGENT:-} ]]; then
+  if [[ ! $AGENT_S_BROWSER_AGENT =~ ^[a-f0-9-]{36}$ ]]; then
+    echo "Invalid sandbox browser agent." >&2
+    exit 1
+  fi
+  service="\#(backgroundBrowserServiceName)${AGENT_S_BROWSER_AGENT}.service"
+  port_file="$HOME/.agent-s/browsers/$AGENT_S_BROWSER_AGENT/DevToolsActivePort"
+fi
+
 browser_ready() {
-  curl -fs --max-time 0.5 http://127.0.0.1:9222/json/version >/dev/null 2>&1
+  local port=9222 endpoint=
+  if [[ -n $port_file ]]; then
+    local -a debugger
+    mapfile -t debugger 2>/dev/null < "$port_file" || return 1
+    port=${debugger[0]}
+    endpoint=${debugger[1]}
+    [[ $port =~ ^[0-9]{1,5}$ && $endpoint == /devtools/browser/* ]] || return 1
+  fi
+  AGENT_S_BROWSER_URL="http://127.0.0.1:$port"
+  if [[ -n $endpoint ]]; then
+    # Check the browser ID as well as the port in case a stopped browser's port was reused.
+    curl -fs --max-time 0.5 "$AGENT_S_BROWSER_URL/json/version" | grep -Fq "$endpoint" || return 1
+  else
+    curl -fs --max-time 0.5 "$AGENT_S_BROWSER_URL/json/version" >/dev/null 2>&1 || return 1
+  fi
+  export AGENT_S_BROWSER_URL
 }
 
 wait_for_browser() {
@@ -295,11 +419,11 @@ wait_for_browser() {
 if ! browser_ready; then
   export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
   if [ "${1:-}" = open ]; then
-    if ! systemctl --user start \#(browserServiceName); then
+    if ! systemctl --user start "$service"; then
       echo "Couldn't start the browser on the computer." >&2
       exit 1
     fi
-  elif ! systemctl --user is-active --quiet \#(browserServiceName); then
+  elif ! systemctl --user is-active --quiet "$service"; then
     echo "The browser is not open. Run web open <url> first (for example: web open https://example.com)." >&2
     exit 1
   fi
@@ -328,7 +452,7 @@ exec node /usr/local/lib/sai/web.mjs "${args[@]}"
 // Refs come from the latest snapshot of the page; take a new one after the page changes.
 import { chromium } from '/usr/local/lib/sai/node_modules/playwright-core/index.mjs'
 
-const CDP = 'http://127.0.0.1:9222'
+const CDP = process.env.AGENT_S_BROWSER_URL ?? 'http://127.0.0.1:9222'
 const [command = 'snapshot', ...args] = process.argv.slice(2)
 const flag = (name) => args.includes('+' + name)
 const words = args.filter((a) => !a.startsWith('+'))
@@ -346,7 +470,7 @@ async function connect() {
   }
 }
 
-// The tab the user sees: the last one that isn't a devtools or blank background page.
+// The last working tab in the selected browser.
 function currentPage(browser) {
   const pages = browser.contexts().flatMap((c) => c.pages()).filter((p) => !p.url().startsWith('devtools://'))
   return pages.at(-1)
@@ -409,8 +533,9 @@ async function main() {
     const browser = await connect()
     const page = currentPage(browser) ?? (await browser.contexts()[0].newPage())
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch((e) => fail(`Could not open ${url}: ${e.message}`))
+    if (process.env.AGENT_S_BROWSER_FOREGROUND === '1') await page.bringToFront()
     await settle(page)
-    console.log(`${await where(page)}. Run web snapshot to see the page.`)
+    console.log(`${await where(page)}. ${process.env.AGENT_S_BROWSER_FOREGROUND === '1' ? 'Run ui tree to inspect the window.' : 'Run web snapshot to see the page.'}`)
     return
   }
 
@@ -491,12 +616,36 @@ main().then(() => process.exit(0), (e) => fail(e.message ?? String(e)))
         }
         return [
             put(ui, uiPath, "755"), put(uiScript, uiScriptPath, "644"),
+            put(uiAction, uiActionPath, "755"), put(desktopLease, desktopLeasePath, "755"),
             put(desktopLauncher, desktopLauncherPath, "755"),
             put(web, webPath, "755"), put(webScript, webScriptPath, "644"),
             put(browserLauncher, browserLauncherPath, "755"),
             put(browserService, "/etc/systemd/user/\(browserServiceName)", "644"),
+            put(backgroundBrowserLauncher, backgroundBrowserLauncherPath, "755"),
+            put(backgroundBrowserService, "/etc/systemd/user/\(backgroundBrowserServiceName).service", "644"),
+            installStreamingPlugin,
+            migrateWorkspaceInstructions,
             #"XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" systemctl --user daemon-reload"#,
         ].joined(separator: " && ")
+    }
+
+    private static var installStreamingPlugin: String {
+        let data = Data(DeepSeekStreamingPlugin.source.utf8).base64EncodedString()
+        return "mkdir -p ~/.dsh && echo \(data) | base64 -d > ~/.dsh/\(DeepSeekStreamingPlugin.filename)"
+    }
+
+    private static var migrateWorkspaceInstructions: String {
+        let quotes = [Harness.codex, .deepSeek].map { harness in
+            let instructions = AgentInstructions.baseText(for: harness, sharedSandbox: false)
+            return "'" + instructions.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        }
+        return #"""
+        if [[ -f ~/work/AGENTS.md && ! -L ~/work/AGENTS.md ]] &&
+           { cmp -s ~/work/AGENTS.md <(printf '%s\n' \#(quotes[0])) ||
+             cmp -s ~/work/AGENTS.md <(printf '%s\n' \#(quotes[1])); }; then
+          mkdir -p ~/.agent-s && mv -n ~/work/AGENTS.md ~/.agent-s/workspace-instructions.backup
+        fi
+        """#
     }
 
     public static let installTimeoutSeconds = 300

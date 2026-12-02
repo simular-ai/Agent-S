@@ -37,7 +37,7 @@ public enum Harness: String, CaseIterable, Identifiable, Codable, Sendable {
     public func remoteShell(prompt: String, resume: String?, model: String, ollamaURL: String,
                             provider: ModelProvider = .ollama, apiKey: String? = nil, allowsSteering: Bool = false,
                             modelLimits: ModelTokenLimits? = nil, acceptsImages: Bool = false,
-                            guestImages: [DeepSeekGuestImage] = []) -> String {
+                            guestImages: [DeepSeekGuestImage] = [], agentID: UUID? = nil) -> String {
         let mode = AgentLocation.linuxVM.mode(for: provider)
         guard ModelProvider.allowed(in: mode, harness: self, computer: nil).contains(provider) else { return "" }
         let guestPort = URLComponents(string: ollamaURL)?.port.flatMap { UInt16(exactly: $0) } ?? 11434
@@ -51,7 +51,8 @@ public enum Harness: String, CaseIterable, Identifiable, Codable, Sendable {
         case .deepSeek:
             DeepSeekCommand(prompt: prompt, resume: resume, model: model, provider: provider,
                             apiKey: apiKey, guestPort: guestPort, allowsSteering: allowsSteering,
-                            modelLimits: modelLimits, acceptsImages: acceptsImages, guestImages: guestImages).remoteShell
+                            modelLimits: modelLimits, acceptsImages: acceptsImages, guestImages: guestImages,
+                            agentID: agentID).remoteShell
         case .sai:
             "" // not a shell: AgentSession calls the Sai API instead
         }
@@ -82,6 +83,10 @@ public enum AgentInstructions {
     }
 
     public static func text(for harness: Harness) -> String {
+        baseText(for: harness, sharedSandbox: true)
+    }
+
+    static func baseText(for harness: Harness, sharedSandbox: Bool) -> String {
         let look = switch harness {
         case .claudeCode: "open that file with the Read tool (not Bash)"
         case .codex: "open that file with the view_image tool"
@@ -103,6 +108,14 @@ public enum AgentInstructions {
         let describeActions = harness == .deepSeek || harness == .claudeCode
             ? "\n\nWhen a tool accepts a description, include one. \(actionDescription)"
             : ""
+        let desktopGuidance = sharedSandbox ? """
+
+        The web command uses your own background browser. For websites that need the user's
+        interaction on the visible desktop, run ui open <url> and continue with the ui commands.
+        The desktop is shared. Start with ui tree or ui screenshot before clicking, typing, or
+        pressing keys. If control expired, inspect again. Run ui release when finished with the
+        desktop, before returning to background work, or before asking the user to take over.
+        """ : ""
         return """
         You are Sai. You control a real Linux computer with a screen (1440x900, Chromium browser). \
         You CAN see and use this screen: do not say you are command-line only. Do the user's task on \
@@ -148,13 +161,12 @@ public enum AgentInstructions {
 
         Never ask the user to type a password or username in the chat. When a sign-in form needs \
         credentials, click into its first field, then tell the user: "Use Take over to sign in. The \
-        Passwords menu in the Computer panel can help you find the login. Tell me when I can continue." and stop.
+        Passwords menu in the Computer panel can help you find the login. Tell me when I can continue." and stop.\(desktopGuidance)
         """
     }
 }
 
-/// The command that runs one Codex turn inside the guest, over SSH. Codex reads the instructions
-/// from AGENTS.md in its working directory, so the turn writes them first.
+/// The command that runs one Codex turn inside the guest, over SSH.
 public struct CodexCommand: Equatable, Sendable {
     public var prompt: String
     public var resume: String?
@@ -204,7 +216,11 @@ public struct CodexCommand: Equatable, Sendable {
                 options += ["-c", quote("model_context_window=\(context)")]
             }
         }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        let instructions = try! encoder.encode(AgentInstructions.text(for: .codex))
         options += [
+            "-c", quote("developer_instructions=" + String(decoding: instructions, as: UTF8.self)),
             // Codex's web search goes to Ollama's cloud in --oss mode (needs an Ollama account) and
             // tempts the model to answer from search instead of the screen.
             "-c", quote("web_search=\"disabled\""),
@@ -217,10 +233,10 @@ public struct CodexCommand: Equatable, Sendable {
         if let resume { codex += ["resume", quote(resume)] }
         if usesAccount { codex.append("--") }
         codex.append(quote(prompt))
+        let ossEndpoint = provider == .ollama ? "CODEX_OSS_BASE_URL=http://127.0.0.1:\(guestPort)/v1 " : ""
         let environment = usesAccount ? SandboxAccount.profileEnvironment(for: provider) + "DISPLAY=:0 "
             : "DISPLAY=:0 AGENT_S_PROXY_KEY=\(quote(apiKey)) "
-        return "cd ~/work && printf '%s\\n' \(quote(AgentInstructions.text(for: .codex))) > AGENTS.md && "
-            + environment + codex.joined(separator: " ") + " </dev/null"
+        return "cd ~/work && " + environment + ossEndpoint + codex.joined(separator: " ") + " </dev/null"
     }
 
     public func quote(_ value: String) -> String {

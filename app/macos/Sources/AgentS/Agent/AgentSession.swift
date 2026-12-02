@@ -919,7 +919,7 @@ final class AgentSession: ObservableObject, Identifiable {
     /// `screen` describes what is on the computer's screen right now; it is put in front of the
     /// message (not shown in the chat) so the agent never answers from an out-of-date picture.
     func send(_ prompt: String, harness: Harness, shell: GuestShell, ip: String, model: String, ollamaURL: String,
-              provider: ModelProvider, apiKey: String?, tunnelTo: UInt16?, memoryRoute: AgentMemoryRoute? = nil,
+              provider: ModelProvider, apiKey: String?, tunnel: GuestShell.ModelTunnel?, memoryRoute: AgentMemoryRoute? = nil,
               verifyRoute: ((AgentMemoryRoute) async -> AgentMemoryRoute)? = nil,
               resolveModelLimits: (() async -> ModelTokenLimits?)? = nil,
               resolveImageInput: (() async -> Bool)? = nil,
@@ -975,34 +975,35 @@ final class AgentSession: ObservableObject, Identifiable {
             let promptForModel = modelPrompt(for: item, attachmentPaths: paths)
             let message = screen.map { "[\($0)]\n\n\(promptForModel)" } ?? promptForModel
             start(message, harness: harness, shell: shell, ip: ip, model: model, ollamaURL: ollamaURL,
-                  provider: provider, apiKey: apiKey, tunnelTo: tunnelTo, modelLimits: limits,
+                  provider: provider, apiKey: apiKey, tunnel: tunnel, modelLimits: limits,
                   acceptsImages: acceptsImages, guestImages: guestImages)
         }
     }
 
     private func start(_ prompt: String, harness: Harness, shell: GuestShell, ip: String, model: String, ollamaURL: String,
-                       provider: ModelProvider, apiKey: String?, tunnelTo: UInt16?, modelLimits: ModelTokenLimits?,
+                       provider: ModelProvider, apiKey: String?, tunnel: GuestShell.ModelTunnel?, modelLimits: ModelTokenLimits?,
                        acceptsImages: Bool, guestImages: [DeepSeekGuestImage]) {
         guard isRunning else { return } // stopped while the screen was being read
         let sessionKey = SandboxSessions.key(harness: harness, provider: provider)
         let steering = harness == .deepSeek ? DeepSeekSteering() : nil
         let resume = resumeOnRoute(activeMemoryRoute, legacy: sandboxSessions[sessionKey])
+        let guestTurn = SandboxCodexTurn(agentID: config.id, harness: harness)
         let command = harness.remoteShell(prompt: prompt, resume: resume, model: model, ollamaURL: ollamaURL,
                                           provider: provider, apiKey: apiKey, allowsSteering: steering != nil,
-                                          modelLimits: modelLimits, acceptsImages: acceptsImages, guestImages: guestImages)
+                                          modelLimits: modelLimits, acceptsImages: acceptsImages, guestImages: guestImages,
+                                          agentID: modelCredentialID)
         guard !command.isEmpty else {
             notice("This harness and provider combination is unavailable in the sandbox.", isError: true)
             finishMemoryTurn(success: false)
             completeTurn(success: false)
             return
         }
-        let guestTurn = SandboxCodexTurn(agentID: config.id, harness: harness)
-        let launch = guestTurn.launchCommand(command)
+        let launch = guestTurn.launchCommand(command, browserAgentID: modelCredentialID)
         let stopGuestTurn: () async -> Bool = {
             (try? await shell.run(guestTurn.stopCommand, on: ip, timeout: 35)) != nil
         }
         do {
-            let (process, output) = try shell.stream(launch, on: ip, tunnelTo: tunnelTo, standardInput: steering?.input)
+            let (process, output) = try shell.stream(launch, on: ip, tunnel: tunnel, standardInput: steering?.input)
             self.process = process
             deepSeekSteering = steering
             submitSteering = steering.map { $0.send }
@@ -1481,7 +1482,7 @@ final class AgentSession: ObservableObject, Identifiable {
 
     private func read(_ output: TurnProcessOutput, harness: Harness, turnID: String, inApp: Bool,
                       sandboxSessionKey: String? = nil, stopSandboxTurn: (() async -> Bool)? = nil) {
-        // The sandbox lease still needs settling if the user deletes its source agent.
+        // Guest cleanup still needs verification if the user deletes its source agent.
         Task { @MainActor [weak self, sandboxSession = inApp ? nil : self] in
             var claude = ClaudeStream()
             var deepSeek = DeepSeekStream()

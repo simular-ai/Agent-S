@@ -145,8 +145,8 @@ public enum TaskComputerID: Hashable, Sendable {
     }
 
     public func conflicts(with other: Self) -> Bool {
-        // On This Mac, the desktop tool owns the lock while a screen operation runs.
-        self != .thisMac && sharesDesktop(with: other)
+        // Local desktop tools coordinate foreground access during the turn.
+        self != .thisMac && self != .sandbox && sharesDesktop(with: other)
     }
 
     public func sharesDesktop(with other: Self) -> Bool {

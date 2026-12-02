@@ -164,7 +164,7 @@ struct ContextView: View {
         if model.provider == .codexAccount || model.privacy == .thisMac && model.harness == .deepSeek {
             return "Agent S tools and approvals"
         }
-        if model.harness == .codex { return "AGENTS.md, written before each turn" }
+        if model.harness == .codex || model.harness == .deepSeek { return "Harness instructions" }
         return "System prompt (replaces Claude Code's default)"
     }
 

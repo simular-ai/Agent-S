@@ -20,8 +20,9 @@ public struct SandboxCodexTurn: Sendable {
     }
 
     /// Stop any older instance, then stream exactly one invocation under this agent's service.
-    public func launchCommand(_ command: String) -> String {
-        #"""
+    public func launchCommand(_ command: String, browserAgentID: UUID? = nil) -> String {
+        let browserAgentID = browserAgentID?.uuidString.lowercased() ?? ""
+        return #"""
         \#(setup)
         if [ -f "$cancelled" ]; then
           lifecycle_failure 'The \#(harness.displayName) turn was stopped before it started.'
@@ -41,6 +42,7 @@ public struct SandboxCodexTurn: Sendable {
         sudo -n /usr/bin/systemd-run --system --quiet --wait --pipe --collect --expand-environment=no \
           --uid="$uid" --gid="$gid" --working-directory="$HOME" \
           --setenv="HOME=$HOME" --setenv="PATH=$PATH" --setenv="XDG_RUNTIME_DIR=$runtime" \
+          --setenv="AGENT_S_BROWSER_AGENT=\#(browserAgentID)" --setenv="AGENT_S_DESKTOP_TURN=\#(turnID.uuidString.lowercased())" \
           --service-type=exec --property=KillMode=control-group --property=TimeoutStopSec=10s \
           --property=UnsetEnvironment=DBUS_SESSION_BUS_ADDRESS \
           --property='ExecStopPost=-/bin/sh -c "if [ \"$$SERVICE_RESULT\" = oom-kill ]; then echo; echo \#(SandboxTurnFailure.outOfMemoryMarker); fi >&2"' \
@@ -56,7 +58,10 @@ public struct SandboxCodexTurn: Sendable {
         done
         flock -u 9
         exec 9>&-
-        wait "$runner"
+        status=0
+        wait "$runner" || status=$?
+        release_desktop
+        exit "$status"
         """#
     }
 
@@ -68,6 +73,7 @@ public struct SandboxCodexTurn: Sendable {
         touch -- "$cancelled" || lifecycle_failure 'Could not mark the \#(harness.displayName) turn as stopped.'
         owner=$(current_owner) || lifecycle_failure 'Could not inspect the \#(harness.displayName) turn service.'
         if [ "$owner" = "$description" ]; then stop_unit; fi
+        release_desktop
         """#
     }
 
@@ -89,6 +95,9 @@ public struct SandboxCodexTurn: Sendable {
             *'LoadState='*) printf '%s\n' "$properties" | sed -n 's/^Description=//p' ;;
             *) return 1 ;;
           esac
+        }
+        release_desktop() {
+          AGENT_S_DESKTOP_TURN='\#(turnID.uuidString.lowercased())' ui release >/dev/null 2>&1 || :
         }
         stop_unit() {
           if ! sudo -n /usr/bin/systemctl --system stop "$unit"; then

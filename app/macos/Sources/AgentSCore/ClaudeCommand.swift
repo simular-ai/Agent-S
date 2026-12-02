@@ -80,8 +80,7 @@ public struct ClaudeCommand: Equatable, Sendable {
         }
         if let resume { args += ["--resume", quote(resume)] }
         if usesAccount { args += ["--", quote(prompt)] }
-        // Codex's AGENTS.md (from a Codex turn) would add stale instructions; this prompt is the whole brief.
-        return "cd ~/work && rm -f AGENTS.md && " + SandboxAccount.profileEnvironment(for: provider)
+        return "cd ~/work && " + SandboxAccount.profileEnvironment(for: provider)
             + (env + args).joined(separator: " ")
     }
 

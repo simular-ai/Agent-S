@@ -64,7 +64,7 @@ struct DeepSeekStreamingTests {
         let path = "./" + DeepSeekStreamingPlugin.filename
         let guest = DeepSeekCommand(prompt: "Hello", resume: nil, model: "gemma4")
         #expect(guest.patch.contains("name: " + path))
-        #expect(guest.remoteShell.contains("> ~/.dsh/" + DeepSeekStreamingPlugin.filename))
+        #expect(GuestTools.installScriptsCommand.contains("> ~/.dsh/" + DeepSeekStreamingPlugin.filename))
         #expect(DeepSeekBoxProfile.patch.contains("name: " + path))
     }
 
