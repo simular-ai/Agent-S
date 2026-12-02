@@ -831,10 +831,11 @@ private struct TaskChatMessageRow: View {
                             AgentComputerBadge(platform: model.computerPlatform(for: session.config))
                         }
                     }
+                    if let quote {
+                        TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal)
+                    }
                     HStack(alignment: .top, spacing: 6) {
-                        TaskChatAgentReply(text: message.text, mentionRanges: mentionRanges, quote: quote,
-                                           revealOriginal: revealOriginal)
-                            .frame(maxWidth: 620, alignment: .leading)
+                        ChatMarkdown(markdown: message.text, mentionRanges: mentionRanges, compact: true)
                         replyButton
                     }
                 }
