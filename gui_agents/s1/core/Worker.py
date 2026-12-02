@@ -229,7 +229,12 @@ class Worker(BaseModule):
         )
         plan_code = common_utils.sanitize_code(plan_code)
         plan_code = common_utils.extract_first_agent_function(plan_code)
-        exec_code = dispatch_agent_action(agent, plan_code)
+        try:
+            exec_code = dispatch_agent_action(agent, plan_code)
+        except Exception as e:
+            logger.error("Error in parsing plan code: %s", e)
+            plan_code = "agent.wait(1.0)"
+            exec_code = dispatch_agent_action(agent, plan_code)
 
         # If agent selects an element that was out of range, it should not be executed just send a WAIT command.
         # TODO: should provide this as code feedback to the agent?

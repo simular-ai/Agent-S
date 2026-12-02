@@ -62,3 +62,39 @@ def test_real_grounding_args_cannot_inject_code():
     out = dispatch_agent_action(aci, "agent.switch_applications(\"x'); print(1); ('\")")
     names = {n.id for n in ast.walk(ast.parse(out)) if isinstance(n, ast.Name)}
     assert "print" not in names
+
+
+@pytest.mark.parametrize(
+    "code, expected",
+    [
+        ("agent.hotkey(None)", False),
+        ("agent.hotkey(['ctrl', 'c'])", True),
+        ('agent.hotkey("ctrl")', False),
+        ('agent.scroll("pane", clicks="3")', True),  # int("3") is what grounding does
+        ('agent.scroll("pane", clicks="abc")', False),
+        ("agent.wait(None)", False),
+        ('agent.wait("1.5")', True),
+        ('agent.type(text="a", enter="yes")', False),
+        ("agent.type(element_description=None, text='a')", True),
+    ],
+)
+def test_validator_checks_argument_types(code, expected):
+    agent = OSWorldACI.__new__(OSWorldACI)
+    assert _valid_action_signature(agent, code) is expected
+
+
+@pytest.mark.parametrize(
+    "response, expected",
+    [
+        ('```python\nagent.type(text="""a\nb""")\n```', True),
+        ('```python\nagent.click(\n    "btn",\n    num_clicks=2,\n)\n```', True),
+        ('```python\nagent.click("a")\nagent.click("b")\n```', False),
+        ('```python\nagent.click("a"); agent.click("b")\n```', False),
+        ("```python\nx = 1\n```", False),
+        ('```python\nagent.click("a"\n```', False),
+    ],
+)
+def test_single_action_check_uses_ast(response, expected):
+    from gui_agents.s3.utils.formatters import single_action_check
+
+    assert single_action_check(response) is expected
