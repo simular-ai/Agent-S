@@ -461,10 +461,12 @@ final class TaskChats: ObservableObject {
 
     private func makeMessage(author: TaskChatMessage.Author, text: String, attachmentNames: [String]? = nil,
                              attachmentPreviews: [Data?]? = nil, originalUserMessageID: UUID? = nil,
-                             replyToMessageID: UUID? = nil, transcriptOrder: Int? = nil) -> TaskChatMessage {
+                             replyToMessageID: UUID? = nil, transcriptOrder: Int? = nil,
+                             needsOpenRouterKey: Bool? = nil) -> TaskChatMessage {
         TaskChatMessage(author: author, text: text, attachmentNames: attachmentNames,
                         attachmentPreviews: attachmentPreviews, originalUserMessageID: originalUserMessageID,
-                        replyToMessageID: replyToMessageID, transcriptOrder: transcriptOrder ?? nextTranscriptOrder())
+                        replyToMessageID: replyToMessageID, transcriptOrder: transcriptOrder ?? nextTranscriptOrder(),
+                        needsOpenRouterKey: needsOpenRouterKey)
     }
 
     func busyOffers(in roomID: UUID) -> [TaskChatBusyOffer] {
@@ -748,7 +750,8 @@ final class TaskChats: ObservableObject {
             case let .unavailable(message):
                 model.releaseTaskRunResources(session)
                 running.removeAll { $0.run.session === session }
-                skip(request, note: "\(run.displayName) couldn’t start. \(message)")
+                skip(request, note: "\(run.displayName) couldn’t start. \(message)",
+                     needsOpenRouterKey: message == OpenRouterAuthentication.missingKey)
             }
         }
         if waitingReasons != waiting { waitingReasons = waiting }
@@ -832,13 +835,14 @@ final class TaskChats: ObservableObject {
         rounds[request.rootID]?.scheduledReplies[botID, default: 0] += 1
     }
 
-    private func skip(_ request: Request, note: String) {
+    private func skip(_ request: Request, note: String, needsOpenRouterKey: Bool = false) {
         responderSelections.removeValue(forKey: request.id)?.cancel()
         queue.removeAll { $0.id == request.id }
         if let index = rooms.firstIndex(where: { $0.id == request.taskID }) {
             var updated = rooms
             updated[index].unfinishedRuns = max(0, updated[index].unfinishedRuns - 1)
-            updated[index].messages.append(makeMessage(author: .notice, text: note))
+            updated[index].messages.append(makeMessage(author: .notice, text: note,
+                                                        needsOpenRouterKey: needsOpenRouterKey ? true : nil))
             persistResult(updated)
         }
         closeRoundIfFinished(request.rootID)
@@ -896,11 +900,13 @@ final class TaskChats: ObservableObject {
                     rooms = updated
                 }
             } else {
+                let failure = canceled || success ? nil : session.taskFailure
                 let reason = if canceled { "stopped." }
                     else if success { "finished without a reply." }
-                    else { "couldn’t finish. \(session.taskFailure ?? "")" }
+                    else { "couldn’t finish. \(failure?.text ?? "")" }
                 updated[index].messages.append(makeMessage(author: .notice,
-                    text: "\(active.displayName) \(reason)".trimmingCharacters(in: .whitespaces)))
+                    text: "\(active.displayName) \(reason)".trimmingCharacters(in: .whitespaces),
+                    needsOpenRouterKey: failure?.needsOpenRouterKey))
                 persistResult(updated)
             }
         }

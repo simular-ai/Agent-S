@@ -22,6 +22,14 @@ class Model(http.server.BaseHTTPRequestHandler):
         replied = [i for i, m in enumerate(messages) if m['role'] == 'assistant']
         recent = messages[replied[-1] + 1:] if replied else messages
         text = json.dumps([m.get('content') for m in recent if m['role'] == 'user'])
+        if 'Simulate an OpenRouter authentication failure.' in text:
+            self.send_response(401)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            payload = {'error': {'message': 'OpenRouter couldn’t authenticate the saved API key.', 'code': 401}}
+            self.wfile.write(json.dumps(payload, ensure_ascii=False).encode())
+            return
+
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
         self.end_headers()

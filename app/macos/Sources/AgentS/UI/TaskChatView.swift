@@ -826,9 +826,12 @@ private struct TaskChatMessageRow: View {
                 }
             }
         case .notice:
-            HStack(spacing: 6) {
-                Text(verbatim: message.text).font(.callout).foregroundStyle(.secondary)
-                replyButton
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Text(verbatim: message.text).font(.callout).foregroundStyle(.secondary)
+                    replyButton
+                }
+                if message.needsOpenRouterKey == true { OpenRouterKeyRecovery() }
             }
         }
     }

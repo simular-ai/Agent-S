@@ -250,6 +250,10 @@ struct DeepSeekSDKRuntimeTests {
         await #expect(throws: DeepSeekRPCConnection.RPCError.self) {
             _ = try await resumed.connection.request("session/resume", params: ["sessionId": DeepSeekSDKProfile.newSessionID()])
         }
+        let rejected = try await resumed.turn(session, ["Simulate an OpenRouter authentication failure."])
+        let diagnostic = try #require(rejected.failure)
+        #expect(OpenRouterAuthentication.requiresKeySetup(diagnostic, provider: .openRouter))
+        #expect(!OpenRouterAuthentication.requiresKeySetup(diagnostic, provider: .openAICompatible))
         _ = try await resumed.connection.request("shutdown")
         #expect(await resumed.connection.waitForExit()?.code == 0)
     }

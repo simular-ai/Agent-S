@@ -163,6 +163,7 @@ struct ChatItem: Identifiable, Equatable, Codable {
     var handoffLabel: String? = nil
     var handoffSender: HandoffSender? = nil
     var handoffShare: HandoffShare? = nil
+    var needsOpenRouterKey: Bool? = nil
     var attachmentNames: [String]? = nil
     var attachmentPreviews: [Data?]? = nil
     /// Messages that started a turn. Older saved conversations have no provenance.
@@ -798,8 +799,8 @@ final class AgentSession: ObservableObject, Identifiable {
 
     var taskReply: String? { visibleReply(in: items[...]) }
 
-    var taskFailure: String? {
-        items.last(where: { $0.kind == .notice(isError: true) })?.text
+    var taskFailure: ChatItem? {
+        items.last(where: { $0.kind == .notice(isError: true) })
     }
 
     private func noteTurnResult(success: Bool) {
@@ -2073,6 +2074,13 @@ final class AgentSession: ObservableObject, Identifiable {
     func noticeFromApp(_ text: String) { notice(text, isError: true) }
 
     private func notice(_ text: String, isError: Bool) {
-        items.append(ChatItem(id: UUID().uuidString, kind: .notice(isError: isError), text: text))
+        if isError, OpenRouterAuthentication.requiresKeySetup(text, provider: config.provider) {
+            let message = text.contains(OpenRouterAuthentication.missingKey)
+                ? OpenRouterAuthentication.missingKey : OpenRouterAuthentication.rejectedKey
+            items.append(ChatItem(id: UUID().uuidString, kind: .notice(isError: true), text: message,
+                                  needsOpenRouterKey: true))
+        } else {
+            items.append(ChatItem(id: UUID().uuidString, kind: .notice(isError: isError), text: text))
+        }
     }
 }
