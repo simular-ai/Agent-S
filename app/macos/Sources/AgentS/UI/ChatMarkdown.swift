@@ -33,9 +33,8 @@ struct ChatMarkdown: View {
                 }
             }
         }
-        // This path renders an AttributedString; the helper links the bare addresses in its prose
-        // and leaves an existing link's destination and any inline code alone.
-        return ChatURLDetector.addingLinks(to: content)
+        let linked = ChatURLDetector.addingLinks(to: content)
+        return ChatURLDetector.normalizingFileLinks(in: linked)
     }
 
     private func formattedReply(_ blocks: [MarkdownBlock]) -> some View {
@@ -174,7 +173,7 @@ private extension MarkdownInline {
             return [.strikethrough(inlines.flatMap { $0.forChat(mentionRanges: mentionRanges, linkifying: linkifying) })]
         case let .link(destination, title, inlines):
             return [.link(
-                destination: destination,
+                destination: ChatURLDetector.localFileURL(for: destination)?.absoluteString ?? destination,
                 title: title,
                 content: inlines.flatMap { $0.forChat(mentionRanges: nil, linkifying: false) }
             )]
