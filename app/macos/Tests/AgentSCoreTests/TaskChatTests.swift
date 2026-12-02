@@ -12,6 +12,20 @@ struct TaskChatTests {
         TaskChatRouting.members(for: [(lead, "Lead"), (analyst, "Data Analyst"), (reviewer, "Reviewer")])
     }
 
+    @Test func replyKeepsItsOriginalMessageAcrossSaveAndReload() throws {
+        let original = TaskChatMessage(author: .user, text: "Review this")
+        let later = TaskChatMessage(author: .user, text: "Check something else")
+        let author = TaskChatMessage.Author.bot(id: lead, name: "Lead", avatarColor: nil, avatarImage: nil)
+        let oldReply = TaskChatMessage(author: author, text: "Saved before quotes were supported")
+        let reply = TaskChatMessage(author: author, text: "Review complete", originalUserMessageID: original.id)
+        let data = try JSONEncoder().encode([original, oldReply, later, reply])
+        let restored = try JSONDecoder().decode([TaskChatMessage].self, from: data)
+
+        #expect(restored[1].originalUserMessageID == nil)
+        #expect(restored.last?.originalUserMessageID == original.id)
+        #expect(restored.last?.originalUserMessageID != later.id)
+    }
+
     @Test func waitsForSharedComputersAndAmbiguousDefaultBoxes() {
         let production = URL(string: "https://example.test")!
         let staging = URL(string: "https://staging.example.test")!

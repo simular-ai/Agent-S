@@ -266,6 +266,8 @@ struct TaskChatView: View {
     }
 
     private func transcript(_ room: TaskChatRoom) -> some View {
+        let userMessages = Dictionary(room.messages.lazy.filter { $0.author == .user }.map { ($0.id, $0) },
+                                      uniquingKeysWith: { first, _ in first })
         let activeRuns = taskChats.activeRuns(for: room.id)
         let busyOffers = taskChats.busyOffers(in: room.id)
         let queued = taskChats.pendingCount(for: room.id) - busyOffers.count
@@ -289,6 +291,7 @@ struct TaskChatView: View {
                                               ContinuationRevision(member: $0.member, requestedWork: $0.requestedWork)
                                           })
         return ScrollViewReader { proxy in
+            let revealOriginal: (UUID) -> Void = { proxy.scrollTo(ScrollAnchor.message($0), anchor: .center) }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     if room.messages.isEmpty {
@@ -304,13 +307,17 @@ struct TaskChatView: View {
                         .padding(.vertical, 36)
                         .frame(maxWidth: .infinity)
                     }
-                    ForEach(room.messages, id: \.id) {
-                        TaskChatMessageRow(message: $0, mentionRanges: room.mentionRanges(in:))
-                            .id(ScrollAnchor.message($0.id))
+                    ForEach(room.messages) { message in
+                        TaskChatMessageRow(message: message, mentionRanges: room.mentionRanges(in:),
+                                           quote: message.originalUserMessageID.flatMap { userMessages[$0] },
+                                           revealOriginal: revealOriginal)
+                            .id(ScrollAnchor.message(message.id))
                     }
                     ForEach(activeRuns, id: \.session.id) { active in
                         TaskChatLiveRun(name: active.displayName, session: active.session,
                                         mentionRanges: room.mentionRanges(in:),
+                                        quote: userMessages[active.originalUserMessageID],
+                                        revealOriginal: revealOriginal,
                                         stop: { taskChats.stopRun(active.session) },
                                         revealApproval: { proxy.scrollTo(ScrollAnchor.approval($0), anchor: .top) },
                                         revealActivity: { proxy.scrollTo(ScrollAnchor.activity(active.session.id), anchor: .top) },
@@ -705,6 +712,8 @@ private struct TaskChatMessageRow: View {
     @EnvironmentObject private var model: AppModel
     let message: TaskChatMessage
     let mentionRanges: (String) -> [Range<String.Index>]
+    let quote: TaskChatMessage?
+    let revealOriginal: (UUID) -> Void
 
     var body: some View {
         switch message.author {
@@ -732,6 +741,9 @@ private struct TaskChatMessageRow: View {
                             AgentComputerBadge(platform: model.computerPlatform(for: session.config))
                         }
                     }
+                    if let quote {
+                        TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal)
+                    }
                     ChatMarkdown(markdown: message.text, mentionRanges: mentionRanges)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -739,6 +751,37 @@ private struct TaskChatMessageRow: View {
         case .notice:
             Text(verbatim: message.text).font(.callout).foregroundStyle(.secondary)
         }
+    }
+}
+
+private struct TaskChatReplyQuote: View {
+    let message: TaskChatMessage
+    let revealOriginal: (UUID) -> Void
+
+    var body: some View {
+        let preview = message.text.isEmpty
+            ? (message.attachmentNames ?? []).joined(separator: ", ")
+            : message.text
+        Button {
+            revealOriginal(message.id)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "quote.open")
+                    .accessibilityHidden(true)
+                Text(verbatim: preview)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 8).padding(.vertical, 5)
+            .background(Theme.bubble, in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("In reply to \(preview)"))
+        .accessibilityHint("Jump to the original message")
+        .help("Jump to the original message")
     }
 }
 
@@ -778,6 +821,8 @@ private struct TaskChatLiveRun: View {
     let name: String
     @ObservedObject var session: AgentSession
     let mentionRanges: (String) -> [Range<String.Index>]
+    let quote: TaskChatMessage?
+    let revealOriginal: (UUID) -> Void
     let stop: () -> Void
     let revealApproval: (String) -> Void
     let revealActivity: () -> Void
@@ -789,7 +834,8 @@ private struct TaskChatLiveRun: View {
         let approvals = session.pendingActionItems
         let approvalIDs = Set(approvals.map(\.id))
         let transcript = ChatTranscript(session.items)
-        let latestReplyID = session.items.last { $0.kind == .agent && !$0.isBlankAssistantMessage }?.id
+        let replies = session.items.filter { $0.kind == .agent && !$0.isBlankAssistantMessage }
+        let latestReplyID = replies.last?.id
         let steps = session.items.filter { item in
             if case .step = item.kind { return true }
             return false
@@ -853,6 +899,10 @@ private struct TaskChatLiveRun: View {
                 case let .message(item):
                     // The .user row contains the generated group prompt.
                     if item.kind == .agent {
+                        if let quote, item.id == replies.first?.id {
+                            TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal)
+                                .padding(.horizontal, 4)
+                        }
                         ChatMarkdown(markdown: item.text, mentionRanges: mentionRanges)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 4).padding(.vertical, 2)
