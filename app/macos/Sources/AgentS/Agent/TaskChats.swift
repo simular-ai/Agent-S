@@ -153,6 +153,7 @@ enum TaskChatLaunchResult {
 
 struct TaskChatRun {
     let taskID: UUID
+    let originalUserMessageID: UUID
     let member: TaskChatMember
     let session: AgentSession
     let cloneNumber: Int?
@@ -456,8 +457,9 @@ final class TaskChats: ObservableObject {
     }
 
     private func makeMessage(author: TaskChatMessage.Author, text: String, attachmentNames: [String]? = nil,
-                             transcriptOrder: Int? = nil) -> TaskChatMessage {
+                             originalUserMessageID: UUID? = nil, transcriptOrder: Int? = nil) -> TaskChatMessage {
         TaskChatMessage(author: author, text: text, attachmentNames: attachmentNames,
+                        originalUserMessageID: originalUserMessageID,
                         transcriptOrder: transcriptOrder ?? nextTranscriptOrder())
     }
 
@@ -694,7 +696,7 @@ final class TaskChats: ObservableObject {
                 skip(request, note: "\(member.name) is no longer available.")
                 continue
             }
-            guard let route = rounds[request.rootID]?.routes[member.id],
+            guard let round = rounds[request.rootID], let route = round.routes[member.id],
                   route == room.routes[member.id], route == Self.routingConfig(bot.config) else {
                 skip(request, note: "\(member.name)’s route changed. Review the group’s members before asking it to reply again.")
                 continue
@@ -722,12 +724,13 @@ final class TaskChats: ObservableObject {
             config.autoApproveActions = room.autoApproveActions
             config.askBeforeSandboxRuns = room.askBeforeSandboxRuns
             let session = AgentSession(config: config, isTaskRun: true, modelCredentialOwner: bot.id)
-            let run = TaskChatRun(taskID: room.id, member: member, session: session, cloneNumber: request.cloneNumber,
+            let run = TaskChatRun(taskID: room.id, originalUserMessageID: round.originalUserMessageID,
+                                  member: member, session: session, cloneNumber: request.cloneNumber,
                                   transcriptOrder: nextTranscriptOrder())
             running.append(RunningRequest(run: run, request: request))
             session.onTurnEnded = { [weak self] session, success in self?.complete(session, success: success) }
             if config.privacy == .thisMac { model.observeMacUIActivity(for: session) }
-            let imageURLs = request.includesImages ? rounds[request.rootID]?.images?.files ?? [] : []
+            let imageURLs = request.includesImages ? round.images?.files ?? [] : []
             switch model.launchTaskRun(prompt, session: session, imageURLs: imageURLs) {
             case .started:
                 queue.removeAll { $0.id == request.id }
@@ -851,7 +854,7 @@ final class TaskChats: ObservableObject {
             if success, !canceled, let text = session.taskReply {
                 let reply = makeMessage(author: .bot(id: active.member.id, name: session.config.name,
                     avatarColor: session.config.avatarColor, avatarImage: session.config.avatarImage),
-                    text: text, transcriptOrder: active.transcriptOrder)
+                    text: text, originalUserMessageID: active.originalUserMessageID, transcriptOrder: active.transcriptOrder)
                 // Keep the reply in its original position even if another run finishes first.
                 updated[index].messages.insertInTranscript(reply)
                 let members = updated[index].members.filter { rounds[request.rootID]?.routes[$0.id] != nil }
