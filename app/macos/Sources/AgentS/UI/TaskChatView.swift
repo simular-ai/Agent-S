@@ -459,9 +459,9 @@ struct TaskChatView: View {
     @ViewBuilder private func attachmentDetails(_ attachments: ComposerAttachmentDraft, in roomID: UUID) -> some View {
         if !attachments.files.isEmpty {
             ScrollView(.horizontal) {
-                HStack(spacing: 6) {
+                HStack(alignment: .bottom, spacing: 6) {
                     ForEach(attachments.files) { file in
-                        ChatAttachmentChip(name: file.url.lastPathComponent) {
+                        ChatAttachmentPreview(file: file) {
                             attachmentDrafts[roomID]?.files.removeAll { $0.id == file.id }
                             attachmentDrafts[roomID]?.error = nil
                             composerFocused = true
@@ -716,9 +716,7 @@ private struct TaskChatMessageRow: View {
                     if !message.text.isEmpty || attachments.isEmpty {
                         UserPromptBubble(prompt: message.text, mentionRanges: mentionRanges)
                     }
-                    ForEach(Array(attachments.enumerated()), id: \.offset) { _, name in
-                        ChatAttachmentChip(name: name).fixedSize(horizontal: true, vertical: false)
-                    }
+                    ChatMessageAttachments(names: attachments, previews: message.attachmentPreviews)
                 }
             }
         case let .bot(id, name, avatarColor, avatarImage):

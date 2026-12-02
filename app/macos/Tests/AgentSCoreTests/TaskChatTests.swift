@@ -238,6 +238,15 @@ struct TaskChatTests {
         #expect(try JSONDecoder().decode([TaskChatMessage].self, from: saved) == messages)
     }
 
+    @Test func keepsAttachmentPreviewsInOrderAndReadsOlderMessages() throws {
+        let older = TaskChatMessage(author: .user, text: "", attachmentNames: ["old.png"])
+        let message = TaskChatMessage(author: .user, text: "", attachmentNames: ["missing.png", "photo.png"],
+                                      attachmentPreviews: [nil, Data([1, 2, 3])])
+        let saved = try JSONEncoder().encode([older, message])
+        let restored = try JSONDecoder().decode([TaskChatMessage].self, from: saved)
+        #expect(restored == [older, message])
+    }
+
     @Test func groupsSharedComputersWithoutMixingServersOrTargets() throws {
         let production = try #require(URL(string: "https://api.example.test"))
         let staging = try #require(URL(string: "https://staging.example.test"))

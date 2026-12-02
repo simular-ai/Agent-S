@@ -408,7 +408,8 @@ final class TaskChats: ObservableObject {
             images = nil
         }
 
-        let message = TaskChatMessage(author: .user, text: text, attachmentNames: images?.files.map(\.lastPathComponent))
+        let message = TaskChatMessage(author: .user, text: text, attachmentNames: images?.files.map(\.lastPathComponent),
+                                      attachmentPreviews: images?.imagePreviews())
         var updated = rooms
         updated[index].messages.append(message)
         updated[index].unfinishedRuns += max(1, recipients.count)

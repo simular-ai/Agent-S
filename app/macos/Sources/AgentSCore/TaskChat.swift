@@ -27,12 +27,15 @@ public struct TaskChatMessage: Identifiable, Equatable, Codable, Sendable {
     public let author: Author
     public let text: String
     public let attachmentNames: [String]?
+    public let attachmentPreviews: [Data?]?
 
-    public init(id: UUID = UUID(), author: Author, text: String, attachmentNames: [String]? = nil) {
+    public init(id: UUID = UUID(), author: Author, text: String, attachmentNames: [String]? = nil,
+                attachmentPreviews: [Data?]? = nil) {
         self.id = id
         self.author = author
         self.text = text
         self.attachmentNames = attachmentNames
+        self.attachmentPreviews = attachmentPreviews
     }
 }
 
