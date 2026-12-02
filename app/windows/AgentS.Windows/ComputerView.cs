@@ -1,9 +1,11 @@
+using System.Runtime.InteropServices;
 using AgentS.Core;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using global::Windows.ApplicationModel.DataTransfer;
 using global::Windows.System;
 using global::Windows.UI.Core;
 
@@ -19,6 +21,10 @@ public sealed partial class MainWindow
     private TakeOverSession? takeOver;
     private bool renderingFrame;
     private DateTime lastMove;
+    private uint? sharedClipboardSequence;
+
+    [DllImport("user32.dll")]
+    private static extern uint GetClipboardSequenceNumber();
 
     /// <summary>Take over needs a running WSL Private computer (the Hyper-V prototype allows only bounded agent actions).</summary>
     private bool CanTakeOver => IsPrivate && PrivateComputer.UsesWsl && privateScreenShown && !busy;
@@ -131,6 +137,7 @@ public sealed partial class MainWindow
         if (!CanTakeOver) { TakeOverButton.IsChecked = false; return; }
         try { takeOver = new TakeOverSession(); }
         catch (Exception error) { TakeOverButton.IsChecked = false; Error(error); return; }
+        sharedClipboardSequence = null;
         takeOver.Frame += png =>
         {
             // Drop frames while one is still being drawn, so the view never falls behind.
@@ -248,6 +255,13 @@ public sealed partial class MainWindow
     {
         if (takeOver is not { } session) return;
         bool ctrl = IsDown(VirtualKey.Control), alt = IsDown(VirtualKey.Menu), shift = IsDown(VirtualKey.Shift);
+        if (ctrl && !alt && e.Key is VirtualKey.C or VirtualKey.V)
+        {
+            e.Handled = true;
+            await ClipboardShortcut(session, e.Key, shift);
+            return;
+        }
+
         string? name = e.Key switch
         {
             VirtualKey.Enter => "Return", VirtualKey.Tab => "Tab", VirtualKey.Escape => "Escape", VirtualKey.Back => "BackSpace",
@@ -274,6 +288,51 @@ public sealed partial class MainWindow
         if (alt) modifiers.Add("alt");
         if (shift) modifiers.Add("shift");
         await session.Send(TakeOverInput.Key(modifiers, name));
+    }
+
+    private Task ClipboardShortcut(TakeOverSession session, VirtualKey key, bool shift)
+    {
+        if (key == VirtualKey.V)
+            return session.Send(() => ReadHostClipboard(session, shift));
+
+        var sequence = GetClipboardSequenceNumber();
+        return session.Send(() => Task.FromResult<string?>(TakeOverInput.Copy(shift)), text =>
+        {
+            var current = GetClipboardSequenceNumber();
+            if (takeOver != session || (sequence != current && sharedClipboardSequence != current)) return;
+            try
+            {
+                var data = new DataPackage();
+                data.SetText(text);
+                Clipboard.SetContent(data);
+                Clipboard.Flush();
+                sharedClipboardSequence = GetClipboardSequenceNumber();
+            }
+            catch (Exception error) when (error is COMException or UnauthorizedAccessException) { }
+        });
+    }
+
+    private async Task<string?> ReadHostClipboard(TakeOverSession session, bool shift)
+    {
+        var guestPaste = shift ? "key ctrl+shift+v" : "key ctrl+v";
+        var sequence = GetClipboardSequenceNumber();
+        // If Windows has no new clipboard text, let the guest paste its own selection.
+        if (sequence != 0 && sharedClipboardSequence == sequence) return guestPaste;
+        try
+        {
+            var data = Clipboard.GetContent();
+            if (!data.Contains(StandardDataFormats.Text)) return guestPaste;
+            var text = await data.GetTextAsync();
+            if (takeOver != session) return null;
+            if (text.Length == 0) return guestPaste;
+            var paste = TakeOverInput.Paste(text, shift);
+            if (paste is null)
+                Show("The clipboard text cannot be pasted into the Private computer. Copy up to 256 KB of plain text.");
+            else
+                sharedClipboardSequence = sequence;
+            return paste;
+        }
+        catch (Exception error) when (error is COMException or UnauthorizedAccessException) { return guestPaste; }
     }
 
     private async void ScreenCharacter(UIElement sender, CharacterReceivedRoutedEventArgs e)
