@@ -6,7 +6,7 @@ struct UserPromptBubble: View {
     var senderName: String? = nil
     var neutral = false
     var mentionRanges: ((String) -> [Range<String.Index>])? = nil
-    var replyQuote: TaskChatReplyQuote? = nil
+    var embedded = false
     @State private var isClipped = false
     @State private var isExpanded = false
     @State private var isHovered = false
@@ -25,28 +25,27 @@ struct UserPromptBubble: View {
         VStack(alignment: incoming ? .leading : .trailing, spacing: 4) {
             header(showsActions: showsActions)
 
-            VStack(alignment: .leading, spacing: 6) {
-                if let replyQuote { replyQuote }
-                if !prompt.isEmpty || replyQuote == nil {
-                    displayedText
-                        .lineLimit(isExpanded ? nil : 5)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .background {
-                            if !isExpanded && !exceedsPreviewLength {
-                                clippingProbe(for: displayedText)
-                            }
-                        }
-                        .textSelection(.enabled)
+            displayedText
+                .lineLimit(isExpanded ? nil : 5)
+                .fixedSize(horizontal: false, vertical: true)
+                .background {
+                    if !isExpanded && !exceedsPreviewLength {
+                        clippingProbe(for: displayedText)
+                    }
                 }
-            }
-            .foregroundStyle(incoming || neutral ? Color.primary : Theme.onAccent)
-            .padding(.horizontal, incoming ? 14 : 16)
-            .padding(.vertical, incoming ? 8 : 10)
-            .frame(maxWidth: incoming && showsActions ? .infinity : nil, alignment: .leading)
-            .background(incoming || neutral ? Theme.bubble : Theme.accent, in: shape)
-            .overlay {
-                if incoming { shape.strokeBorder(Theme.hairline.opacity(0.6)).allowsHitTesting(false) }
-            }
+                .textSelection(.enabled)
+                .foregroundStyle(embedded ? Color.white : incoming || neutral ? Color.primary : Theme.onAccent)
+                .padding(.horizontal, embedded ? 0 : incoming ? 14 : 16)
+                .padding(.vertical, embedded ? 0 : incoming ? 8 : 10)
+                .frame(maxWidth: incoming && showsActions ? .infinity : nil, alignment: .leading)
+                .background {
+                    if !embedded {
+                        shape.fill(incoming || neutral ? Theme.bubble : Theme.accent)
+                    }
+                }
+                .overlay {
+                    if incoming { shape.strokeBorder(Theme.hairline.opacity(0.6)).allowsHitTesting(false) }
+                }
         }
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }

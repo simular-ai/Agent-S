@@ -118,6 +118,14 @@ struct ChatActivityBar: View {
 
 /// The steps and their expandable details, independent of the activity header.
 struct ChatActivitySteps: View {
+    private static let listInset: CGFloat = 8
+    private static let rowInset: CGFloat = 4
+    private static let iconWidth: CGFloat = 14
+    private static let rowSpacing: CGFloat = 8
+    private static let detailInset: CGFloat = 10
+    private static let titleInset = rowInset + iconWidth + rowSpacing
+    static let titleLeadingInset = listInset + titleInset
+
     let steps: ArraySlice<ChatItem>
     let isCurrentTurnRunning: Bool
     /// A caller that hides the list can keep its selection across close and reopen.
@@ -127,7 +135,7 @@ struct ChatActivitySteps: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(steps) { step in stepRow(step) }
         }
-        .padding(.horizontal, 8).padding(.vertical, 4)
+        .padding(.horizontal, Self.listInset).padding(.vertical, 4)
     }
 
     @ViewBuilder private func stepRow(_ item: ChatItem) -> some View {
@@ -139,8 +147,8 @@ struct ChatActivitySteps: View {
             let toolLabel = !label.isEmpty && title.caseInsensitiveCompare(label) != .orderedSame ? label : nil
             let symbol = failed ? "exclamationmark.circle" : done ? "checkmark" : active ? "circle.dotted" : "clock"
             Button { expandedStepSelection = open ? nil : item.id } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: symbol).font(.caption).frame(width: 14)
+                HStack(spacing: Self.rowSpacing) {
+                    Image(systemName: symbol).font(.caption).frame(width: Self.iconWidth)
                         .foregroundStyle(failed ? Color.red : .secondary)
                     Text(title).font(.callout).lineLimit(1).layoutPriority(1).help(title)
                     if let toolLabel {
@@ -153,7 +161,7 @@ struct ChatActivitySteps: View {
                     Image(systemName: open ? "chevron.down" : "chevron.right")
                         .font(.caption2).foregroundStyle(.tertiary)
                 }
-                .padding(.horizontal, 4).padding(.vertical, 5)
+                .padding(.horizontal, Self.rowInset).padding(.vertical, 5)
                 .background(open ? Theme.bubble : .clear, in: RoundedRectangle(cornerRadius: 6))
                 .contentShape(Rectangle())
             }
@@ -177,9 +185,9 @@ struct ChatActivitySteps: View {
                     ScrollView { details }
                 }
                 .frame(maxHeight: 180)
-                .padding(10)
+                .padding(Self.detailInset)
                 .background(Theme.bubble, in: RoundedRectangle(cornerRadius: 8))
-                .padding(.leading, 18).padding(.vertical, 4)
+                .padding(.leading, Self.titleInset - Self.detailInset).padding(.vertical, 4)
             }
         }
     }

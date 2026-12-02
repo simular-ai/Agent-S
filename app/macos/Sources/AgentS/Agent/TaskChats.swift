@@ -476,7 +476,7 @@ final class TaskChats: ObservableObject {
         TaskChatMessage(author: author, text: text, attachmentNames: attachmentNames,
                         attachmentPreviews: attachmentPreviews, originalUserMessageID: originalUserMessageID,
                         replyToMessageID: replyToMessageID, transcriptOrder: transcriptOrder ?? nextTranscriptOrder(),
-                        needsOpenRouterKey: needsOpenRouterKey, isPartialReply: isPartialReply)
+                        needsOpenRouterKey: needsOpenRouterKey, isPartialReply: isPartialReply, sentAt: Date())
     }
 
     func busyOffers(in roomID: UUID) -> [TaskChatBusyOffer] {

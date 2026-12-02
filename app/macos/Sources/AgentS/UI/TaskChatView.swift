@@ -101,6 +101,7 @@ private struct TaskSidebarAvatars: View {
 struct TaskChatView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var taskChats: TaskChats
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var showsComputer: Bool
     @State private var attachmentDrafts: [UUID: ComposerAttachmentDraft] = [:]
     @State private var attachmentPickerRoom: UUID?
@@ -112,6 +113,7 @@ struct TaskChatView: View {
     @State private var hidesSuggestions = false
     @State private var editing: TaskChatEditSheet?
     @State private var isTitleHovered = false
+    @State private var showsJumpToLatest = false
     @FocusState private var composerFocused: Bool
 
     fileprivate enum ScrollAnchor: Hashable {
@@ -207,8 +209,13 @@ struct TaskChatView: View {
     }
 
     private func header(_ room: TaskChatRoom) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "bubble.left.and.bubble.right").foregroundStyle(.secondary).accessibilityHidden(true)
+        let memberCount = room.members.count
+        let memberSummary = memberCount == 1 ? "1 member" : "\(memberCount) members"
+        return HStack(spacing: 8) {
+            Image(systemName: "bubble.left.and.bubble.right")
+                .frame(width: 30, height: 30)
+                .background(Theme.bubble, in: RoundedRectangle(cornerRadius: 8))
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Button { editing = .rename(room) } label: {
                     HStack(spacing: 6) {
@@ -228,11 +235,15 @@ struct TaskChatView: View {
                 .onHover { isTitleHovered = $0 }
                 .accessibilityLabel("Rename group chat \(room.title)")
                 .help("Rename \(room.title)")
-                if let description = room.description, !description.isEmpty {
-                    Text(verbatim: description).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        .padding(.horizontal, 6)
-                        .help(description)
+                HStack(spacing: 5) {
+                    Text(memberSummary).fixedSize()
+                    if let description = room.description, !description.isEmpty {
+                        Text("·").accessibilityHidden(true)
+                        Text(verbatim: description).lineLimit(1).help(description)
+                    }
                 }
+                .font(.caption).foregroundStyle(.secondary)
+                .padding(.horizontal, 6)
             }
             .layoutPriority(1)
             WindowHeaderSpace(minWidth: 8).layoutPriority(-1)
@@ -255,7 +266,7 @@ struct TaskChatView: View {
                 taskChats.setAutoApproveActions($0, for: room.id)
             }
             Button { editing = .members(room) } label: {
-                headerControl("person.2", count: memberCount)
+                headerControl("person.2")
             }
             .buttonStyle(.plain)
             .modifier(ChatButtonHover())
@@ -276,16 +287,13 @@ struct TaskChatView: View {
         .fixedSize()
     }
 
-    private func headerControl(_ symbol: String, count: Int? = nil, active: Bool = false) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: symbol)
-            if let count { Text(count.formatted()).monospacedDigit() }
-        }
-        .font(.callout.weight(.medium))
-        .padding(.horizontal, 11).padding(.vertical, 7)
-        .background(active ? Theme.bubble.opacity(2) : Theme.card, in: Capsule())
-        .overlay { Capsule().strokeBorder(Theme.hairline).allowsHitTesting(false) }
-        .contentShape(Capsule())
+    private func headerControl(_ symbol: String, active: Bool = false) -> some View {
+        Image(systemName: symbol)
+            .font(.callout.weight(.medium))
+            .padding(.horizontal, 11).padding(.vertical, 7)
+            .background(active ? Theme.bubble.opacity(2) : Theme.card, in: Capsule())
+            .overlay { Capsule().strokeBorder(Theme.hairline).allowsHitTesting(false) }
+            .contentShape(Capsule())
     }
 
     private func transcript(_ room: TaskChatRoom) -> some View {
@@ -390,6 +398,26 @@ struct TaskChatView: View {
                 .padding(.horizontal, 24).padding(.vertical, 16)
                 .frame(maxWidth: 820, alignment: .leading)
                 .frame(maxWidth: .infinity)
+                .onGeometryChange(for: Bool.self) { geometry in
+                    let space = NamedCoordinateSpace.scrollView(axis: .vertical)
+                    guard let viewport = geometry.bounds(of: space), viewport.height > 0 else { return false }
+                    return geometry.frame(in: space).maxY - viewport.height > 40
+                } action: { showsJumpToLatest = $0 }
+            }
+            .overlay(alignment: .bottom) {
+                Group {
+                    if showsJumpToLatest, let target {
+                        CircleButton(systemImage: "arrow.down", help: "Jump to latest message") {
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.88)) {
+                                proxy.scrollTo(target, anchor: .bottom)
+                            }
+                        }
+                        .accessibilityLabel("Jump to latest message")
+                        .padding(.bottom, 8)
+                        .transition(.opacity)
+                    }
+                }
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: showsJumpToLatest)
             }
             .task(id: revision) {
                 await Task.yield()
@@ -649,7 +677,7 @@ struct TaskChatView: View {
     }
 
     private func replyBanner(_ target: TaskChatMessage, in roomID: UUID) -> some View {
-        let quote = TaskChatQuoteExcerpt(message: target, lineLimit: 1)
+        let quote = TaskChatQuoteExcerpt(message: target, inComposer: true)
         return HStack(spacing: 4) {
             quote
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -657,6 +685,7 @@ struct TaskChatView: View {
                 .accessibilityLabel(Text("Replying to \(quote.speaker): \(quote.preview)"))
             Button {
                 replyTargets[roomID] = nil
+                composerFocused = true
             } label: {
                 Image(systemName: "xmark")
                     .font(.caption.weight(.semibold))
@@ -782,15 +811,21 @@ private struct TaskContinuationCard: View {
     }
 }
 
+private enum TaskChatMessageLayout {
+    static let avatarSize: CGFloat = 28
+    static let avatarSpacing: CGFloat = 8
+    static let messageInset: CGFloat = 10
+    static let textLeadingInset = avatarSize + avatarSpacing + messageInset
+}
+
 private struct TaskChatMessageRow: View {
     @EnvironmentObject private var model: AppModel
+    @State private var isHovered = false
     let message: TaskChatMessage
     let mentionRanges: (String) -> [Range<String.Index>]
     let quote: TaskChatMessage?
     let revealOriginal: (UUID) -> Void
     let reply: () -> Void
-    @State private var isHovered = false
-    @FocusState private var replyFocused: Bool
 
     var body: some View {
         content
@@ -800,94 +835,122 @@ private struct TaskChatMessageRow: View {
                 Button("Reply to This Message", systemImage: "arrowshape.turn.up.left", action: reply)
             }
             .accessibilityAction(named: Text("Reply to this message"), reply)
-            .frame(maxWidth: .infinity, alignment: message.author == .user ? .trailing : .leading)
     }
 
     @ViewBuilder
     private var content: some View {
         switch message.author {
         case .user:
-            HStack(spacing: 6) {
-                replyButton
-                VStack(alignment: .trailing, spacing: 4) {
-                    let attachments = message.attachmentNames ?? []
-                    if !message.text.isEmpty || attachments.isEmpty || quote != nil {
-                        UserPromptBubble(prompt: message.text, mentionRanges: mentionRanges, replyQuote: quote.map {
-                            TaskChatReplyQuote(message: $0, onAccent: true, revealOriginal: revealOriginal)
-                        })
-                    }
-                    ChatMessageAttachments(names: attachments, previews: message.attachmentPreviews)
-                }
-            }
-            .padding(.leading, 64)
+            userRow
         case let .bot(id, name, avatarColor, avatarImage):
-            HStack(alignment: .top, spacing: 8) {
-                AgentAvatar(name: name, avatarImage: avatarImage, avatarColor: avatarColor, size: 24)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 5) {
-                        Text(verbatim: name).font(.callout.weight(.semibold)).lineLimit(1)
-                        if let session = model.agents.first(where: { $0.id == id }) {
-                            AgentComputerBadge(platform: model.computerPlatform(for: session.config))
-                        }
-                        if message.isPartialReply == true {
-                            Text("Partial reply").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    if let quote {
-                        TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal)
-                    }
-                    HStack(alignment: .top, spacing: 6) {
-                        ChatMarkdown(markdown: message.text, mentionRanges: mentionRanges, compact: true)
-                        replyButton
-                    }
-                }
-            }
+            let platform = model.agents.first { $0.id == id }.map { model.computerPlatform(for: $0.config) }
+            let avatar = AgentAvatar(name: name, avatarImage: avatarImage, avatarColor: avatarColor,
+                                    size: TaskChatMessageLayout.avatarSize)
+            agentRow(name: name, avatar: avatar, platform: platform)
         case .notice:
             VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Text(verbatim: message.text).font(.callout).foregroundStyle(.secondary)
-                    replyButton
-                }
+                Text(verbatim: message.text).font(.callout).foregroundStyle(.secondary)
                 if message.needsOpenRouterKey == true { OpenRouterKeyRecovery() }
             }
+            .padding(.leading, TaskChatMessageLayout.textLeadingInset)
+        }
+    }
+
+    private var userRow: some View {
+        let hasBubble = quote != nil || !message.text.isEmpty
+        return HStack(alignment: .top, spacing: TaskChatMessageLayout.avatarSpacing) {
+            Spacer(minLength: 24)
+            replyButton.padding(.top, hasBubble ? 5 : 0)
+            VStack(alignment: .trailing, spacing: 4) {
+                if hasBubble {
+                    let shape = RoundedRectangle(cornerRadius: 20)
+                    VStack(alignment: .leading, spacing: 4) {
+                        if let quote {
+                            TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal, onBlack: true)
+                        }
+                        if !message.text.isEmpty {
+                            UserPromptBubble(prompt: message.text, mentionRanges: mentionRanges, embedded: true)
+                        }
+                    }
+                    .multilineTextAlignment(.leading)
+                    .foregroundStyle(.white)
+                    .tint(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(.black, in: shape)
+                    .overlay {
+                        shape.strokeBorder(.white.opacity(0.15)).allowsHitTesting(false)
+                    }
+                }
+                ChatMessageAttachments(names: message.attachmentNames ?? [], previews: message.attachmentPreviews)
+            }
+        }
+    }
+
+    private func agentRow(name: String, avatar: AgentAvatar, platform: AgentComputerPlatform?) -> some View {
+        HStack(alignment: .top, spacing: TaskChatMessageLayout.avatarSpacing) {
+            avatar.padding(.top, 8).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Text(verbatim: name).font(.callout.weight(.semibold)).lineLimit(1).help(name)
+                    if let platform { AgentComputerBadge(platform: platform) }
+                    if let sentAt = message.sentAt {
+                        Text(sentAt, format: .dateTime.hour().minute())
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
+                            .help(sentAt.formatted(date: .abbreviated, time: .shortened))
+                    }
+                    Spacer(minLength: 2)
+                    replyButton
+                }
+                if message.isPartialReply == true {
+                    Text("Partial reply").font(.caption).foregroundStyle(.secondary)
+                }
+                if let quote {
+                    TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal)
+                }
+                ChatMarkdown(markdown: message.text, mentionRanges: mentionRanges)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, TaskChatMessageLayout.messageInset).padding(.vertical, 8)
         }
     }
 
     private var replyButton: some View {
         Button(action: reply) {
-            Image(systemName: "arrowshape.turn.up.left")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 24, height: 24)
-                .contentShape(Rectangle())
+            Label("Reply", systemImage: "arrowshape.turn.up.left")
+                .font(.callout)
+                .padding(.horizontal, 6)
+                .frame(minHeight: 24)
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .focused($replyFocused)
-        .opacity(isHovered || replyFocused ? 1 : 0)
-        .allowsHitTesting(isHovered || replyFocused)
+        .modifier(ChatButtonHover())
+        .fixedSize()
+        .opacity(isHovered ? 1 : 0)
+        .disabled(!isHovered)
+        .accessibilityHidden(!isHovered)
         .accessibilityLabel("Reply to this message")
         .help("Reply to this message")
     }
 }
 
-struct TaskChatReplyQuote: View {
+private struct TaskChatReplyQuote: View {
     let message: TaskChatMessage
-    var onAccent = false
     let revealOriginal: (UUID) -> Void
+    var onBlack = false
 
     var body: some View {
-        let excerpt = TaskChatQuoteExcerpt(message: message, onAccent: onAccent)
+        let excerpt = TaskChatQuoteExcerpt(message: message, onBlack: onBlack)
         Button {
             revealOriginal(message.id)
         } label: {
             excerpt
-                .background(onAccent ? Theme.onAccent.opacity(0.14) : Theme.bubble)
-                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .padding(.vertical, 3)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .frame(maxWidth: 320, alignment: .leading)
         .accessibilityLabel(Text("In reply to \(excerpt.speaker): \(excerpt.preview)"))
         .accessibilityHint("Jump to the original message")
         .help("Jump to the original message")
@@ -895,13 +958,14 @@ struct TaskChatReplyQuote: View {
 }
 
 private struct TaskChatQuoteExcerpt: View {
+    private static let accountName = NSFullUserName().trimmingCharacters(in: .whitespacesAndNewlines)
     let message: TaskChatMessage
-    var onAccent = false
-    var lineLimit = 2
+    var inComposer = false
+    var onBlack = false
 
     var speaker: String {
         switch message.author {
-        case .user: "You"
+        case .user: Self.accountName.isEmpty ? String(localized: "You") : Self.accountName
         case let .bot(_, name, _, _): name
         case .notice: "Notice"
         }
@@ -910,25 +974,45 @@ private struct TaskChatQuoteExcerpt: View {
     var preview: String { TaskChatReply.preview(of: message) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(verbatim: speaker)
-                .fontWeight(.semibold)
+        if inComposer {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: speaker)
+                    .fontWeight(.semibold)
+                    .lineLimit(1)
+                Text(verbatim: preview)
+                    .foregroundStyle(Color(nsColor: .secondaryLabelColor))
+                    .lineLimit(1)
+            }
+            .font(.caption)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.leading, 10).padding(.trailing, 8).padding(.vertical, 5)
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(Color.primary.opacity(0.5))
+                    .frame(width: 3)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        } else {
+            let sender = Text(verbatim: speaker).bold()
+            let excerpt = Text(verbatim: preview)
+            let styledExcerpt = onBlack
+                ? excerpt.foregroundStyle(.white.opacity(0.75))
+                : excerpt.foregroundStyle(.secondary)
+            HStack(spacing: 6) {
+                Image(systemName: "arrowshape.turn.up.left")
+                    .accessibilityHidden(true)
+                Group {
+                    if preview.isEmpty {
+                        sender
+                    } else {
+                        Text("\(sender) · \(styledExcerpt)")
+                    }
+                }
                 .lineLimit(1)
-                .foregroundStyle(onAccent ? Theme.onAccent : Color.primary)
-            Text(verbatim: preview)
-                .foregroundStyle(onAccent ? Theme.onAccent.opacity(0.82) : Color(nsColor: .secondaryLabelColor))
-                .lineLimit(lineLimit)
-        }
-        .font(.caption)
-        .multilineTextAlignment(.leading)
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.leading, 10).padding(.trailing, 8).padding(.vertical, 5)
-        .overlay(alignment: .leading) {
-            Rectangle()
-                .fill((onAccent ? Theme.onAccent : Color.primary).opacity(0.5))
-                .frame(width: 3)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+            }
+            .font(.callout)
         }
     }
 }
@@ -1060,6 +1144,7 @@ private struct TaskChatLiveRun: View {
                                           expandedStepSelection: $expandedStepID)
                             .background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
                             .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.hairline).allowsHitTesting(false) }
+                            .padding(.leading, TaskChatMessageLayout.textLeadingInset - ChatActivitySteps.titleLeadingInset)
                     }
                 case let .message(item):
                     // The .user row contains the generated group prompt.
@@ -1067,7 +1152,9 @@ private struct TaskChatLiveRun: View {
                         TaskChatAgentReply(text: item.text, mentionRanges: mentionRanges,
                                            quote: item.id == replies.first?.id ? quote : nil,
                                            revealOriginal: revealOriginal)
-                            .padding(.horizontal, 4).padding(.vertical, 2)
+                            .padding(.leading, TaskChatMessageLayout.textLeadingInset)
+                            .padding(.trailing, TaskChatMessageLayout.messageInset)
+                            .padding(.vertical, 2)
                     } else if approvalIDs.contains(item.id) {
                         ChatRow(item: item).environmentObject(session)
                             .id(TaskChatView.ScrollAnchor.approval(item.id))
