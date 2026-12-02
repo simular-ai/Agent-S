@@ -27,6 +27,7 @@ public struct TaskChatMessage: Identifiable, Equatable, Codable, Sendable {
     public let author: Author
     public let text: String
     public let attachmentNames: [String]?
+    public let attachmentPreviews: [Data?]?
     public let originalUserMessageID: UUID?
     // Older transcripts are already ordered in storage and have no sequence numbers.
     private let transcriptOrder: Int?
@@ -34,11 +35,12 @@ public struct TaskChatMessage: Identifiable, Equatable, Codable, Sendable {
     public var orderInTranscript: Int { transcriptOrder ?? 0 }
 
     public init(id: UUID = UUID(), author: Author, text: String, attachmentNames: [String]? = nil,
-                originalUserMessageID: UUID? = nil, transcriptOrder: Int? = nil) {
+                attachmentPreviews: [Data?]? = nil, originalUserMessageID: UUID? = nil, transcriptOrder: Int? = nil) {
         self.id = id
         self.author = author
         self.text = text
         self.attachmentNames = attachmentNames
+        self.attachmentPreviews = attachmentPreviews
         self.originalUserMessageID = originalUserMessageID
         self.transcriptOrder = transcriptOrder
     }

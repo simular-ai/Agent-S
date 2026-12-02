@@ -413,7 +413,8 @@ final class TaskChats: ObservableObject {
             images = nil
         }
 
-        let message = makeMessage(author: .user, text: text, attachmentNames: images?.files.map(\.lastPathComponent))
+        let message = makeMessage(author: .user, text: text, attachmentNames: images?.files.map(\.lastPathComponent),
+                                  attachmentPreviews: images?.imagePreviews())
         var updated = rooms
         updated[index].messages.append(message)
         updated[index].unfinishedRuns += max(1, recipients.count)
@@ -457,9 +458,10 @@ final class TaskChats: ObservableObject {
     }
 
     private func makeMessage(author: TaskChatMessage.Author, text: String, attachmentNames: [String]? = nil,
-                             originalUserMessageID: UUID? = nil, transcriptOrder: Int? = nil) -> TaskChatMessage {
+                             attachmentPreviews: [Data?]? = nil, originalUserMessageID: UUID? = nil,
+                             transcriptOrder: Int? = nil) -> TaskChatMessage {
         TaskChatMessage(author: author, text: text, attachmentNames: attachmentNames,
-                        originalUserMessageID: originalUserMessageID,
+                        attachmentPreviews: attachmentPreviews, originalUserMessageID: originalUserMessageID,
                         transcriptOrder: transcriptOrder ?? nextTranscriptOrder())
     }
 

@@ -164,6 +164,7 @@ struct ChatItem: Identifiable, Equatable, Codable {
     var handoffSender: HandoffSender? = nil
     var handoffShare: HandoffShare? = nil
     var attachmentNames: [String]? = nil
+    var attachmentPreviews: [Data?]? = nil
     /// Messages that started a turn. Older saved conversations have no provenance.
     var turnProvenance: TurnProvenance? = nil
 
@@ -598,6 +599,7 @@ final class AgentSession: ObservableObject, Identifiable {
         displayed.handoffLabel = handoff?.label
         displayed.handoffSender = handoff?.sender
         displayed.attachmentNames = turnAttachments?.files.map(\.lastPathComponent)
+        displayed.attachmentPreviews = turnAttachments?.imagePreviews()
         items.append(displayed)
         memoryTurn = nil
         activeMemoryRoute = memoryRoute

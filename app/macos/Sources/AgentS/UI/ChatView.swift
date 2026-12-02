@@ -878,9 +878,9 @@ struct ChatView: View {
     @ViewBuilder private var attachmentDraftDetails: some View {
         if !attachmentDraft.files.isEmpty {
             ScrollView(.horizontal) {
-                HStack(spacing: 6) {
+                HStack(alignment: .bottom, spacing: 6) {
                     ForEach(attachmentDraft.files) { file in
-                        ChatAttachmentChip(name: file.url.lastPathComponent) { removeAttachment(file) }
+                        ChatAttachmentPreview(file: file) { removeAttachment(file) }
                     }
                 }
                 .padding(.horizontal, 12)
@@ -1307,7 +1307,64 @@ private final class TemporaryComposerImage: Sendable {
     deinit { try? FileManager.default.removeItem(at: directory) }
 }
 
-struct ChatAttachmentChip: View {
+struct ChatAttachmentPreview: View {
+    private let name: String
+    private let file: ComposerFile?
+    private let preview: Data?
+    private let remove: (() -> Void)?
+    @State private var draftPreview: Data?
+
+    init(file: ComposerFile, remove: @escaping () -> Void) {
+        name = file.url.lastPathComponent
+        self.file = file
+        preview = nil
+        self.remove = remove
+    }
+
+    init(name: String, preview: Data?) {
+        self.name = name
+        file = nil
+        self.preview = preview
+        remove = nil
+    }
+
+    var body: some View {
+        VStack(alignment: file == nil ? .trailing : .leading, spacing: 4) {
+            if let data = preview ?? draftPreview, let image = NSImage(data: data) {
+                let scale = min((file == nil ? 200 : 88) / image.size.width,
+                                (file == nil ? 150 : 64) / image.size.height)
+                Image(nsImage: image)
+                    .resizable()
+                    .frame(width: image.size.width * scale, height: image.size.height * scale)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .accessibilityHidden(true)
+            }
+            ChatAttachmentChip(name: name, remove: remove)
+        }
+        .task(id: file?.id) {
+            guard let file else { return }
+            let data = await Task.detached(priority: .userInitiated) {
+                withExtendedLifetime(file) { ChatAttachments.imagePreview(for: file.url, maximumPixelSize: 176) }
+            }.value
+            if !Task.isCancelled { draftPreview = data }
+        }
+    }
+}
+
+struct ChatMessageAttachments: View {
+    let names: [String]
+    let previews: [Data?]?
+
+    var body: some View {
+        ForEach(Array(names.enumerated()), id: \.offset) { index, name in
+            let preview = previews.flatMap { $0.indices.contains(index) ? $0[index] : nil }
+            ChatAttachmentPreview(name: name, preview: preview)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+}
+
+private struct ChatAttachmentChip: View {
     let name: String
     var remove: (() -> Void)? = nil
 
@@ -1389,9 +1446,7 @@ struct ChatRow: View {
                         if !item.text.isEmpty || attachments.isEmpty {
                             UserPromptBubble(prompt: item.text, neutral: neutralUserMessages)
                         }
-                        ForEach(Array(attachments.enumerated()), id: \.offset) { _, name in
-                            ChatAttachmentChip(name: name).fixedSize(horizontal: true, vertical: false)
-                        }
+                        ChatMessageAttachments(names: attachments, previews: item.attachmentPreviews)
                     }
                 }
             }
