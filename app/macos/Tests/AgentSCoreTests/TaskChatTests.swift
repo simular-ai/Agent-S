@@ -85,6 +85,26 @@ struct TaskChatTests {
         #expect(plain.isEmpty)
     }
 
+    @Test func savesRepliesInRunStartOrderEvenWhenRunsFinishOutOfOrder() throws {
+        let firstPrompt = TaskChatMessage(author: .user, text: "First prompt", transcriptOrder: 1)
+        let firstReply = TaskChatMessage(author: .bot(id: lead, name: "Lead", avatarColor: nil, avatarImage: nil),
+                                         text: "First reply", transcriptOrder: 2)
+        let followUp = TaskChatMessage(author: .user, text: "Follow-up", attachmentNames: ["Image.png"],
+                                       transcriptOrder: 3)
+        let secondReply = TaskChatMessage(author: .bot(id: reviewer, name: "Reviewer", avatarColor: nil, avatarImage: nil),
+                                          text: "Second reply", transcriptOrder: 4)
+        var messages = [TaskChatMessage(author: .user, text: "Older prompt"),
+                        TaskChatMessage(author: .notice, text: "Older notice"), firstPrompt, followUp]
+        let olderMessages = Array(messages.prefix(2))
+        messages.insertInTranscript(secondReply)
+        messages.insertInTranscript(firstReply)
+
+        let expected = olderMessages + [firstPrompt, firstReply, followUp, secondReply]
+        #expect(messages == expected)
+        let stored = try JSONEncoder().encode(messages)
+        #expect(try JSONDecoder().decode([TaskChatMessage].self, from: stored) == expected)
+    }
+
     @Test func waitsForSharedComputersAndAmbiguousDefaultBoxes() {
         let production = URL(string: "https://example.test")!
         let staging = URL(string: "https://staging.example.test")!
@@ -124,19 +144,30 @@ struct TaskChatTests {
                                                hasUnfinishedMention: true, canSend: false) == .none)
     }
 
-    @Test func anAddressedReplyCanPassOtherMembersWithoutPassingItsOwnQueue() {
-        #expect(TaskChatRouting.canStartReply(to: analyst, explicitlyAddressed: true, activeMembers: [lead],
+    @Test func parallelRepliesCanPassOtherMembersWithoutPassingTheirOwnQueue() {
+        #expect(TaskChatRouting.canStartReply(to: analyst, allowsParallelReply: true, activeMembers: [lead],
                                               waitingMembers: [reviewer], earlierReplyIsWaiting: true))
-        #expect(!TaskChatRouting.canStartReply(to: lead, explicitlyAddressed: true, activeMembers: [lead],
+        #expect(!TaskChatRouting.canStartReply(to: lead, allowsParallelReply: true, activeMembers: [lead],
                                                waitingMembers: [], earlierReplyIsWaiting: false))
-        #expect(!TaskChatRouting.canStartReply(to: analyst, explicitlyAddressed: true, activeMembers: [],
+        #expect(!TaskChatRouting.canStartReply(to: analyst, allowsParallelReply: true, activeMembers: [],
                                                waitingMembers: [analyst], earlierReplyIsWaiting: true))
-        #expect(!TaskChatRouting.canStartReply(to: analyst, explicitlyAddressed: false, activeMembers: [lead],
+        #expect(!TaskChatRouting.canStartReply(to: analyst, allowsParallelReply: false, activeMembers: [lead],
                                                waitingMembers: [], earlierReplyIsWaiting: false))
-        #expect(!TaskChatRouting.canStartReply(to: analyst, explicitlyAddressed: false, activeMembers: [],
+        #expect(!TaskChatRouting.canStartReply(to: analyst, allowsParallelReply: false, activeMembers: [],
                                                waitingMembers: [reviewer], earlierReplyIsWaiting: true))
-        #expect(TaskChatRouting.canStartReply(to: analyst, explicitlyAddressed: false, activeMembers: [],
+        #expect(TaskChatRouting.canStartReply(to: analyst, allowsParallelReply: false, activeMembers: [],
                                               waitingMembers: [], earlierReplyIsWaiting: false))
+    }
+
+    @Test func aPickedResponderCanStartWhileAnotherMemberWorks() throws {
+        let context = TaskChatResponder.Context(text: "Find the newest data.", history: [], candidates: [
+            .init(id: lead, name: "Lead", handle: "lead", capabilities: ["research"], isAvailable: false),
+            .init(id: analyst, name: "Data Analyst", handle: "data-analyst", capabilities: ["research"], isAvailable: true),
+        ], previousResponderID: lead, hasAttachments: false)
+        let picked = try #require(TaskChatResponder.fallback(for: context))
+        #expect(picked == analyst)
+        #expect(TaskChatRouting.canStartReply(to: picked, allowsParallelReply: true, activeMembers: [lead],
+                                              waitingMembers: [lead], earlierReplyIsWaiting: true))
     }
 
     @Test func givesMembersUniqueHandlesAndIgnoresDuplicateIDs() {
@@ -309,6 +340,15 @@ struct TaskChatTests {
         ]
         let saved = try JSONEncoder().encode(messages)
         #expect(try JSONDecoder().decode([TaskChatMessage].self, from: saved) == messages)
+    }
+
+    @Test func keepsAttachmentPreviewsInOrderAndReadsOlderMessages() throws {
+        let older = TaskChatMessage(author: .user, text: "", attachmentNames: ["old.png"])
+        let message = TaskChatMessage(author: .user, text: "", attachmentNames: ["missing.png", "photo.png"],
+                                      attachmentPreviews: [nil, Data([1, 2, 3])])
+        let saved = try JSONEncoder().encode([older, message])
+        let restored = try JSONDecoder().decode([TaskChatMessage].self, from: saved)
+        #expect(restored == [older, message])
     }
 
     @Test func groupsSharedComputersWithoutMixingServersOrTargets() throws {

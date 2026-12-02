@@ -136,6 +136,25 @@ struct TaskChatView: View {
         let continuations: [ContinuationRevision]
     }
 
+    private enum TranscriptRow: Identifiable {
+        case message(TaskChatMessage)
+        case activity(TaskChatRun)
+
+        var id: ScrollAnchor {
+            switch self {
+            case let .message(message): .message(message.id)
+            case let .activity(run): .activity(run.session.id)
+            }
+        }
+
+        @MainActor var order: Int {
+            switch self {
+            case let .message(message): message.orderInTranscript
+            case let .activity(run): run.transcriptOrder
+            }
+        }
+    }
+
     var body: some View {
         Group {
             if let room = taskChats.rooms.first(where: { $0.id == taskChats.selectedID }) {
@@ -271,6 +290,8 @@ struct TaskChatView: View {
     private func transcript(_ room: TaskChatRoom) -> some View {
         let messagesByID = Dictionary(room.messages.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let activeRuns = taskChats.activeRuns(for: room.id)
+        let rows = (room.messages.map(TranscriptRow.message) + activeRuns.map(TranscriptRow.activity))
+            .sorted { $0.order < $1.order }
         let busyOffers = taskChats.busyOffers(in: room.id)
         let queued = taskChats.pendingCount(for: room.id) - busyOffers.count
         let waitingReason = taskChats.waitingReason(for: room.id)
@@ -283,10 +304,8 @@ struct TaskChatView: View {
             target = .busy(offer.id)
         } else if showsQueue {
             target = .queued
-        } else if let active = activeRuns.last {
-            target = .activity(active.session.id)
         } else {
-            target = room.messages.last.map { .message($0.id) }
+            target = rows.last?.id
         }
         let revision = TranscriptRevision(lastMessage: room.messages.last?.id, target: target, queued: queued,
                                           busy: busyOffers.map(\.id), continuations: continuations.map {
@@ -309,23 +328,27 @@ struct TaskChatView: View {
                         .padding(.vertical, 36)
                         .frame(maxWidth: .infinity)
                     }
-                    ForEach(room.messages) { message in
-                        TaskChatMessageRow(message: message, mentionRanges: room.mentionRanges(in:),
-                                           quote: TaskChatReply.quotedMessageID(for: message).flatMap { messagesByID[$0] },
-                                           revealOriginal: revealOriginal,
-                                           reply: { replyTargets[room.id] = message.id })
-                            .id(ScrollAnchor.message(message.id))
-                    }
-                    ForEach(activeRuns, id: \.session.id) { active in
-                        TaskChatLiveRun(name: active.displayName, session: active.session,
-                                        mentionRanges: room.mentionRanges(in:),
-                                        quote: messagesByID[active.originalUserMessageID],
-                                        revealOriginal: revealOriginal,
-                                        stop: { taskChats.stopRun(active.session) },
-                                        revealApproval: { proxy.scrollTo(ScrollAnchor.approval($0), anchor: .top) },
-                                        revealActivity: { proxy.scrollTo(ScrollAnchor.activity(active.session.id), anchor: .top) },
-                                        revealReply: { proxy.scrollTo(ScrollAnchor.activity(active.session.id), anchor: .bottom) })
-                            .id(ScrollAnchor.activity(active.session.id))
+                    ForEach(rows) { row in
+                        switch row {
+                        case let .message(message):
+                            TaskChatMessageRow(message: message, mentionRanges: room.mentionRanges(in:),
+                                               quote: TaskChatReply.quotedMessageID(for: message).flatMap { messagesByID[$0] },
+                                               revealOriginal: revealOriginal,
+                                               reply: { replyTargets[room.id] = message.id })
+                                .id(row.id)
+                        case let .activity(active):
+                            TaskChatLiveRun(name: active.displayName, session: active.session,
+                                            mentionRanges: room.mentionRanges(in:),
+                                            quote: messagesByID[active.originalUserMessageID],
+                                            revealOriginal: revealOriginal,
+                                            stop: { taskChats.stopRun(active.session) },
+                                            revealApproval: { proxy.scrollTo(ScrollAnchor.approval($0), anchor: .top) },
+                                            revealActivity: { proxy.scrollTo(row.id, anchor: .top) },
+                                            revealReply: {
+                                                if rows.last?.id == row.id { proxy.scrollTo(row.id, anchor: .bottom) }
+                                            })
+                                .id(row.id)
+                        }
                     }
                     if showsQueue {
                         let queueSummary = queued == 1 ? "1 reply queued" : "\(queued) replies queued"
@@ -472,9 +495,9 @@ struct TaskChatView: View {
     @ViewBuilder private func attachmentDetails(_ attachments: ComposerAttachmentDraft, in roomID: UUID) -> some View {
         if !attachments.files.isEmpty {
             ScrollView(.horizontal) {
-                HStack(spacing: 6) {
+                HStack(alignment: .bottom, spacing: 6) {
                     ForEach(attachments.files) { file in
-                        ChatAttachmentChip(name: file.url.lastPathComponent) {
+                        ChatAttachmentPreview(file: file) {
                             attachmentDrafts[roomID]?.files.removeAll { $0.id == file.id }
                             attachmentDrafts[roomID]?.error = nil
                             composerFocused = true
@@ -780,9 +803,7 @@ private struct TaskChatMessageRow: View {
                     if !message.text.isEmpty || attachments.isEmpty {
                         UserPromptBubble(prompt: message.text, mentionRanges: mentionRanges)
                     }
-                    ForEach(Array(attachments.enumerated()), id: \.offset) { _, name in
-                        ChatAttachmentChip(name: name).fixedSize(horizontal: true, vertical: false)
-                    }
+                    ChatMessageAttachments(names: attachments, previews: message.attachmentPreviews)
                 }
             }
         case let .bot(id, name, avatarColor, avatarImage):

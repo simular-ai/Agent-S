@@ -5,7 +5,7 @@ import ImageIO
 import UniformTypeIdentifiers
 
 /// Copies the files selected in the composer before the turn starts. Only the selected bytes
-/// cross to another computer. The chat transcript stores the display names separately.
+/// cross to another computer. The chat transcript can keep small local previews of the images.
 struct ChatAttachments {
     static let maximumFileBytes = 25_000_000
 
@@ -67,6 +67,39 @@ struct ChatAttachments {
     }
 
     func discard() { try? FileManager.default.removeItem(at: folder) }
+
+    /// Preserve attachment order, including files that have no image preview.
+    func imagePreviews() -> [Data?]? {
+        let previews = files.map { Self.imagePreview(for: $0) }
+        return previews.contains { $0 != nil } ? previews : nil
+    }
+
+    static func imagePreview(for url: URL, maximumPixelSize: Int = 400) -> Data? {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let metadata = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              metadata.isRegularFile == true, let bytes = metadata.fileSize, bytes <= maximumFileBytes,
+              let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let type = CGImageSourceGetType(source), UTType(type as String)?.conforms(to: .image) == true else {
+            return nil
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maximumPixelSize,
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else {
+            return nil
+        }
+        let encoding: [CFString: Any] = [
+            kCGImageDestinationLossyCompressionQuality: 0.8,
+            kCGImageDestinationBackgroundColor: CGColor(gray: 1, alpha: 1),
+        ]
+        CGImageDestinationAddImage(destination, image, encoding as CFDictionary)
+        return CGImageDestinationFinalize(destination) ? data as Data : nil
+    }
 
     /// Only staged files in formats accepted by DeepSeek are included in the model's image input.
     func deepSeekImages() throws -> [(index: Int, image: DeepSeekPromptImage)] {
