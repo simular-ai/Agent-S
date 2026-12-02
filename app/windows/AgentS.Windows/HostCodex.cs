@@ -7,6 +7,9 @@ namespace AgentS.Windows;
 /// <summary>Codex App Server runs without execution environments. Agent S runs its dynamic tools: This PC's command or a Box's tools.</summary>
 internal static class HostCodex
 {
+    private static readonly object traceLock = new();
+    private const string UnconfirmedToolResult = "Codex did not confirm receipt of the tool result. The approved action may already have run.";
+
     public static async IAsyncEnumerable<HarnessEvent> Run(string executable, Conversation owner, string prompt,
         string? resume, string model, string modelUrl, string key, HostTools tools, string folder,
         [EnumeratorCancellation] CancellationToken token)
@@ -90,9 +93,16 @@ internal static class HostCodex
             ["environments"] = Array.Empty<object>(), ["approvalPolicy"] = "never",
             ["sandboxPolicy"] = new { type = "readOnly", networkAccess = false },
         };
+        if (tools is CommandHostTools)
+            turnOptions["additionalContext"] = new Dictionary<string, object>
+            {
+                ["agent-s-this-pc"] = new { kind = "application", value = ThisPcCommand.CodexHostGuidance },
+            };
         if (!usesAccount) turnOptions["model"] = model;
         var turn = await rpc.Request("turn/start", turnOptions, token);
         var turnId = turn.Get("turn").String("id") ?? throw new PrivateComputerException("Codex did not start a turn.");
+        var pending = new Dictionary<string, (string Text, bool Success)>(StringComparer.Ordinal);
+        bool unconfirmed = false;
         yield return new HarnessStarted(threadId!);
 
         while (true)
@@ -108,18 +118,21 @@ internal static class HostCodex
                 var shown = matching && method == "item/tool/call" && toolName is not null && call is not null
                     && p.Get("namespace").ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
                     ? tools.Describe(call, toolName, arguments) : null;
-                if (shown is null)
+                if (shown is null || pending.ContainsKey(shown.Id))
                 {
                     await rpc.Write(new { jsonrpc = "2.0", id, error = new { code = -32601, message = "Agent S does not allow this request." } }, token);
                     continue;
                 }
 
+                Action<string>? trace = AppIdentity.IsRelease ? null : stage => Trace(root, turnId, shown.Id, stage);
+                trace?.Invoke("requested");
                 yield return shown;
-                var result = await tools.Run(toolName!, arguments, token);
+                var result = await tools.Run(toolName!, arguments, token, trace);
                 var items = new List<object> { new { type = "inputText", text = result.Text } };
                 foreach (var image in result.Images) items.Add(new { type = "inputImage", imageUrl = $"data:{image.MimeType};base64,{image.Base64}" });
                 await rpc.Write(new { jsonrpc = "2.0", id, result = new { success = result.Success, contentItems = items } }, token);
-                yield return new HarnessToolResult(call!, result.Text[..Math.Min(result.Text.Length, HarnessStream.MaxToolOutput)], !result.Success);
+                pending.Add(shown.Id, (result.Text, result.Success));
+                trace?.Invoke($"result-written success={result.Success} text-length={result.Text.Length} images={result.Images.Count}");
                 continue;
             }
 
@@ -133,15 +146,48 @@ internal static class HostCodex
                     && item.String("id") is { } responseId && item.String("text") is { } answer:
                     yield return new HarnessTextSnapshot(responseId, answer);
                     break;
+                case "item/completed" when matching && p.Get("item") is var tool && tool.String("type") == "dynamicToolCall"
+                    && tool.String("id") is { } completedCall && pending.Remove(completedCall, out var sent):
+                    bool confirmed = tool.Get("success").ValueKind == (sent.Success ? JsonValueKind.True : JsonValueKind.False)
+                        && tool.Get("contentItems") is { ValueKind: JsonValueKind.Array } content
+                        && content.EnumerateArray().Any(i => i.String("type") == "inputText" && i.String("text") == sent.Text);
+                    if (!AppIdentity.IsRelease) Trace(root, turnId, completedCall, $"codex-completed confirmed={confirmed}");
+                    unconfirmed |= !confirmed;
+                    yield return new HarnessToolResult(completedCall,
+                        confirmed ? sent.Text[..Math.Min(sent.Text.Length, HarnessStream.MaxToolOutput)] : UnconfirmedToolResult,
+                        !confirmed || !sent.Success);
+                    break;
                 case "thread/tokenUsage/updated" when matching && p.Get("tokenUsage").Get("last") is var last
                     && last.Get("inputTokens").TryInt(out var input) && last.Get("outputTokens").TryInt(out var output):
                     yield return new HarnessUsage(input, output);
                     break;
                 case "turn/completed" when p.Get("turn") is var completed && completed.String("id") == turnId:
-                    bool success = completed.String("status") == "completed";
-                    yield return new HarnessFinished(success ? null : "The Codex turn did not complete. Check the selected model and provider.", !success);
+                    foreach (var outstanding in pending.Keys)
+                    {
+                        if (!AppIdentity.IsRelease) Trace(root, turnId, outstanding, "codex-completion-missing");
+                        yield return new HarnessToolResult(outstanding, UnconfirmedToolResult, true);
+                    }
+                    var error = unconfirmed || pending.Count > 0 ? UnconfirmedToolResult
+                        : completed.String("status") == "completed" ? null : "The Codex turn did not complete. Check the selected model and provider.";
+                    yield return new HarnessFinished(error, error is not null);
                     yield break;
             }
         }
+    }
+
+    private static void Trace(string root, string turnId, string callId, string stage)
+    {
+        try
+        {
+            var path = Path.Combine(root, "tool-delivery.log");
+            var line = JsonSerializer.Serialize(new { time = DateTimeOffset.UtcNow, turnId, callId, stage });
+            lock (traceLock)
+            {
+                if (new FileInfo(path) is { Exists: true, Length: > TurnTiming.MaxBytes })
+                    File.Move(path, path + ".1", overwrite: true);
+                File.AppendAllText(path, line + Environment.NewLine);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }
 }
