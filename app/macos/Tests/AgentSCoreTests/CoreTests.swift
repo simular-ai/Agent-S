@@ -195,11 +195,13 @@ struct CodexTests {
     @Test func runsCodexOnOllamaWithInstructionsInAgentsFile() {
         let shell = CodexCommand(prompt: "hi", resume: nil, model: "gemma4").remoteShell
         #expect(shell.hasPrefix("cd ~/work && printf '%s\\n' 'You are Sai."))
-        #expect(shell.contains("> AGENTS.md && DISPLAY=:0 AGENT_S_PROXY_KEY='ollama' codex exec --json --oss --local-provider ollama -m 'gemma4'"))
+        #expect(shell.contains("> AGENTS.md && DISPLAY=:0 AGENT_S_PROXY_KEY='ollama' CODEX_OSS_BASE_URL=http://127.0.0.1:11434/v1 exec node -e"))
+        #expect(shell.contains(#"app-server --listen stdio://"#))
+        #expect(shell.contains(#"-c 'model_provider="ollama"' -c 'model="gemma4"'"#))
         #expect(shell.contains("view_image"))
         #expect(shell.contains(#"exec_command(cmd: "web snapshot")"#))
         #expect(shell.contains(#"-c 'web_search="disabled"'"#))
-        #expect(shell.hasSuffix("'hi' </dev/null"))
+        #expect(shell.contains(" -- '' 'hi' app-server"))
     }
 
     @Test func reachesOpenRouterThroughTheTunnelWithoutAKey() {
@@ -218,8 +220,17 @@ struct CodexTests {
 
     @Test func resumesTheThread() {
         let shell = CodexCommand(prompt: "next", resume: "t-1", model: "m").remoteShell
-        #expect(shell.contains("codex exec --json --oss"))
-        #expect(shell.contains("--skip-git-repo-check resume 't-1' 'next'"))
+        #expect(shell.contains(" -- 't-1' 'next' app-server"))
+    }
+
+    @Test func parsesSandboxCodexSteeringEvents() {
+        #expect(CodexStream.parse(line: #"{"type":"agent_s_steer_ready"}"#) == [.steeringReady])
+        #expect(CodexStream.parse(line: #"{"type":"agent_s_steer_result","id":"1","accepted":true}"#)
+            == [.steeringResult(id: "1", accepted: true)])
+        #expect(CodexStream.parse(line: #"{"type":"agent_s_steer_result","id":"2","accepted":false}"#)
+            == [.steeringResult(id: "2", accepted: false)])
+        #expect(CodexStream.parse(line: #"{"type":"agent_s_steer_unconfirmed","id":"3"}"#)
+            == [.steeringUnconfirmed(id: "3")])
     }
 
     @Test func parsesCodexEvents() {
