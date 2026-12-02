@@ -23,7 +23,6 @@ internal sealed class TakeOverSession : IDisposable
     {
         input = Start(TakeOverInput.GuestLoop);
         frames = Start(TakeOverInput.FrameLoop);
-        _ = input.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
         _ = input.StandardError.BaseStream.CopyToAsync(Stream.Null);
         _ = frames.StandardError.BaseStream.CopyToAsync(Stream.Null);
         _ = Task.Run(ReadFrames);
@@ -56,12 +55,27 @@ internal sealed class TakeOverSession : IDisposable
     }
 
     /// <summary>Sends one line from <see cref="TakeOverInput"/>; inputs arrive in order.</summary>
-    public async Task Send(string? line)
+    public Task Send(string? line) => line is null ? Task.CompletedTask : Send(() => Task.FromResult<string?>(line));
+
+    /// <summary>Prepares clipboard input and handles any reply in order with other guest input.</summary>
+    public async Task Send(Func<Task<string?>> prepare, Action<string>? onCopy = null)
     {
-        if (line is null || stop.IsCancellationRequested || input.HasExited) return;
+        if (stop.IsCancellationRequested) return;
         await writeGate.WaitAsync();
-        try { await input.StandardInput.WriteAsync(line + "\n"); await input.StandardInput.FlushAsync(); }
-        catch (Exception error) when (error is IOException or ObjectDisposedException or InvalidOperationException) { }
+        try
+        {
+            if (stop.IsCancellationRequested || input.HasExited) return;
+            var line = await prepare();
+            if (line is null || stop.IsCancellationRequested) return;
+            await input.StandardInput.WriteAsync(line.AsMemory(), stop.Token);
+            await input.StandardInput.WriteAsync("\n".AsMemory(), stop.Token);
+            await input.StandardInput.FlushAsync(stop.Token);
+            if (onCopy is not null &&
+                TakeOverInput.ReadClipboard(await input.StandardOutput.ReadLineAsync(stop.Token)) is { } text &&
+                !stop.IsCancellationRequested)
+                onCopy(text);
+        }
+        catch (Exception error) when (error is IOException or OperationCanceledException or InvalidOperationException) { }
         finally { writeGate.Release(); }
     }
 

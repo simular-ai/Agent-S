@@ -183,5 +183,18 @@ internal static class ParityTests
             "Anything outside the key list is refused");
         check(TakeOverInput.Text("héllo\n") == "text " + Convert.ToBase64String(Encoding.UTF8.GetBytes("héllo\n"))
               && TakeOverInput.Text("") is null && TakeOverInput.Text(new string('a', 4097)) is null, "Text is base64 and bounded");
+
+        var clipboard = "héllo 🌍\r\nsecond line\n";
+        var encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(clipboard));
+        check(TakeOverInput.Paste(clipboard, shift: false) == $"paste v {encoded}"
+              && TakeOverInput.Paste(clipboard, shift: true) == $"paste shift+v {encoded}"
+              && TakeOverInput.ReadClipboard(encoded) == clipboard
+              && TakeOverInput.Copy(shift: false) == "copy c" && TakeOverInput.Copy(shift: true) == "copy shift+c",
+            "Clipboard shortcuts preserve UTF-8 text and terminal modifiers");
+        check(TakeOverInput.Paste(new string('é', TakeOverInput.MaxClipboardBytes / 2), shift: false) is not null
+              && TakeOverInput.Paste(new string('é', TakeOverInput.MaxClipboardBytes / 2 + 1), shift: false) is null
+              && TakeOverInput.ReadClipboard("bad!") is null && TakeOverInput.ReadClipboard("/w==") is null
+              && TakeOverInput.ReadClipboard("AA==") is null && TakeOverInput.ReadClipboard("") is null,
+            "Clipboard transport bounds UTF-8 bytes and refuses invalid replies");
     }
 }

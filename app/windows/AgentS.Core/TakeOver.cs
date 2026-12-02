@@ -12,6 +12,8 @@ public static class TakeOverInput
 {
     public const int ScreenWidth = 1024, ScreenHeight = 768;
     public const int MaxTextBytes = 4096;
+    public const int MaxClipboardBytes = 256 * 1024;
+    private static readonly UTF8Encoding ClipboardEncoding = new(false, true);
 
     private static readonly HashSet<string> Modifiers = ["ctrl", "alt", "shift", "super"];
     private static readonly HashSet<string> Named =
@@ -60,11 +62,45 @@ public static class TakeOverInput
         return bytes.Length is 0 or > MaxTextBytes ? null : "text " + Convert.ToBase64String(bytes);
     }
 
+    public static string Copy(bool shift) => shift ? "copy shift+c" : "copy c";
+
+    /// <summary>Sets the guest clipboard and then forwards the matching paste shortcut.</summary>
+    public static string? Paste(string text, bool shift)
+    {
+        if (text.Length == 0 || text.Length > MaxClipboardBytes || text.Contains('\0')) return null;
+        var bytes = Encoding.UTF8.GetBytes(text);
+        return bytes.Length > MaxClipboardBytes ? null
+            : $"paste {(shift ? "shift+v" : "v")} {Convert.ToBase64String(bytes)}";
+    }
+
+    public static string? ReadClipboard(string? line)
+    {
+        if (line is null || line.Length == 0 || line.Length > ((MaxClipboardBytes + 2) / 3) * 4) return null;
+        try
+        {
+            var bytes = Convert.FromBase64String(line);
+            if (bytes.Length == 0 || bytes.Length > MaxClipboardBytes || bytes.Contains((byte)0)) return null;
+            return ClipboardEncoding.GetString(bytes);
+        }
+        catch (Exception error) when (error is FormatException or DecoderFallbackException) { return null; }
+    }
+
     /// <summary>The guest loop: reads one input per line and runs xdotool on the Private computer's display.</summary>
-    public const string GuestLoop = """
+    public static readonly string GuestLoop = $$"""
         if [[ -r /etc/agent-s/env ]]; then . /etc/agent-s/env; fi
         export DISPLAY=":${AGENT_S_DISPLAY:-0}"; unset WAYLAND_DISPLAY
         export XAUTHORITY="$HOME/.local/state/agent-s/Xauthority"
+        # Only clipboard replies go to the host's input channel stdout.
+        exec 3>&1 1>&2
+        clipboard_limit={{MaxClipboardBytes}}
+        clipboard_text() {
+          timeout 0.25s xclip -selection clipboard -out -target UTF8_STRING 2>/dev/null |
+            head -c "$((clipboard_limit + 1))" | base64 -w0
+        }
+        clipboard_timestamp() {
+          timeout 0.25s xclip -selection clipboard -out -target TIMESTAMP 2>/dev/null |
+            head -c 32 | base64 -w0
+        }
         while IFS=' ' read -r cmd a b; do
           case "$cmd" in
             move) [[ $a =~ ^[0-9]{1,4}$ && $b =~ ^[0-9]{1,4}$ ]] && xdotool mousemove -- "$a" "$b" ;;
@@ -73,6 +109,31 @@ public static class TakeOverInput
             wheel) [[ $a =~ ^[4-7]$ ]] && xdotool click "$a" ;;
             key) [[ $a =~ ^[A-Za-z0-9_+]{1,64}$ ]] && xdotool key --clearmodifiers -- "$a" ;;
             text) [[ $a =~ ^[A-Za-z0-9+/]{1,5464}=*$ ]] && printf '%s' "$a" | base64 -d | xdotool type --clearmodifiers --delay 0 --file - ;;
+            paste)
+              if [[ $a == v || $a == shift+v ]] && [[ $b =~ ^[A-Za-z0-9+/]+={0,2}$ ]] &&
+                 (( ${#b} <= ((clipboard_limit + 2) / 3) * 4 )); then
+                if (set -o pipefail; printf '%s' "$b" | base64 -d | xclip -selection clipboard -in >/dev/null 2>&1 3>&-); then
+                  xdotool key --clearmodifiers -- "ctrl+$a"
+                fi
+              fi
+              ;;
+            copy)
+              reply=''
+              if [[ $a == c || $a == shift+c ]]; then
+                previous=$(clipboard_text)
+                stamp=$(clipboard_timestamp)
+                if xdotool key --clearmodifiers -- "ctrl+$a"; then
+                  for attempt in 1 2 3 4 5; do
+                    sleep 0.04
+                    current=$(clipboard_text)
+                    if [[ -n $current ]] && { [[ $current != "$previous" ]] || [[ $(clipboard_timestamp) != "$stamp" ]]; }; then
+                      reply=$current; break
+                    fi
+                  done
+                fi
+              fi
+              printf '%s\n' "$reply" >&3
+              ;;
           esac
         done
         """;
