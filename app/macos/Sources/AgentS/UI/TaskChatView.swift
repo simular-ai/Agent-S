@@ -789,6 +789,13 @@ private struct TaskContinuationCard: View {
     }
 }
 
+private enum TaskChatMessageLayout {
+    static let avatarSize: CGFloat = 28
+    static let avatarSpacing: CGFloat = 8
+    static let messageInset: CGFloat = 10
+    static let textLeadingInset = avatarSize + avatarSpacing + messageInset
+}
+
 private struct TaskChatMessageRow: View {
     @EnvironmentObject private var model: AppModel
     let message: TaskChatMessage
@@ -796,9 +803,6 @@ private struct TaskChatMessageRow: View {
     let quote: TaskChatMessage?
     let revealOriginal: (UUID) -> Void
     let reply: () -> Void
-    private let avatarSize: CGFloat = 28
-    private let avatarSpacing: CGFloat = 8
-    private let messageInset: CGFloat = 10
 
     var body: some View {
         content
@@ -816,21 +820,21 @@ private struct TaskChatMessageRow: View {
             userRow
         case let .bot(id, name, avatarColor, avatarImage):
             let platform = model.agents.first { $0.id == id }.map { model.computerPlatform(for: $0.config) }
-            agentRow(name: name, avatar: AgentAvatar(name: name, avatarImage: avatarImage,
-                                                     avatarColor: avatarColor, size: avatarSize),
-                     platform: platform)
+            let avatar = AgentAvatar(name: name, avatarImage: avatarImage, avatarColor: avatarColor,
+                                    size: TaskChatMessageLayout.avatarSize)
+            agentRow(name: name, avatar: avatar, platform: platform)
         case .notice:
             VStack(alignment: .leading, spacing: 6) {
                 Text(verbatim: message.text).font(.callout).foregroundStyle(.secondary)
                 if message.needsOpenRouterKey == true { OpenRouterKeyRecovery() }
             }
-            .padding(.leading, avatarSize + avatarSpacing + messageInset)
+            .padding(.leading, TaskChatMessageLayout.textLeadingInset)
         }
     }
 
     private var userRow: some View {
         let hasBubble = quote != nil || !message.text.isEmpty
-        return HStack(alignment: .top, spacing: avatarSpacing) {
+        return HStack(alignment: .top, spacing: TaskChatMessageLayout.avatarSpacing) {
             Spacer(minLength: 24)
             replyButton.padding(.top, hasBubble ? 5 : 0)
             VStack(alignment: .trailing, spacing: 4) {
@@ -860,7 +864,7 @@ private struct TaskChatMessageRow: View {
     }
 
     private func agentRow(name: String, avatar: AgentAvatar, platform: AgentComputerPlatform?) -> some View {
-        HStack(alignment: .top, spacing: avatarSpacing) {
+        HStack(alignment: .top, spacing: TaskChatMessageLayout.avatarSpacing) {
             avatar.padding(.top, 8).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
@@ -885,7 +889,7 @@ private struct TaskChatMessageRow: View {
                 ChatMarkdown(markdown: message.text, mentionRanges: mentionRanges)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, messageInset).padding(.vertical, 8)
+            .padding(.horizontal, TaskChatMessageLayout.messageInset).padding(.vertical, 8)
         }
     }
 
@@ -1120,7 +1124,9 @@ private struct TaskChatLiveRun: View {
                         TaskChatAgentReply(text: item.text, mentionRanges: mentionRanges,
                                            quote: item.id == replies.first?.id ? quote : nil,
                                            revealOriginal: revealOriginal)
-                            .padding(.horizontal, 4).padding(.vertical, 2)
+                            .padding(.leading, TaskChatMessageLayout.textLeadingInset)
+                            .padding(.trailing, TaskChatMessageLayout.messageInset)
+                            .padding(.vertical, 2)
                     } else if approvalIDs.contains(item.id) {
                         ChatRow(item: item).environmentObject(session)
                             .id(TaskChatView.ScrollAnchor.approval(item.id))
