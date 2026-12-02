@@ -26,6 +26,65 @@ struct TaskChatTests {
         #expect(restored.last?.originalUserMessageID != later.id)
     }
 
+    @Test func replyToAMessageSurvivesSaveAndReload() throws {
+        let question = TaskChatMessage(author: .user, text: "Can you check the build?")
+        let answer = TaskChatMessage(author: .bot(id: lead, name: "Lead", avatarColor: nil, avatarImage: nil),
+                                     text: "Build failed at step 4")
+        let followUp = TaskChatMessage(author: .user, text: "Why step 4?", replyToMessageID: answer.id)
+        let legacy = TaskChatMessage(author: .user, text: "Saved before reply targets existed")
+        let data = try JSONEncoder().encode([question, answer, followUp, legacy])
+        let restored = try JSONDecoder().decode([TaskChatMessage].self, from: data)
+
+        #expect(restored[2].replyToMessageID == answer.id)
+        #expect(restored[1].replyToMessageID == nil)
+        #expect(restored[3].replyToMessageID == nil)
+        #expect(TaskChatReply.quotedMessage(for: restored[2], in: restored)?.text == "Build failed at step 4")
+    }
+
+    @Test func replyTargetIsIgnoredWhenTheMessageIsGone() {
+        let stale = UUID()
+        let message = TaskChatMessage(author: .user, text: "Follow up", replyToMessageID: stale)
+        let room = [TaskChatMessage(author: .user, text: "Other")]
+
+        #expect(TaskChatReply.quotedMessage(for: message, in: room) == nil)
+        #expect(TaskChatReply.promptContext(for: message, in: room).isEmpty)
+    }
+
+    @Test func replyQuotePrefersTheChosenMessageOverTheRound() {
+        let original = TaskChatMessage(author: .user, text: "Review this")
+        let earlier = TaskChatMessage(author: .bot(id: lead, name: "Lead", avatarColor: nil, avatarImage: nil),
+                                      text: "The parser drops empty batches")
+        let reply = TaskChatMessage(author: .bot(id: lead, name: "Lead", avatarColor: nil, avatarImage: nil),
+                                    text: "Agreed", originalUserMessageID: original.id, replyToMessageID: earlier.id)
+
+        #expect(TaskChatReply.quotedMessage(for: reply, in: [original, earlier, reply])?.id == earlier.id)
+    }
+
+    @Test func quotePreviewIsOneLineAndShortened() {
+        let long = TaskChatMessage(author: .user, text: "First line\n" + String(repeating: "x", count: 300))
+        let preview = TaskChatReply.preview(of: long, limit: 40)
+        let images = TaskChatMessage(author: .user, text: "", attachmentNames: ["screen.png"])
+
+        #expect(!preview.contains("\n"))
+        #expect(preview.count <= 41)
+        #expect(preview.hasSuffix("…"))
+        #expect(TaskChatReply.preview(of: images) == "screen.png")
+    }
+
+    @Test func promptNamesTheMessageTheUserRepliedTo() {
+        let earlier = TaskChatMessage(author: .bot(id: lead, name: "Lead", avatarColor: nil, avatarImage: nil),
+                                      text: "Build failed at step 4")
+        let reply = TaskChatMessage(author: .user, text: "Why step 4?", replyToMessageID: earlier.id)
+        let context = TaskChatReply.promptContext(for: reply, in: [earlier, reply])
+        let plain = TaskChatReply.promptContext(for: TaskChatMessage(author: .user, text: "Unrelated"),
+                                               in: [earlier])
+
+        #expect(context.contains("Build failed at step 4"))
+        #expect(context.contains("Lead"))
+        #expect(!context.contains("Why step 4?"))
+        #expect(plain.isEmpty)
+    }
+
     @Test func waitsForSharedComputersAndAmbiguousDefaultBoxes() {
         let production = URL(string: "https://example.test")!
         let staging = URL(string: "https://staging.example.test")!

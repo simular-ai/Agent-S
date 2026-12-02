@@ -27,15 +27,71 @@ public struct TaskChatMessage: Identifiable, Equatable, Codable, Sendable {
     public let author: Author
     public let text: String
     public let attachmentNames: [String]?
+    /// The user request a bot's reply answers. Set on bot replies.
     public let originalUserMessageID: UUID?
+    /// The message the user picked to reply to. Set on messages the user sends as a reply.
+    public let replyToMessageID: UUID?
 
     public init(id: UUID = UUID(), author: Author, text: String, attachmentNames: [String]? = nil,
-                originalUserMessageID: UUID? = nil) {
+                originalUserMessageID: UUID? = nil, replyToMessageID: UUID? = nil) {
         self.id = id
         self.author = author
         self.text = text
         self.attachmentNames = attachmentNames
         self.originalUserMessageID = originalUserMessageID
+        self.replyToMessageID = replyToMessageID
+    }
+}
+
+/// Quoting a specific message, so a reply in a long group chat is not ambiguous.
+public enum TaskChatReply {
+    /// The message this one answers: the one the user picked, otherwise the request a bot replied to.
+    public static func quotedMessageID(for message: TaskChatMessage) -> UUID? {
+        message.replyToMessageID ?? message.originalUserMessageID
+    }
+
+    /// The quoted message, if it is still in the room.
+    public static func quotedMessage(for message: TaskChatMessage,
+                                    in messages: [TaskChatMessage]) -> TaskChatMessage? {
+        guard let id = quotedMessageID(for: message) else { return nil }
+        return messages.first { $0.id == id }
+    }
+
+    /// How a speaker is named in the agent's prompt. Notices are not attributed to anyone.
+    public static func speaker(of message: TaskChatMessage) -> String? {
+        switch message.author {
+        case .user: return "User"
+        case let .bot(_, name, _, _): return String(reflecting: name)
+        case .notice: return nil
+        }
+    }
+
+    /// A short quote preview. Attachments stand in when the message has no text.
+    public static func preview(of message: TaskChatMessage, limit: Int = 200) -> String {
+        let text = message.text.isEmpty
+            ? (message.attachmentNames ?? []).joined(separator: ", ")
+            : message.text
+        let flat = text.split(whereSeparator: \.isNewline).joined(separator: " ")
+            .trimmingCharacters(in: .whitespaces)
+        guard flat.count > limit else { return flat }
+        return flat.prefix(limit).trimmingCharacters(in: .whitespaces) + "…"
+    }
+
+    /// Tells the agent which earlier message the user answered. Group history is capped, so the
+    /// quoted message may be older than what the prompt already carries.
+    public static func promptContext(for message: TaskChatMessage, in messages: [TaskChatMessage],
+                                     limit: Int = 4_000) -> String {
+        guard message.replyToMessageID != nil,
+              let quoted = quotedMessage(for: message, in: messages) else { return "" }
+        let speaker = speaker(of: quoted).map { "\($0) " } ?? ""
+        let text = quoted.text.isEmpty ? preview(of: quoted) : String(quoted.text.prefix(limit))
+        return """
+
+
+            The user sent this message as a reply to the earlier message below. Answer it in that context, \
+            even if that message is not in the history above:
+            \(speaker)\(String(reflecting: text))
+            """
     }
 }
 
