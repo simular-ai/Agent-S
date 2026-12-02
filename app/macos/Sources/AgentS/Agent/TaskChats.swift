@@ -374,7 +374,7 @@ final class TaskChats: ObservableObject {
     }
 
     @discardableResult
-    func send(_ text: String, to id: UUID, attachmentURLs: [URL] = []) -> Bool {
+    func send(_ text: String, to id: UUID, attachmentURLs: [URL] = [], replyTo: UUID? = nil) -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasImages = !attachmentURLs.isEmpty
         guard !text.isEmpty || hasImages, let index = rooms.firstIndex(where: { $0.id == id }) else { return false }
@@ -413,8 +413,10 @@ final class TaskChats: ObservableObject {
             images = nil
         }
 
+        // Only keep a reply target that is still in this room, so a stale quote cannot be saved.
+        let replyTarget = replyTo.flatMap { target in room.messages.first { $0.id == target }?.id }
         let message = makeMessage(author: .user, text: text, attachmentNames: images?.files.map(\.lastPathComponent),
-                                  attachmentPreviews: images?.imagePreviews())
+                                  attachmentPreviews: images?.imagePreviews(), replyToMessageID: replyTarget)
         var updated = rooms
         updated[index].messages.append(message)
         updated[index].unfinishedRuns += max(1, recipients.count)
@@ -459,10 +461,10 @@ final class TaskChats: ObservableObject {
 
     private func makeMessage(author: TaskChatMessage.Author, text: String, attachmentNames: [String]? = nil,
                              attachmentPreviews: [Data?]? = nil, originalUserMessageID: UUID? = nil,
-                             transcriptOrder: Int? = nil) -> TaskChatMessage {
+                             replyToMessageID: UUID? = nil, transcriptOrder: Int? = nil) -> TaskChatMessage {
         TaskChatMessage(author: author, text: text, attachmentNames: attachmentNames,
                         attachmentPreviews: attachmentPreviews, originalUserMessageID: originalUserMessageID,
-                        transcriptOrder: transcriptOrder ?? nextTranscriptOrder())
+                        replyToMessageID: replyToMessageID, transcriptOrder: transcriptOrder ?? nextTranscriptOrder())
     }
 
     func busyOffers(in roomID: UUID) -> [TaskChatBusyOffer] {
@@ -983,14 +985,11 @@ final class TaskChats: ObservableObject {
         }.joined(separator: "; ")
         let context = request.cloneNumber == nil ? room.messages[...] : room.messages[...rootIndex]
         let history = context.suffix(24).compactMap { message -> String? in
-            let speaker: String
-            switch message.author {
-            case .user: speaker = "User"
-            case let .bot(_, name, _, _): speaker = String(reflecting: name)
-            case .notice: return nil
-            }
+            guard let speaker = TaskChatReply.speaker(of: message) else { return nil }
             return "\(speaker) \(String(reflecting: String(message.text.prefix(4_000))))"
         }.joined(separator: "\n")
+        // A reply to one specific message: name it, since the capped history may not reach back to it.
+        let replyContext = TaskChatReply.promptContext(for: root, in: room.messages)
         let continued = root.id == original.id ? "" : """
 
             The user approved continuing the paused work below. Use the original user request and the named handoff to resume:
@@ -1022,7 +1021,7 @@ final class TaskChats: ObservableObject {
             \(history)
 
             Current user request:
-            \(String(reflecting: userRequest))\(imageContext)\(continued)\(requestText)
+            \(String(reflecting: userRequest))\(imageContext)\(continued)\(requestText)\(replyContext)
             """
     }
 

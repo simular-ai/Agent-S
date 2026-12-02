@@ -107,6 +107,8 @@ struct TaskChatView: View {
     @State private var showsAttachmentPicker = false
     @State private var isImageDropTargeted = false
     @State private var highlightedMember: UUID?
+    /// The message each group chat's composer is replying to.
+    @State private var replyTargets: [UUID: UUID] = [:]
     @State private var hidesSuggestions = false
     @State private var editing: TaskChatEditSheet?
     @State private var isTitleHovered = false
@@ -171,6 +173,7 @@ struct TaskChatView: View {
         }
         .onChange(of: taskChats.rooms.map(\.id)) { _, rooms in
             attachmentDrafts = attachmentDrafts.filter { rooms.contains($0.key) }
+            replyTargets = replyTargets.filter { rooms.contains($0.key) }
         }
     }
 
@@ -285,8 +288,7 @@ struct TaskChatView: View {
     }
 
     private func transcript(_ room: TaskChatRoom) -> some View {
-        let userMessages = Dictionary(room.messages.lazy.filter { $0.author == .user }.map { ($0.id, $0) },
-                                      uniquingKeysWith: { first, _ in first })
+        let messagesByID = Dictionary(room.messages.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let activeRuns = taskChats.activeRuns(for: room.id)
         let rows = (room.messages.map(TranscriptRow.message) + activeRuns.map(TranscriptRow.activity))
             .sorted { $0.order < $1.order }
@@ -330,13 +332,14 @@ struct TaskChatView: View {
                         switch row {
                         case let .message(message):
                             TaskChatMessageRow(message: message, mentionRanges: room.mentionRanges(in:),
-                                               quote: message.originalUserMessageID.flatMap { userMessages[$0] },
-                                               revealOriginal: revealOriginal)
+                                               quote: TaskChatReply.quotedMessageID(for: message).flatMap { messagesByID[$0] },
+                                               revealOriginal: revealOriginal,
+                                               reply: { replyTargets[room.id] = message.id })
                                 .id(row.id)
                         case let .activity(active):
                             TaskChatLiveRun(name: active.displayName, session: active.session,
                                             mentionRanges: room.mentionRanges(in:),
-                                            quote: userMessages[active.originalUserMessageID],
+                                            quote: messagesByID[active.originalUserMessageID],
                                             revealOriginal: revealOriginal,
                                             stop: { taskChats.stopRun(active.session) },
                                             revealApproval: { proxy.scrollTo(ScrollAnchor.approval($0), anchor: .top) },
@@ -409,6 +412,9 @@ struct TaskChatView: View {
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 .padding(.leading, 4)
             VStack(alignment: .leading, spacing: 4) {
+                if let target = replyTargets[room.id].flatMap({ id in room.messages.first { $0.id == id } }) {
+                    replyBanner(target, in: room.id)
+                }
                 attachmentDetails(attachments, in: room.id)
                 HStack(alignment: .top, spacing: 8) {
                     attachmentButton(for: room.id)
@@ -626,6 +632,38 @@ struct TaskChatView: View {
         }
     }
 
+    private func replyBanner(_ target: TaskChatMessage, in roomID: UUID) -> some View {
+        let speaker = switch target.author {
+        case .user: "your message"
+        case let .bot(_, name, _, _): name
+        case .notice: "a notice"
+        }
+        return HStack(spacing: 8) {
+            Image(systemName: "arrowshape.turn.up.left")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: "Replying to \(speaker)")
+                    .font(.caption.weight(.semibold))
+                Text(verbatim: TaskChatReply.preview(of: target, limit: 120))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            Button {
+                replyTargets[roomID] = nil
+            } label: {
+                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Cancel reply")
+            .help("Cancel reply")
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
+        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.hairline).allowsHitTesting(false) }
+    }
+
     private func chooseMention(_ member: TaskChatMember, in draft: Binding<String>) {
         var text = draft.wrappedValue
         guard let range = mentionRange(in: text) else { return }
@@ -670,9 +708,11 @@ struct TaskChatView: View {
         }
         let text = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachments = attachmentDrafts[room.id] ?? ComposerAttachmentDraft()
-        if taskChats.send(text, to: room.id, attachmentURLs: attachments.files.map(\.url)) {
+        if taskChats.send(text, to: room.id, attachmentURLs: attachments.files.map(\.url),
+                          replyTo: replyTargets[room.id]) {
             draft.wrappedValue = ""
             attachmentDrafts[room.id] = nil
+            replyTargets[room.id] = nil
         }
     }
 }
@@ -737,13 +777,28 @@ private struct TaskChatMessageRow: View {
     let mentionRanges: (String) -> [Range<String.Index>]
     let quote: TaskChatMessage?
     let revealOriginal: (UUID) -> Void
+    let reply: () -> Void
+    @State private var isHovered = false
 
     var body: some View {
+        content
+            .onHover { isHovered = $0 }
+            .contextMenu {
+                Button("Reply to This Message", systemImage: "arrowshape.turn.up.left", action: reply)
+            }
+    }
+
+    @ViewBuilder
+    private var content: some View {
         switch message.author {
         case .user:
-            HStack {
+            HStack(alignment: .bottom, spacing: 6) {
                 Spacer(minLength: 64)
+                replyButton
                 VStack(alignment: .trailing, spacing: 4) {
+                    if let quote {
+                        TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal)
+                    }
                     let attachments = message.attachmentNames ?? []
                     if !message.text.isEmpty || attachments.isEmpty {
                         UserPromptBubble(prompt: message.text, mentionRanges: mentionRanges)
@@ -761,6 +816,7 @@ private struct TaskChatMessageRow: View {
                         if let session = model.agents.first(where: { $0.id == id }) {
                             AgentComputerBadge(platform: model.computerPlatform(for: session.config))
                         }
+                        replyButton
                     }
                     if let quote {
                         TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal)
@@ -770,8 +826,26 @@ private struct TaskChatMessageRow: View {
                 }
             }
         case .notice:
-            Text(verbatim: message.text).font(.callout).foregroundStyle(.secondary)
+            HStack(spacing: 6) {
+                Text(verbatim: message.text).font(.callout).foregroundStyle(.secondary)
+                replyButton
+            }
         }
+    }
+
+    /// Shown while the row is hovered, and always reachable from the row's context menu.
+    private var replyButton: some View {
+        Button(action: reply) {
+            Image(systemName: "arrowshape.turn.up.left")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(4)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(isHovered ? 1 : 0)
+        .accessibilityLabel("Reply to this message")
+        .help("Reply to this message")
     }
 }
 
@@ -780,18 +854,25 @@ private struct TaskChatReplyQuote: View {
     let revealOriginal: (UUID) -> Void
 
     var body: some View {
-        let preview = message.text.isEmpty
-            ? (message.attachmentNames ?? []).joined(separator: ", ")
-            : message.text
+        let preview = TaskChatReply.preview(of: message)
+        let speaker = switch message.author {
+        case .user: "You"
+        case let .bot(_, name, _, _): name
+        case .notice: "Notice"
+        }
         Button {
             revealOriginal(message.id)
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "quote.open")
                     .accessibilityHidden(true)
-                Text(verbatim: preview)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(verbatim: speaker)
+                        .font(.caption2.weight(.semibold))
+                    Text(verbatim: preview)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
             }
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -800,7 +881,7 @@ private struct TaskChatReplyQuote: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Text("In reply to \(preview)"))
+        .accessibilityLabel(Text("In reply to \(speaker): \(preview)"))
         .accessibilityHint("Jump to the original message")
         .help("Jump to the original message")
     }
