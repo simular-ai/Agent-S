@@ -141,6 +141,28 @@ struct TaskChatTests {
         #expect(try JSONDecoder().decode([TaskChatMessage].self, from: stored) == expected)
     }
 
+    @Test func partialRepliesStayWithTheirFailureAndCanBeQuotedAfterReload() throws {
+        let prompt = TaskChatMessage(author: .user, text: "Test the app", transcriptOrder: 1)
+        let author = TaskChatMessage.Author.bot(id: lead, name: "Lead", avatarColor: nil, avatarImage: nil)
+        let first = TaskChatMessage(author: author, text: "Opened the app",
+                                    originalUserMessageID: prompt.id, transcriptOrder: 2, isPartialReply: true)
+        let second = TaskChatMessage(author: author, text: "Checked the main window",
+                                     originalUserMessageID: prompt.id, transcriptOrder: 2, isPartialReply: true)
+        let failure = TaskChatMessage(author: .notice, text: "Lead couldn’t finish.", transcriptOrder: 2)
+        let later = TaskChatMessage(author: .user, text: "Another request", transcriptOrder: 3)
+        var transcript = [prompt, later]
+        for message in [first, second, failure] { transcript.insertInTranscript(message) }
+
+        let saved = try JSONEncoder().encode(transcript)
+        let restored = try JSONDecoder().decode([TaskChatMessage].self, from: saved)
+        #expect(restored == [prompt, first, second, failure, later])
+        let followUp = TaskChatMessage(author: .user, text: "Continue from here", replyToMessageID: second.id)
+        let context = TaskChatReply.promptContext(for: followUp, in: restored)
+        #expect(TaskChatReply.quotedMessage(for: followUp, in: restored)?.agentAuthorID == lead)
+        #expect(context.contains("partial reply"))
+        #expect(context.contains("Checked the main window"))
+    }
+
     @Test func waitsForSharedComputersAndAmbiguousDefaultBoxes() {
         let production = URL(string: "https://example.test")!
         let staging = URL(string: "https://staging.example.test")!

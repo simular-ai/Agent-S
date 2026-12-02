@@ -472,11 +472,11 @@ final class TaskChats: ObservableObject {
     private func makeMessage(author: TaskChatMessage.Author, text: String, attachmentNames: [String]? = nil,
                              attachmentPreviews: [Data?]? = nil, originalUserMessageID: UUID? = nil,
                              replyToMessageID: UUID? = nil, transcriptOrder: Int? = nil,
-                             needsOpenRouterKey: Bool? = nil) -> TaskChatMessage {
+                             needsOpenRouterKey: Bool? = nil, isPartialReply: Bool? = nil) -> TaskChatMessage {
         TaskChatMessage(author: author, text: text, attachmentNames: attachmentNames,
                         attachmentPreviews: attachmentPreviews, originalUserMessageID: originalUserMessageID,
                         replyToMessageID: replyToMessageID, transcriptOrder: transcriptOrder ?? nextTranscriptOrder(),
-                        needsOpenRouterKey: needsOpenRouterKey)
+                        needsOpenRouterKey: needsOpenRouterKey, isPartialReply: isPartialReply)
     }
 
     func busyOffers(in roomID: UUID) -> [TaskChatBusyOffer] {
@@ -870,9 +870,10 @@ final class TaskChats: ObservableObject {
         if let index = rooms.firstIndex(where: { $0.id == request.taskID }) {
             var updated = rooms
             updated[index].unfinishedRuns = max(0, updated[index].unfinishedRuns - 1)
+            let author = TaskChatMessage.Author.bot(id: active.member.id, name: session.config.name,
+                avatarColor: session.config.avatarColor, avatarImage: session.config.avatarImage)
             if success, !canceled, let text = session.taskReply {
-                let reply = makeMessage(author: .bot(id: active.member.id, name: session.config.name,
-                    avatarColor: session.config.avatarColor, avatarImage: session.config.avatarImage),
+                let reply = makeMessage(author: author,
                     text: text, originalUserMessageID: active.originalUserMessageID, transcriptOrder: active.transcriptOrder)
                 // Keep the reply in its original position even if another run finishes first.
                 updated[index].messages.insertInTranscript(reply)
@@ -912,12 +913,19 @@ final class TaskChats: ObservableObject {
                     rooms = updated
                 }
             } else {
+                for progress in session.taskProgressMessages {
+                    let message = makeMessage(author: author, text: progress.text,
+                        originalUserMessageID: active.originalUserMessageID, transcriptOrder: active.transcriptOrder,
+                        isPartialReply: true)
+                    updated[index].messages.insertInTranscript(message)
+                }
                 let failure = canceled || success ? nil : session.taskFailure
                 let reason = if canceled { "stopped." }
                     else if success { "finished without a reply." }
                     else { "couldn’t finish. \(failure?.text ?? "")" }
-                updated[index].messages.append(makeMessage(author: .notice,
+                updated[index].messages.insertInTranscript(makeMessage(author: .notice,
                     text: "\(active.displayName) \(reason)".trimmingCharacters(in: .whitespaces),
+                    transcriptOrder: active.transcriptOrder,
                     needsOpenRouterKey: failure?.needsOpenRouterKey))
                 persistResult(updated)
             }

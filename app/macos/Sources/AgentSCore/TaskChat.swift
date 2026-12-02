@@ -27,6 +27,7 @@ public struct TaskChatMessage: Identifiable, Equatable, Codable, Sendable {
     public let author: Author
     public let text: String
     public let needsOpenRouterKey: Bool?
+    public let isPartialReply: Bool?
     public let attachmentNames: [String]?
     public let attachmentPreviews: [Data?]?
     /// The user request a bot's reply answers. Set on bot replies.
@@ -46,11 +47,12 @@ public struct TaskChatMessage: Identifiable, Equatable, Codable, Sendable {
     public init(id: UUID = UUID(), author: Author, text: String, attachmentNames: [String]? = nil,
                 attachmentPreviews: [Data?]? = nil, originalUserMessageID: UUID? = nil,
                 replyToMessageID: UUID? = nil, transcriptOrder: Int? = nil,
-                needsOpenRouterKey: Bool? = nil) {
+                needsOpenRouterKey: Bool? = nil, isPartialReply: Bool? = nil) {
         self.id = id
         self.author = author
         self.text = text
         self.needsOpenRouterKey = needsOpenRouterKey
+        self.isPartialReply = isPartialReply
         self.attachmentNames = attachmentNames
         self.attachmentPreviews = attachmentPreviews
         self.originalUserMessageID = originalUserMessageID
@@ -84,7 +86,9 @@ public enum TaskChatReply {
     public static func speaker(of message: TaskChatMessage) -> String? {
         switch message.author {
         case .user: return "User"
-        case let .bot(_, name, _, _): return String(reflecting: name)
+        case let .bot(_, name, _, _):
+            let speaker = String(reflecting: name)
+            return message.isPartialReply == true ? "\(speaker) (partial reply)" : speaker
         case .notice: return nil
         }
     }

@@ -799,6 +799,10 @@ final class AgentSession: ObservableObject, Identifiable {
 
     var taskReply: String? { visibleReply(in: items[...]) }
 
+    var taskProgressMessages: [ChatItem] {
+        items.filter { $0.kind == .agent && !$0.isBlankAssistantMessage }
+    }
+
     var taskFailure: ChatItem? {
         items.last(where: { $0.kind == .notice(isError: true) })
     }
