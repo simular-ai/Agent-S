@@ -53,16 +53,19 @@ struct GuestShell {
         }
     }
 
-    /// `tunnelTo` forwards the same loopback port in the guest and on the Mac through SSH.
-    /// Ollama and the OpenRouter proxy have separate ports so each route reaches its own provider.
-    /// The app only connects out, so nothing on the Mac listens on the network (no firewall
-    /// prompt, and only this session can use it).
-    func sshArguments(ip: String, command: String, tunnelTo: UInt16? = nil) -> [String] {
-        let tunnel = tunnelTo.map {
-            ["-R", "127.0.0.1:\($0):127.0.0.1:\($0)", "-o", "ExitOnForwardFailure=yes"]
+    struct ModelTunnel {
+        let hostPort: UInt16
+        let guestPort: UInt16
+        var guestURL: String { "http://127.0.0.1:\(guestPort)" }
+    }
+
+    /// Each turn forwards a different guest loopback port to the appropriate Mac provider.
+    func sshArguments(ip: String, command: String, tunnel: ModelTunnel? = nil) -> [String] {
+        let forwarding = tunnel.map {
+            ["-R", "127.0.0.1:\($0.guestPort):127.0.0.1:\($0.hostPort)", "-o", "ExitOnForwardFailure=yes"]
         } ?? []
         let port = forwardedSSHPort.map { ["-p", String($0)] } ?? []
-        return tunnel + port + [
+        return forwarding + port + [
             "-i", files.sshKey.path,
             "-o", "StrictHostKeyChecking=no",
             "-o", "UserKnownHostsFile=/dev/null",
@@ -103,11 +106,11 @@ struct GuestShell {
     }
 
     /// Runs a command and returns its output and the process the caller can stop.
-    func stream(_ command: String, on ip: String, tunnelTo: UInt16? = nil,
+    func stream(_ command: String, on ip: String, tunnel: ModelTunnel? = nil,
                 standardInput: Pipe? = nil) throws -> (Process, TurnProcessOutput) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        process.arguments = sshArguments(ip: ip, command: command, tunnelTo: tunnelTo)
+        process.arguments = sshArguments(ip: ip, command: command, tunnel: tunnel)
         if let standardInput { process.standardInput = standardInput }
         return (process, try TurnProcessOutput(starting: process))
     }

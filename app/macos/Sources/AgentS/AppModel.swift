@@ -64,9 +64,9 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private struct SandboxTurnLease {
+    private struct SandboxTurn {
         let id = UUID()
-        let agentID: UUID
+        let guestPort: UInt16?
         var cleanupUnconfirmed = false
         var verifyingCleanup = false
     }
@@ -87,7 +87,7 @@ final class AppModel: ObservableObject {
         didSet { if phase != oldValue { scheduleHandoffs() } }
     }
     @Published private(set) var guestIP: String?
-    @Published private var sandboxTurnLease: SandboxTurnLease?
+    @Published private var sandboxTurns: [UUID: SandboxTurn] = [:]
     @Published private var groupComputerControl: GroupComputerControl?
     @Published private var groupControlFailure: (roomID: UUID, message: String)?
     private var groupMacControlRequest: Task<Void, Never>?
@@ -1414,6 +1414,16 @@ final class AppModel: ObservableObject {
             }
         }
         guard !Task.isCancelled, vm.state == .running else { return }
+        if resuming, !sandboxNeedsFullToolInstall {
+            do {
+                try await shell.run(GuestTools.installScriptsCommand, on: ip, timeout: 30)
+            } catch {
+                guard !Task.isCancelled, vm.state == .running else { return }
+                phase = .failed("Couldn’t update the sandbox tools. Try again to finish setup.")
+                return
+            }
+        }
+        guard !Task.isCancelled, vm.state == .running else { return }
         sandboxNeedsFullToolInstall = false
         sandboxCanCheckpoint = true
         phase = .ready
@@ -1718,11 +1728,8 @@ final class AppModel: ObservableObject {
         case .preparing, .booting, .stopping: return "Waiting for the sandbox…"
         case .failed where vm.state == .running: return "Finish sandbox setup to chat"
         case .ready:
-            if sandboxHasOtherTurn(than: session) {
-                if sandboxTurnLease?.cleanupUnconfirmed == true {
-                    return "Finishing the previous sandbox turn. If it stays busy, turn the sandbox off and back on."
-                }
-                return "Another agent is using the sandbox"
+            if sandboxTurns[session.modelCredentialID]?.cleanupUnconfirmed == true {
+                return "Finishing this agent’s previous sandbox turn. If it stays busy, turn the sandbox off and back on."
             }
             return nil
         default: return "Turn the computer on to chat"
@@ -2046,7 +2053,7 @@ final class AppModel: ObservableObject {
     }
 
     var sandboxHasActiveTurn: Bool {
-        sandboxTurnLease != nil || agents.contains { $0.config.usesLocalComputer && $0.isRunning }
+        !sandboxTurns.isEmpty
     }
 
     private struct AccountFailure: LocalizedError {
@@ -2236,13 +2243,6 @@ final class AppModel: ObservableObject {
             && session.config == session.config.enforcingPrivacy && followUp.route == memoryRoute(for: session)
     }
 
-    private func sandboxHasOtherTurn(than session: AgentSession) -> Bool {
-        if let lease = sandboxTurnLease {
-            return lease.agentID != session.id || lease.cleanupUnconfirmed || !session.isRunning
-        }
-        return agents.contains { $0 !== session && $0.config.usesLocalComputer && $0.isRunning }
-    }
-
     private func sendReadyQueuedFollowUps(preferring completed: AgentSession) {
         let ordered = [completed] + agents.filter { $0 !== completed }
         for session in ordered where session.isReadyForQueuedFollowUp {
@@ -2260,7 +2260,7 @@ final class AppModel: ObservableObject {
         let config = session.config
         guard automatic, config == config.enforcingPrivacy, followUp.route == memoryRoute(for: session) else { return false }
         return groupControlsComputer(config.taskComputerID)
-            || (config.usesLocalComputer && phase == .ready && !isSavingSandbox && sandboxHasOtherTurn(than: session))
+            || (config.usesLocalComputer && phase == .ready && !isSavingSandbox && sandboxTurns[session.modelCredentialID] != nil)
     }
 
     func sendQueuedFollowUp(for session: AgentSession, forcedID: UUID? = nil, automatic: Bool = false) {
@@ -2433,7 +2433,7 @@ final class AppModel: ObservableObject {
     private func handoffIsWaiting(for session: AgentSession) -> Bool {
         if session.isRunning || session.isSendingSteering { return true }
         guard session.config.usesLocalComputer else { return false }
-        if isSavingSandbox || sandboxHasOtherTurn(than: session) { return true }
+        if isSavingSandbox || sandboxTurns[session.modelCredentialID] != nil { return true }
         switch phase {
         case .preparing, .booting, .stopping: return true
         default: return false
@@ -2789,10 +2789,9 @@ final class AppModel: ObservableObject {
             return .wait(blocker.id == session.modelCredentialID
                 ? "\(config.name) is working in its own chat." : "Another agent is using \(config.taskComputerName).")
         }
-        if config.usesLocalComputer, phase == .ready, !isSavingSandbox, sandboxHasOtherTurn(than: session) {
-            if sandboxTurnLease?.cleanupUnconfirmed != true || sandboxTurnLease?.verifyingCleanup == true {
-                return .wait("Waiting for the previous sandbox turn to finish.")
-            }
+        if config.usesLocalComputer, let turn = sandboxTurns[session.modelCredentialID],
+           !turn.cleanupUnconfirmed || turn.verifyingCleanup {
+            return .wait("Waiting for this agent’s previous sandbox turn to finish.")
         }
         if let blocker = computerChatBlocker(for: session) { return .unavailable(blocker) }
         if config.harness == .codex, config.provider == .codexAccount, accountStatus(for: config).needsVerification {
@@ -2876,7 +2875,8 @@ final class AppModel: ObservableObject {
         if config.privacy == .thisMac {
             return sendToMac(prompt, to: session, memoryRoute: route, verifyRoute: verifyRoute)
         }
-        guard config.usesLocalComputer, sandboxTurnLease == nil,
+        let agentID = session.modelCredentialID
+        guard config.usesLocalComputer, sandboxTurns[agentID] == nil,
               let ip = guestIP, let endpoint = localModelEndpoint(for: session) else { return false }
         let shell = shell
         let provider = config.provider
@@ -2886,15 +2886,28 @@ final class AppModel: ObservableObject {
         case .openAICompatible: OpenAICompatibleProxy.port
         case .claudeAccount, .codexAccount: nil
         }
-        let lease = SandboxTurnLease(agentID: session.id)
-        sandboxTurnLease = lease
+        // Keep each reverse forward alive only for its own turn. These guest ports are
+        // below Linux’s default ephemeral range and away from the sandbox services.
+        let tunnel: GuestShell.ModelTunnel?
+        if let port {
+            let used = Set(sandboxTurns.values.compactMap(\.guestPort))
+            guard let guestPort = (UInt16(20_000)..<30_000).first(where: { !used.contains($0) }) else {
+                session.noticeFromApp("No sandbox model ports are available.")
+                return false
+            }
+            tunnel = GuestShell.ModelTunnel(hostPort: port, guestPort: guestPort)
+        } else {
+            tunnel = nil
+        }
+        let turn = SandboxTurn(guestPort: tunnel?.guestPort)
+        sandboxTurns[agentID] = turn
         session.send(prompt, harness: harness, shell: shell, ip: ip, model: activeModel(for: config),
-                     ollamaURL: endpoint.url, provider: provider, apiKey: endpoint.key,
-                     tunnelTo: port, memoryRoute: route, verifyRoute: verifyRoute,
+                     ollamaURL: tunnel?.guestURL ?? endpoint.url, provider: provider, apiKey: endpoint.key,
+                     tunnel: tunnel, memoryRoute: route, verifyRoute: verifyRoute,
                      resolveModelLimits: modelLimitResolver(for: session, proxyToken: endpoint.key),
                      resolveImageInput: deepSeekImageResolver(for: session),
                      sandboxTurnEnded: { [weak self, weak session] result in
-            self?.sandboxTurnEnded(result, leaseID: lease.id, session: session)
+            self?.sandboxTurnEnded(result, agentID: agentID, turnID: turn.id, session: session)
         }) {
             if !includesScreenContext { return nil }
             return await Self.screenNow(shell: shell, ip: ip)
@@ -2902,27 +2915,27 @@ final class AppModel: ObservableObject {
         return true
     }
 
-    /// Only a confirmed guest teardown releases the shared computer for another turn.
-    private func sandboxTurnEnded(_ result: AgentSession.SandboxTurnEnd, leaseID: UUID, session: AgentSession?) {
-        guard sandboxTurnLease?.id == leaseID else { return }
+    /// Keep a runner and its model port reserved until its guest service has stopped.
+    private func sandboxTurnEnded(_ result: AgentSession.SandboxTurnEnd, agentID: UUID, turnID: UUID, session: AgentSession?) {
+        guard sandboxTurns[agentID]?.id == turnID else { return }
         switch result {
         case .finished:
-            sandboxTurnLease = nil
+            sandboxTurns[agentID] = nil
             scheduleTaskChatAdvance()
         case .requiresVerification(let confirm):
-            sandboxTurnLease?.cleanupUnconfirmed = true
-            sandboxTurnLease?.verifyingCleanup = true
+            sandboxTurns[agentID]?.cleanupUnconfirmed = true
+            sandboxTurns[agentID]?.verifyingCleanup = true
             Task { @MainActor [weak self, weak session] in
                 guard let self else { return }
                 defer {
-                    if self.sandboxTurnLease?.id == leaseID { self.sandboxTurnLease?.verifyingCleanup = false }
+                    if self.sandboxTurns[agentID]?.id == turnID { self.sandboxTurns[agentID]?.verifyingCleanup = false }
                     self.scheduleTaskChatAdvance()
                 }
                 for _ in 0..<3 {
-                    guard self.sandboxTurnLease?.id == leaseID, self.vm.state == .running else { return }
+                    guard self.sandboxTurns[agentID]?.id == turnID, self.vm.state == .running else { return }
                     if await confirm() {
-                        guard self.sandboxTurnLease?.id == leaseID else { return }
-                        self.sandboxTurnLease = nil
+                        guard self.sandboxTurns[agentID]?.id == turnID else { return }
+                        self.sandboxTurns[agentID] = nil
                         if let completed = session ?? self.agents.first {
                             self.sendReadyQueuedFollowUps(preferring: completed)
                         }
@@ -3094,31 +3107,18 @@ final class AppModel: ObservableObject {
         return customModelProxy.token(for: clientID, baseURL: config.baseURL, model: config.model, apiKey: key)
     }
 
-    /// The focused desktop window and any existing browser tab, from one guest query.
+    /// A hint about the shared desktop. Browser state belongs to the agent’s browser.
     static func screenNow(shell: GuestShell, ip: String) async -> String? {
         let command = #"""
         pid=$(DISPLAY=:0 xdotool getactivewindow getwindowpid 2>/dev/null)
         if [[ $pid =~ ^[0-9]+$ ]]; then
-          ps -p "$pid" -o comm= 2>/dev/null | head -c 80 | base64 -w0
+          ps -p "$pid" -o comm= 2>/dev/null
         fi
-        printf '\n'
-        curl -fs -m 2 http://127.0.0.1:9222/json/list || true
         """#
-        guard let output = try? await shell.run(command, on: ip), let separator = output.firstIndex(of: "\n") else {
-            return "Screen now: state unavailable. Inspect the desktop with ui tree or the browser with web snapshot."
-        }
-        let process = Data(base64Encoded: String(output[..<separator])).map { String(decoding: $0, as: UTF8.self) } ?? ""
-        let json = output[output.index(after: separator)...]
-        let tabs = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [[String: Any]]
-        let foreground = screenLabel(process, limit: 80)
-        let window = foreground.isEmpty ? "No focused app could be identified." : "Focused desktop app process: \(foreground)."
-        guard let page = tabs?.first(where: { $0["type"] as? String == "page" }) else {
-            return "Screen now: \(window) Use ui tree to inspect the desktop or web snapshot if the task uses a browser."
-        }
-        let address = screenLabel(page["url"] as? String ?? "", limit: 200)
-        let pageTitle = screenLabel(page["title"] as? String ?? "", limit: 80)
-        return "Screen now: \(window) Browser tab: \(address), page title: \(pageTitle). "
-            + "Inspect the active app with ui tree or the page with web snapshot."
+        let process = (try? await shell.run(command, on: ip, timeout: 3)) ?? ""
+        let foreground = screenLabel(process.trimmingCharacters(in: .whitespacesAndNewlines), limit: 80)
+        guard !foreground.isEmpty else { return nil }
+        return "Screen now: focused desktop app process: \(foreground). Use ui tree to inspect it."
     }
 
     private static func screenLabel(_ value: String, limit: Int) -> String {
@@ -3133,10 +3133,10 @@ final class AppModel: ObservableObject {
         case .stopping:
             phase = .stopping
         case .stopped:
-            sandboxTurnLease = nil
+            sandboxTurns.removeAll()
             if case .needsSetup = phase {} else { phase = .stopped }
         case let .failed(message):
-            if vm.machine == nil { sandboxTurnLease = nil }
+            if vm.machine == nil { sandboxTurns.removeAll() }
             phase = .failed(message)
         }
         cancelSandboxStartup()

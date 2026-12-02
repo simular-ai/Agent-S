@@ -2,8 +2,7 @@ import Foundation
 
 /// The command that runs one DeepSeek Harness (`dsh`) turn inside the guest: headless, JSON
 /// events, the model reached through the turn's tunnel (Ollama or the matching model proxy).
-/// dsh reads AGENTS.md, so the turn writes Agent S’s instructions there, and a patch overlay that
-/// sets the model and keeps everything else local: no session-log upload to DeepSeek, no
+/// Its patch sets the instructions and model and keeps everything else local: no session-log upload to DeepSeek, no
 /// telemetry, no DeepSeek web search. Its shell runs unconfined (the computer is the sandbox),
 /// which also drops the sandbox-escalation arguments small models confuse with the required ones.
 public struct DeepSeekCommand: Equatable, Sendable {
@@ -17,6 +16,7 @@ public struct DeepSeekCommand: Equatable, Sendable {
     private let modelLimits: ModelTokenLimits?
     private let acceptsImages: Bool
     private let guestImages: [DeepSeekGuestImage]
+    private let agentID: UUID?
 
     /// Pinned: dsh is a developer preview with breaking changes between releases.
     public static let version = "0.2.2-rc.5"
@@ -25,7 +25,7 @@ public struct DeepSeekCommand: Equatable, Sendable {
     public init(prompt: String, resume: String?, model: String, provider: ModelProvider = .ollama,
                 apiKey: String? = nil, guestPort: UInt16 = 11434, allowsSteering: Bool = false,
                 modelLimits: ModelTokenLimits? = nil, acceptsImages: Bool = false,
-                guestImages: [DeepSeekGuestImage] = []) {
+                guestImages: [DeepSeekGuestImage] = [], agentID: UUID? = nil) {
         self.prompt = prompt
         self.resume = resume
         self.model = model
@@ -36,6 +36,7 @@ public struct DeepSeekCommand: Equatable, Sendable {
         self.modelLimits = modelLimits
         self.acceptsImages = acceptsImages
         self.guestImages = acceptsImages ? guestImages : []
+        self.agentID = agentID
     }
 
     /// The overlay applied on top of dsh's headless profile.
@@ -59,7 +60,13 @@ public struct DeepSeekCommand: Equatable, Sendable {
         let headroom = DeepSeekSDKProfile.compactionHeadroom(contextTokens: limits.contextTokens, outputTokens: limits.outputTokens)
         let compactionSettings = hasLimits
             ? "\n- id: compaction-basic\n  config:\n    headroomTokens: \(headroom)\n    maxTokens: \(max(1, headroom))" : ""
+        let instructions = AgentInstructions.text(for: .deepSeek)
+            .components(separatedBy: "\n").joined(separator: "\n      ")
         return """
+        - id: system-prompt
+          config:
+            personaPrefix: |-
+              \(instructions)
         - id: llm-pi-ai
           config:
             providers:
@@ -92,19 +99,15 @@ public struct DeepSeekCommand: Equatable, Sendable {
     }
 
     public var remoteShell: String {
-        let patchPath = switch provider {
-        case .openRouter, .openAICompatible: "/home/sai/.dsh/agent-s-\(provider.rawValue).patch.yml"
-        default: Self.patchPath
-        }
+        let patchPath = agentID.map { "/home/sai/.dsh/agent-s-\($0.uuidString.lowercased()).patch.yml" }
+            ?? (provider == .ollama ? Self.patchPath : "/home/sai/.dsh/agent-s-\(provider.rawValue).patch.yml")
         var dsh = ["dsh", "--profile", "headless", "--patch", patchPath, "--json"]
         if let resume { dsh += ["--session-id", quote(resume)] }
         dsh.append(quote(prompt))
         let images = guestImages.isEmpty ? ""
             : "AGENT_S_DSH_PROMPT_IMAGES=\(quote(String(decoding: try! JSONEncoder().encode(guestImages), as: UTF8.self))) "
         return "mkdir -p ~/work ~/.dsh && cd ~/work"
-            + " && printf '%s\\n' \(quote(AgentInstructions.text(for: .deepSeek))) > AGENTS.md"
             + " && printf '%s\\n' \(quote(patch)) > \(patchPath)"
-            + " && printf '%s\\n' \(quote(DeepSeekStreamingPlugin.source)) > ~/.dsh/\(DeepSeekStreamingPlugin.filename)"
             + " && DISPLAY=:0 DSH_TELEMETRY_MODE=DISABLED AGENT_S_PROXY_KEY=\(quote(apiKey)) "
             + images
             + (allowsSteering ? "AGENT_S_STEERING=1 " : "")

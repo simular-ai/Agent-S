@@ -161,7 +161,7 @@ struct ClaudeCommandTests {
     @Test func pointsClaudeCodeAtOllamaAndStreams() {
         let shell = ClaudeCommand(prompt: "hi", resume: nil, model: "qwen3-coder",
                                   ollamaURL: "http://192.168.64.1:11434").remoteShell
-        #expect(shell.hasPrefix("cd ~/work && rm -f AGENTS.md && DISPLAY=:0 "))
+        #expect(shell.hasPrefix("cd ~/work && DISPLAY=:0 "))
         #expect(shell.contains("ANTHROPIC_BASE_URL='http://192.168.64.1:11434'"))
         #expect(shell.contains("ANTHROPIC_AUTH_TOKEN='ollama'"))
         #expect(shell.contains("--output-format stream-json --verbose --include-partial-messages"))
@@ -192,14 +192,14 @@ struct ClaudeCommandTests {
 
 @Suite("Running Codex in the guest")
 struct CodexTests {
-    @Test func runsCodexOnOllamaWithInstructionsInAgentsFile() {
+    @Test func runsCodexOnOllamaWithDeveloperInstructions() {
         let shell = CodexCommand(prompt: "hi", resume: nil, model: "gemma4").remoteShell
-        #expect(shell.hasPrefix("cd ~/work && printf '%s\\n' 'You are Sai."))
-        #expect(shell.contains("> AGENTS.md && DISPLAY=:0 AGENT_S_PROXY_KEY='ollama' CODEX_OSS_BASE_URL=http://127.0.0.1:11434/v1 exec node -e"))
-        #expect(shell.contains(#"app-server --listen stdio://"#))
+        #expect(shell.hasPrefix("cd ~/work && DISPLAY=:0 AGENT_S_PROXY_KEY='ollama' CODEX_OSS_BASE_URL=http://127.0.0.1:11434/v1 exec node -e "))
+        #expect(shell.contains("developer_instructions="))
+        #expect(!shell.contains("> AGENTS.md"))
         #expect(shell.contains(#"-c 'model_provider="ollama"' -c 'model="gemma4"'"#))
         #expect(shell.contains("view_image"))
-        #expect(shell.contains(#"exec_command(cmd: "web snapshot")"#))
+        #expect(shell.contains(#"exec_command(cmd: \"web snapshot\")"#))
         #expect(shell.contains(#"-c 'web_search="disabled"'"#))
         #expect(shell.contains(" -- '' 'hi' app-server"))
     }
@@ -283,7 +283,7 @@ struct GuestToolsTests {
 
     @Test func installsDesktopLauncherInTheScriptsOnlyRefresh() {
         let refresh = GuestTools.installScriptsCommand
-        #expect(GuestTools.ui.contains(#"exec /usr/local/lib/sai/launch-desktop-app "$@""#))
+        #expect(GuestTools.uiAction.contains(#"exec /usr/local/lib/sai/launch-desktop-app "$@""#))
         #expect(GuestTools.uiScript.contains("ui launch <app>"))
         #expect(refresh.contains("sudo tee /usr/local/lib/sai/launch-desktop-app"))
         #expect(refresh.contains("systemctl --user daemon-reload"))
@@ -311,8 +311,11 @@ struct GuestToolsTests {
     @Test func webDrivesChromiumOverLocalDebuggingPort() {
         #expect(GuestTools.browserLauncher.contains("--remote-debugging-port=9222 --remote-debugging-address=127.0.0.1"))
         #expect(GuestTools.webScript.contains("ariaSnapshot({ mode: 'ai' })"))
+        #expect(GuestTools.backgroundBrowserLauncher.contains("--headless"))
+        #expect(GuestTools.backgroundBrowserLauncher.contains("--remote-debugging-port=0"))
+        #expect(GuestTools.web.contains("DevToolsActivePort"))
         #expect(GuestTools.installCommand.contains("playwright-core@1.65.1"))
-        #expect(GuestTools.ui.contains("exec web open"))
+        #expect(GuestTools.uiAction.contains("AGENT_S_BROWSER_AGENT= AGENT_S_BROWSER_FOREGROUND=1 exec web open"))
     }
 
     @Test func chromiumRunsInTheGuestUserServiceWithDesktopAccessibility() {
@@ -326,7 +329,7 @@ struct GuestToolsTests {
     }
 
     @Test func webWaitsForTheBrowserWithoutKillingOrRestartingIt() {
-        #expect(GuestTools.web.contains("systemctl --user start agent-s-browser.service"))
+        #expect(GuestTools.web.contains(#"systemctl --user start "$service""#))
         #expect(GuestTools.web.contains("if ! wait_for_browser"))
         #expect(!GuestTools.web.contains("pkill"))
         #expect(!GuestTools.web.contains("--user restart"))
@@ -401,7 +404,8 @@ struct DeepSeekTests {
         let command = DeepSeekCommand(prompt: "hi", resume: nil, model: "gemma4")
         let shell = command.remoteShell
         #expect(shell.contains("dsh --profile headless --patch /home/sai/.dsh/agent-s.patch.yml --json 'hi' </dev/null"))
-        #expect(shell.contains("> AGENTS.md"))
+        #expect(!shell.contains("> AGENTS.md"))
+        #expect(command.patch.contains("personaPrefix: |-"))
         #expect(shell.contains(#"bash(command: "web snapshot", description: "Inspect the current webpage")"#))
         #expect(shell.contains("DSH_TELEMETRY_MODE=DISABLED AGENT_S_PROXY_KEY='ollama'"))
         // Nothing goes to DeepSeek: no session-log upload, telemetry or DeepSeek web search.
