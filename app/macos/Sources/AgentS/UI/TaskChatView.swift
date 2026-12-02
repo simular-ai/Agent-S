@@ -1144,6 +1144,7 @@ private struct TaskChatLiveRun: View {
                                           expandedStepSelection: $expandedStepID)
                             .background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
                             .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.hairline).allowsHitTesting(false) }
+                            .padding(.leading, TaskChatMessageLayout.textLeadingInset - ChatActivitySteps.titleLeadingInset)
                     }
                 case let .message(item):
                     // The .user row contains the generated group prompt.
