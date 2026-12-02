@@ -655,6 +655,40 @@ struct AgentAvatar: View {
     }
 }
 
+/// The local account's identity for messages authored by the person using this Mac.
+struct LocalChatUserAvatar: View {
+    private static let accountName = NSFullUserName().trimmingCharacters(in: .whitespacesAndNewlines)
+    static var displayName: String { accountName.isEmpty ? String(localized: "You") : accountName }
+
+    let size: CGFloat
+
+    private var initials: String {
+        let nameParts = Self.accountName.split(whereSeparator: \.isWhitespace)
+        let first = nameParts.first?.first.map(String.init) ?? ""
+        let last = nameParts.count > 1 ? nameParts.last?.first.map(String.init) ?? "" : ""
+        return (first + last).uppercased()
+    }
+
+    var body: some View {
+        Circle()
+            .fill(Theme.bubble)
+            .overlay {
+                if initials.isEmpty {
+                    Image(systemName: "person.fill")
+                        .font(.system(size: size * 0.46, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text(verbatim: initials)
+                        .font(.system(size: size * 0.42, weight: .semibold, design: .rounded))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                        .padding(.horizontal, 3)
+                }
+            }
+            .frame(width: size, height: size)
+    }
+}
+
 /// One agent's name, inference route, and latest message, with a spinner while it works.
 struct ConversationRow: View {
     @EnvironmentObject private var model: AppModel

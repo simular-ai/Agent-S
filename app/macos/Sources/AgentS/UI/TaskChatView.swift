@@ -187,7 +187,6 @@ struct TaskChatView: View {
             header(room)
             Divider()
             transcript(room)
-            Divider()
             VStack(alignment: .leading, spacing: 6) {
                 if let error = taskChats.sendError(for: room.id) ?? taskChats.error {
                     Text(verbatim: error).font(.caption).foregroundStyle(.red)
@@ -415,85 +414,80 @@ struct TaskChatView: View {
         let hasImages = !attachments.files.isEmpty
         let target = replyTarget(in: room)
         let recipients = room.addressedRecipients(in: text, hasAttachments: hasImages, replyingTo: target)
-        let recipientSummary: String? = if target?.agentAuthorID != nil {
-            recipients == nil ? "The agent you’re replying to is no longer in this group." : nil
+        let recipientSummary = if target?.agentAuthorID != nil && recipients == nil {
+            "The agent you’re replying to is no longer in this group."
         } else {
             recipientLabel(recipients, members: room.members)
         }
         let importing = attachments.pendingDrops > 0
         let dropTarget = isImageDropTargeted && !importing
         let actionEnabled = action != .none
-        let completesMention = if case .completeMention = action { true } else { false }
-        let actionLabel = completesMention ? "Select agent mention" : "Send message"
-        let editorShape = RoundedRectangle(cornerRadius: 12)
-        return VStack(alignment: .leading, spacing: 6) {
-            VStack(alignment: .leading, spacing: 0) {
+        let actionLabel = if case .completeMention = action { "Select agent mention" } else { "Send message" }
+        return VStack(alignment: .leading, spacing: 5) {
+            Text(recipientSummary)
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                .padding(.leading, 4)
+            VStack(alignment: .leading, spacing: 4) {
                 if let target {
                     replyBanner(target, in: room.id)
-                    Divider()
                 }
                 attachmentDetails(attachments, in: room.id)
-                TextField(target == nil ? "Message the group…" : "Write a reply…",
-                          text: draft, axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .font(.body)
-                    .lineLimit(1...6)
-                    .focused($composerFocused)
-                    .onSubmit { submit(draft, room: room, suggestions: suggestions) }
-                    .onKeyPress(.return, phases: [.down, .repeat]) { press in
-                        let modifiers = press.modifiers.intersection([.shift, .command, .control, .option])
-                        let window = NSApp.currentEvent?.window ?? NSApp.keyWindow
-                        guard modifiers == .shift, let editor = window?.firstResponder as? NSTextView,
-                              !editor.hasMarkedText() else { return .ignored }
-                        editor.insertNewlineIgnoringFieldEditor(nil)
-                        return .handled
+                HStack(alignment: .top, spacing: 8) {
+                    attachmentButton(for: room.id)
+                        .disabled(importing)
+                    HStack(alignment: .bottom, spacing: 8) {
+                        TextField(target?.agentAuthorID == nil ? "Message the group…" : "Write a reply…",
+                                  text: draft, axis: .vertical)
+                            .textFieldStyle(.plain)
+                            .font(.body)
+                            .lineLimit(1...6)
+                            .focused($composerFocused)
+                            .onSubmit { submit(draft, room: room, suggestions: suggestions) }
+                            .onKeyPress(.return, phases: [.down, .repeat]) { press in
+                                let modifiers = press.modifiers.intersection([.shift, .command, .control, .option])
+                                let window = NSApp.currentEvent?.window ?? NSApp.keyWindow
+                                guard modifiers == .shift, let editor = window?.firstResponder as? NSTextView,
+                                      !editor.hasMarkedText() else { return .ignored }
+                                editor.insertNewlineIgnoringFieldEditor(nil)
+                                return .handled
+                            }
+                            .onKeyPress(.upArrow) { moveMention(by: -1, in: suggestions, from: selectedMember) }
+                            .onKeyPress(.downArrow) { moveMention(by: 1, in: suggestions, from: selectedMember) }
+                            .onKeyPress(.escape) {
+                                guard !suggestions.isEmpty else { return .ignored }
+                                hidesSuggestions = true
+                                highlightedMember = nil
+                                return .handled
+                            }
+                            .background(ComposerKeyboardShortcuts(
+                                isEnabled: composerFocused,
+                                onReturn: { submit(draft, room: room, suggestions: suggestions) },
+                                paste: { pasteImages(in: room.id) }
+                            ))
+                            .padding(.vertical, 9)
+                        Button { submit(draft, room: room, suggestions: suggestions) } label: {
+                            Image(systemName: "arrow.up").font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(Theme.onAccent)
+                                .frame(width: 34, height: 34)
+                                .background(Theme.accent, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .modifier(ChatButtonHover(tint: Theme.onAccent.opacity(0.15)))
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .disabled(!actionEnabled)
+                        .opacity(actionEnabled ? 1 : 0.4)
+                        .accessibilityLabel(actionLabel)
+                        .help(actionLabel)
                     }
-                    .onKeyPress(.upArrow) { moveMention(by: -1, in: suggestions, from: selectedMember) }
-                    .onKeyPress(.downArrow) { moveMention(by: 1, in: suggestions, from: selectedMember) }
-                    .onKeyPress(.escape) {
-                        guard !suggestions.isEmpty else { return .ignored }
-                        hidesSuggestions = true
-                        highlightedMember = nil
-                        return .handled
-                    }
-                    .background(ComposerKeyboardShortcuts(
-                        isEnabled: composerFocused,
-                        onReturn: { submit(draft, room: room, suggestions: suggestions) },
-                        paste: { pasteImages(in: room.id) }
-                    ))
-                    .padding(.horizontal, 12).padding(.vertical, 10)
+                }
+                .padding(.leading, 8).padding(.trailing, 6)
             }
-            .background(Theme.card, in: editorShape)
-            .clipShape(editorShape)
+            .padding(.vertical, 6)
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: 24))
             .overlay {
-                editorShape.strokeBorder(dropTarget ? Theme.accent : Theme.hairline, lineWidth: dropTarget ? 2 : 1)
+                RoundedRectangle(cornerRadius: 24)
+                    .strokeBorder(dropTarget ? Theme.accent : Theme.hairline, lineWidth: dropTarget ? 2 : 1)
                     .allowsHitTesting(false)
-            }
-            HStack(spacing: 6) {
-                attachmentButton(for: room.id).disabled(importing)
-                if let recipientSummary {
-                    Text(recipientSummary)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .help(recipientSummary)
-                }
-                Spacer(minLength: 4)
-                Button { submit(draft, room: room, suggestions: suggestions) } label: {
-                    Label(completesMention ? "Select" : "Send",
-                          systemImage: completesMention ? "checkmark" : "arrow.up")
-                        .font(.callout.weight(.semibold))
-                        .padding(.horizontal, 10).padding(.vertical, 6)
-                        .foregroundStyle(actionEnabled ? Theme.onAccent : Color.secondary)
-                        .background(actionEnabled ? Theme.accent : Theme.bubble, in: Capsule())
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .modifier(ChatButtonHover(tint: Theme.onAccent.opacity(0.15)))
-                .keyboardShortcut(.return, modifiers: .command)
-                .disabled(!actionEnabled)
-                .fixedSize()
-                .accessibilityLabel(actionLabel)
-                .help(actionLabel)
             }
         }
     }
@@ -662,7 +656,7 @@ struct TaskChatView: View {
 
     private func replyBanner(_ target: TaskChatMessage, in roomID: UUID) -> some View {
         let quote = TaskChatQuoteExcerpt(message: target, inComposer: true)
-        return HStack(spacing: 8) {
+        return HStack(spacing: 4) {
             quote
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .ignore)
@@ -682,8 +676,10 @@ struct TaskChatView: View {
             .accessibilityLabel("Cancel reply")
             .help("Cancel reply")
         }
-        .padding(.leading, 12).padding(.trailing, 6).padding(.vertical, 3)
-        .background(Theme.sidebar)
+        .padding(.trailing, 4)
+        .background(Theme.bubble, in: RoundedRectangle(cornerRadius: 8))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .padding(.horizontal, 8)
     }
 
     private func chooseMention(_ member: TaskChatMember, in draft: Binding<String>) {
@@ -817,8 +813,7 @@ private struct TaskChatMessageRow: View {
     private var content: some View {
         switch message.author {
         case .user:
-            messageRow(name: "You", avatar: AgentAvatar(name: "You", avatarImage: nil,
-                                                        avatarColor: nil, size: avatarSize)) {
+            messageRow(name: LocalChatUserAvatar.displayName, avatar: LocalChatUserAvatar(size: avatarSize)) {
                 if !message.text.isEmpty {
                     UserPromptBubble(prompt: message.text, mentionRanges: mentionRanges, embedded: true)
                 }
@@ -840,7 +835,7 @@ private struct TaskChatMessageRow: View {
         }
     }
 
-    private func messageRow<Content: View>(name: String, avatar: AgentAvatar,
+    private func messageRow<Content: View>(name: String, avatar: some View,
                                            platform: AgentComputerPlatform? = nil,
                                            @ViewBuilder body: () -> Content) -> some View {
         HStack(alignment: .top, spacing: avatarSpacing) {
@@ -916,7 +911,7 @@ private struct TaskChatQuoteExcerpt: View {
 
     var speaker: String {
         switch message.author {
-        case .user: "You"
+        case .user: LocalChatUserAvatar.displayName
         case let .bot(_, name, _, _): name
         case .notice: "Notice"
         }
@@ -925,20 +920,42 @@ private struct TaskChatQuoteExcerpt: View {
     var preview: String { TaskChatReply.preview(of: message) }
 
     var body: some View {
-        let sender = (inComposer ? Text("Replying to \(speaker)") : Text(verbatim: speaker)).bold()
-        return HStack(spacing: 6) {
-            Image(systemName: "arrowshape.turn.up.left")
-                .accessibilityHidden(true)
-            Group {
-                if preview.isEmpty {
-                    sender
-                } else {
-                    Text("\(sender) · \(Text(verbatim: preview).foregroundStyle(.secondary))")
-                }
+        if inComposer {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: speaker)
+                    .fontWeight(.semibold)
+                    .lineLimit(1)
+                Text(verbatim: preview)
+                    .foregroundStyle(Color(nsColor: .secondaryLabelColor))
+                    .lineLimit(1)
             }
-            .lineLimit(1)
+            .font(.caption)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.leading, 10).padding(.trailing, 8).padding(.vertical, 5)
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(Color.primary.opacity(0.5))
+                    .frame(width: 3)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        } else {
+            let sender = Text(verbatim: speaker).bold()
+            HStack(spacing: 6) {
+                Image(systemName: "arrowshape.turn.up.left")
+                    .accessibilityHidden(true)
+                Group {
+                    if preview.isEmpty {
+                        sender
+                    } else {
+                        Text("\(sender) · \(Text(verbatim: preview).foregroundStyle(.secondary))")
+                    }
+                }
+                .lineLimit(1)
+            }
+            .font(.callout)
         }
-        .font(.callout)
     }
 }
 
