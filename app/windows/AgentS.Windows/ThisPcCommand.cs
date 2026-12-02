@@ -16,6 +16,11 @@ internal sealed class ThisPcCommand(string ownerId, Func<ApprovalRequest, Cancel
         Do one clear step at a time and verify the result. Only delete, overwrite, send, post, buy or sign in if the user requested it.
         """;
 
+    public const string CodexHostGuidance =
+        "For Windows shell and file work, call pc_command. Agent S runs approved pc_command calls in Git Bash on the Windows PC " +
+        "with the app's permissions, including for writes. Codex's read-only sandbox applies to its own execution environment. " +
+        "Use the pc_command result to determine what ran and report any denial or error returned by Agent S.";
+
     public async Task<ThisPcCommandResult> RunForMcp(string command, CancellationToken token)
     {
         try { return await Run(command, token); }
@@ -25,13 +30,15 @@ internal sealed class ThisPcCommand(string ownerId, Func<ApprovalRequest, Cancel
         }
     }
 
-    public async Task<ThisPcCommandResult> Run(string command, CancellationToken token)
+    public async Task<ThisPcCommandResult> Run(string command, CancellationToken token, Action<string>? trace = null)
     {
         if (string.IsNullOrWhiteSpace(command) || command.Length > 8192 || command.Contains('\0'))
             return new("A valid command of at most 8192 characters is required.", false);
 
         var input = JsonSerializer.SerializeToElement(new { command });
-        if (!await approve(new ApprovalRequest(ownerId, "Bash", input), token))
+        bool allowed = await approve(new ApprovalRequest(ownerId, "Bash", input), token);
+        trace?.Invoke(allowed ? "approved" : "denied");
+        if (!allowed)
             return new("The person denied this step. Ask what they prefer.", false);
 
         token.ThrowIfCancellationRequested();
@@ -62,10 +69,11 @@ internal sealed class ThisPcCommand(string ownerId, Func<ApprovalRequest, Cancel
         var stdout = ReadOutput(process.StandardOutput, capture.Token);
         var stderr = ReadOutput(process.StandardError, capture.Token);
         await process.WaitForExitAsync(token);
+        var code = process.ExitCode;
+        trace?.Invoke($"process-exit code={code}");
         capture.CancelAfter(TimeSpan.FromSeconds(1));
         var output = string.Join("\n", (await Task.WhenAll(stdout, stderr)).Where(text => text.Length > 0)).Trim();
         token.ThrowIfCancellationRequested();
-        var code = process.ExitCode;
         if (code == 0 && command.Trim() == ThisPcAgent.ToolCommand(ThisPcRunner.PcToolPath) + " screenshot")
         {
             try
