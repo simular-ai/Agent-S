@@ -35,6 +35,17 @@ public sealed partial class MainWindow
         Onboarding.Visibility = Visibility.Visible;
         var page = Page("Set up your first agent", "The open-source agent that uses apps and websites on its own private desktop.");
 
+        if (PrivateComputer.IsConfigured && !HarnessRunner.Supported)
+        {
+            page.Children.Add(Muted("New Private agents require a WSL computer. Set up an agent for This PC or a cloud computer."));
+            var choose = Accent(new Button { Content = "Choose a computer…" });
+            choose.Click += (_, _) => { FinishOnboarding(); NewAgent(choose, new RoutedEventArgs()); };
+            page.Children.Add(choose);
+            Onboarding.Children.Clear();
+            Onboarding.Children.Add(Scroll(page));
+            return;
+        }
+
         var form = new StackPanel { Spacing = 14 };
         var where = Card("Private · Linux computer on this PC", "\uE7F4", "Your agent gets a separate desktop that runs on this PC.");
         var memory = MemoryPicker(AppSettings.Current.ComputerMemoryGB ?? PrivateComputer.MemoryChoices[0]);
@@ -43,7 +54,7 @@ public sealed partial class MainWindow
         ((StackPanel)where.Child).Children.Add(Muted("The most its desktop and apps can use. Ollama runs the model in this PC's memory separately. You can change it in Settings."));
         form.Children.Add(where);
 
-        var harnesses = HarnessRunner.Supported || !PrivateComputer.IsConfigured ? FirstAgentHarnesses : [PrivateHarness.AgentS];
+        var harnesses = FirstAgentHarnesses;
         var harness = new ComboBox { Header = "Harness", HorizontalAlignment = HorizontalAlignment.Stretch, ItemsSource = harnesses.Select(h => h.DisplayName()).ToArray(), SelectedIndex = 0 };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(harness, "FirstAgentHarness");
         PrivateHarness SelectedHarness() => harnesses[Math.Max(0, harness.SelectedIndex)];

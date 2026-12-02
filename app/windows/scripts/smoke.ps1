@@ -54,6 +54,9 @@ function Check-ProviderPicker([string]$target, $harness, $provider) {
     Assert-State (Reveal-Control $provider) "$target has a reachable provider selector"
     $harnessPicker = $harness.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
     $providerPicker = $provider.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+    $harnessPicker.Expand()
+    Assert-State ($null -eq (Find-NamedOption 'Agent S (built-in)')) "$target omits the legacy built-in harness"
+    $harnessPicker.Collapse()
     foreach ($harnessName in 'Claude Code', 'Codex', 'DeepSeek') {
         $harnessPicker.Expand()
         $harnessOption = Find-NamedOption $harnessName
