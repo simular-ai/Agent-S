@@ -62,6 +62,30 @@ struct TaskChatTests {
         #expect(TaskChatReply.promptContext(for: message, in: room).isEmpty)
     }
 
+    @Test func quotedAgentIsTheOnlyRecipient() {
+        let answer = TaskChatMessage(author: .bot(id: analyst, name: "Data Analyst · Clone 2",
+                                                  avatarColor: nil, avatarImage: nil), text: "Analysis complete")
+
+        for text in ["Why?", "", "Continue", "Compare this with @reviewer's findings", "@removed-agent"] {
+            #expect(TaskChatRouting.addressedRecipients(in: text, members: roster,
+                                                        replyingTo: answer.agentAuthorID) == [analyst])
+        }
+        #expect(TaskChatRouting.addressedRecipients(in: "@reviewer", members: roster.filter { $0.id != analyst },
+                                                    replyingTo: answer.agentAuthorID) == nil)
+        let ownMessage = TaskChatMessage(author: .user, text: "Any updates?")
+        #expect(TaskChatRouting.addressedRecipients(in: "@reviewer", members: roster,
+                                                    replyingTo: ownMessage.agentAuthorID) == [reviewer])
+    }
+
+    @Test func directAgentReplyCannotStartAnotherAgentsWork() {
+        let plan = TaskChatRouting.followUps(in: "@reviewer: Check the findings", from: analyst, members: roster,
+                                             queuedUserReplies: [], scheduledReplies: [analyst: 1], allowsHandoffs: false)
+
+        #expect(plan.redirect.isEmpty)
+        #expect(plan.enqueue.isEmpty)
+        #expect(plan.limited.isEmpty)
+    }
+
     @Test func replyQuotePrefersTheChosenMessageOverTheRound() {
         let original = TaskChatMessage(author: .user, text: "Review this")
         let earlier = TaskChatMessage(author: .bot(id: lead, name: "Lead", avatarColor: nil, avatarImage: nil),

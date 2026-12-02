@@ -38,6 +38,11 @@ public struct TaskChatMessage: Identifiable, Equatable, Codable, Sendable {
 
     public var orderInTranscript: Int { transcriptOrder ?? 0 }
 
+    public var agentAuthorID: UUID? {
+        guard case let .bot(id, _, _, _) = author else { return nil }
+        return id
+    }
+
     public init(id: UUID = UUID(), author: Author, text: String, attachmentNames: [String]? = nil,
                 attachmentPreviews: [Data?]? = nil, originalUserMessageID: UUID? = nil,
                 replyToMessageID: UUID? = nil, transcriptOrder: Int? = nil,
@@ -213,8 +218,13 @@ public enum TaskChatRouting {
         return recipients.isEmpty ? nextRecipients(members.map(\.id), members: members, excluding: []) : recipients
     }
 
-    /// Distinct explicit addresses in mention order. An empty result leaves the choice to the caller.
-    public static func addressedRecipients(in text: String, members: [TaskChatMember], reservedHandles: Set<String> = []) -> [UUID]? {
+    /// A quoted agent reply takes precedence over mentions. Nil means the address is unavailable.
+    /// An empty result leaves the choice to the caller.
+    public static func addressedRecipients(in text: String, members: [TaskChatMember], reservedHandles: Set<String> = [],
+                                           replyingTo agentID: UUID? = nil) -> [UUID]? {
+        if let agentID {
+            return members.contains(where: { $0.id == agentID }) ? [agentID] : nil
+        }
         let mentions = mentions(in: text, members: members, reservedHandles: reservedHandles)
         let recipients = mentions.compactMap(\.id)
         guard recipients.count == mentions.count else { return nil }
@@ -299,8 +309,10 @@ public enum TaskChatRouting {
     /// A pending user reply can take the bot’s request. Give members who already replied a
     /// follow-up without allowing a bot exchange to keep a user message running indefinitely.
     public static func followUps(in text: String, from sender: UUID, members: [TaskChatMember],
-                                 queuedUserReplies: Set<UUID>, scheduledReplies: [UUID: Int])
+                                 queuedUserReplies: Set<UUID>, scheduledReplies: [UUID: Int],
+                                 allowsHandoffs: Bool = true)
         -> (redirect: Set<UUID>, enqueue: [UUID], limited: [UUID]) {
+        guard allowsHandoffs else { return ([], [], []) }
         var redirect = Set<UUID>()
         var enqueue: [UUID] = []
         var limited: [UUID] = []

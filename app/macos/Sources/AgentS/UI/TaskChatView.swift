@@ -179,7 +179,8 @@ struct TaskChatView: View {
 
     private func chat(_ room: TaskChatRoom) -> some View {
         let draft = draftBinding(for: room.id)
-        let suggestions = mentionSuggestions(in: draft.wrappedValue, members: room.members)
+        let suggestions = replyTarget(in: room)?.agentAuthorID == nil
+            ? mentionSuggestions(in: draft.wrappedValue, members: room.members) : []
         let action = composerAction(in: draft.wrappedValue, room: room, suggestions: suggestions)
         let selectedMember = if case let .completeMention(id) = action { id } else { nil as UUID? }
         return VStack(spacing: 0) {
@@ -334,7 +335,10 @@ struct TaskChatView: View {
                             TaskChatMessageRow(message: message, mentionRanges: room.mentionRanges(in:),
                                                quote: TaskChatReply.quotedMessageID(for: message).flatMap { messagesByID[$0] },
                                                revealOriginal: revealOriginal,
-                                               reply: { replyTargets[room.id] = message.id })
+                                               reply: {
+                                                   replyTargets[room.id] = message.id
+                                                   composerFocused = true
+                                               })
                                 .id(row.id)
                         case let .activity(active):
                             TaskChatLiveRun(name: active.displayName, session: active.session,
@@ -402,17 +406,23 @@ struct TaskChatView: View {
         let text = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachments = attachmentDrafts[room.id] ?? ComposerAttachmentDraft()
         let hasImages = !attachments.files.isEmpty
-        let recipients = room.addressedRecipients(in: text, hasAttachments: hasImages)
+        let target = replyTarget(in: room)
+        let recipients = room.addressedRecipients(in: text, hasAttachments: hasImages, replyingTo: target)
+        let recipientSummary = if target?.agentAuthorID != nil && recipients == nil {
+            "The agent you’re replying to is no longer in this group."
+        } else {
+            recipientLabel(recipients, members: room.members)
+        }
         let importing = attachments.pendingDrops > 0
         let dropTarget = isImageDropTargeted && !importing
         let actionEnabled = action != .none
         let actionLabel = if case .completeMention = action { "Select agent mention" } else { "Send message" }
         return VStack(alignment: .leading, spacing: 5) {
-            Text(recipientLabel(recipients, members: room.members))
+            Text(recipientSummary)
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 .padding(.leading, 4)
             VStack(alignment: .leading, spacing: 4) {
-                if let target = replyTargets[room.id].flatMap({ id in room.messages.first { $0.id == id } }) {
+                if let target {
                     replyBanner(target, in: room.id)
                 }
                 attachmentDetails(attachments, in: room.id)
@@ -420,7 +430,8 @@ struct TaskChatView: View {
                     attachmentButton(for: room.id)
                         .disabled(importing)
                     HStack(alignment: .bottom, spacing: 8) {
-                        TextField("Message the group…", text: draft, axis: .vertical)
+                        TextField(target?.agentAuthorID == nil ? "Message the group…" : "Write a reply…",
+                                  text: draft, axis: .vertical)
                             .textFieldStyle(.plain)
                             .font(.body)
                             .lineLimit(1...6)
@@ -578,6 +589,11 @@ struct TaskChatView: View {
         return "To " + chosen.map { "@\($0.handle)" }.joined(separator: ", ")
     }
 
+    private func replyTarget(in room: TaskChatRoom) -> TaskChatMessage? {
+        guard let id = replyTargets[room.id] else { return nil }
+        return room.messages.first { $0.id == id }
+    }
+
     private func draftBinding(for id: UUID) -> Binding<String> {
         Binding(get: { taskChats.drafts[id, default: ""] }, set: { text in
             taskChats.drafts[id] = text
@@ -682,7 +698,7 @@ struct TaskChatView: View {
         let attachments = attachmentDrafts[room.id] ?? ComposerAttachmentDraft()
         let hasImages = !attachments.files.isEmpty
         let canSend = attachments.pendingDrops == 0 && !room.members.isEmpty && (!text.isEmpty || hasImages)
-            && room.addressedRecipients(in: text, hasAttachments: hasImages) != nil
+            && room.addressedRecipients(in: text, hasAttachments: hasImages, replyingTo: replyTarget(in: room)) != nil
         let unfinishedMention = !suggestions.isEmpty && mentionRange(in: draft).map {
             room.addressedRecipients(in: String(draft[$0]))?.isEmpty != false
         } == true
@@ -774,21 +790,24 @@ private struct TaskChatMessageRow: View {
     let revealOriginal: (UUID) -> Void
     let reply: () -> Void
     @State private var isHovered = false
+    @FocusState private var replyFocused: Bool
 
     var body: some View {
         content
+            .contentShape(Rectangle())
             .onHover { isHovered = $0 }
             .contextMenu {
                 Button("Reply to This Message", systemImage: "arrowshape.turn.up.left", action: reply)
             }
+            .accessibilityAction(named: Text("Reply to this message"), reply)
+            .frame(maxWidth: .infinity, alignment: message.author == .user ? .trailing : .leading)
     }
 
     @ViewBuilder
     private var content: some View {
         switch message.author {
         case .user:
-            HStack(alignment: .bottom, spacing: 6) {
-                Spacer(minLength: 64)
+            HStack(spacing: 6) {
                 replyButton
                 VStack(alignment: .trailing, spacing: 4) {
                     let attachments = message.attachmentNames ?? []
@@ -800,6 +819,7 @@ private struct TaskChatMessageRow: View {
                     ChatMessageAttachments(names: attachments, previews: message.attachmentPreviews)
                 }
             }
+            .padding(.leading, 64)
         case let .bot(id, name, avatarColor, avatarImage):
             HStack(alignment: .top, spacing: 8) {
                 AgentAvatar(name: name, avatarImage: avatarImage, avatarColor: avatarColor, size: 24)
@@ -810,10 +830,14 @@ private struct TaskChatMessageRow: View {
                         if let session = model.agents.first(where: { $0.id == id }) {
                             AgentComputerBadge(platform: model.computerPlatform(for: session.config))
                         }
+                    }
+                    if let quote {
+                        TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal)
+                    }
+                    HStack(alignment: .top, spacing: 6) {
+                        ChatMarkdown(markdown: message.text, mentionRanges: mentionRanges, compact: true)
                         replyButton
                     }
-                    TaskChatAgentReply(text: message.text, mentionRanges: mentionRanges, quote: quote,
-                                       revealOriginal: revealOriginal)
                 }
             }
         case .notice:
@@ -827,17 +851,18 @@ private struct TaskChatMessageRow: View {
         }
     }
 
-    /// Shown while the row is hovered, and always reachable from the row's context menu.
     private var replyButton: some View {
         Button(action: reply) {
             Image(systemName: "arrowshape.turn.up.left")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
-                .padding(4)
+                .frame(width: 24, height: 24)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .opacity(isHovered ? 1 : 0)
+        .focused($replyFocused)
+        .opacity(isHovered || replyFocused ? 1 : 0)
+        .allowsHitTesting(isHovered || replyFocused)
         .accessibilityLabel("Reply to this message")
         .help("Reply to this message")
     }
