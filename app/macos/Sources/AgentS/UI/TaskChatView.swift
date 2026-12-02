@@ -633,35 +633,30 @@ struct TaskChatView: View {
     }
 
     private func replyBanner(_ target: TaskChatMessage, in roomID: UUID) -> some View {
-        let speaker = switch target.author {
-        case .user: "your message"
-        case let .bot(_, name, _, _): name
-        case .notice: "a notice"
-        }
-        return HStack(spacing: 8) {
-            Image(systemName: "arrowshape.turn.up.left")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(verbatim: "Replying to \(speaker)")
-                    .font(.caption.weight(.semibold))
-                Text(verbatim: TaskChatReply.preview(of: target, limit: 120))
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-            Spacer(minLength: 0)
+        let quote = TaskChatQuoteExcerpt(message: target, lineLimit: 1)
+        return HStack(spacing: 4) {
+            quote
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text("Replying to \(quote.speaker): \(quote.preview)"))
             Button {
                 replyTargets[roomID] = nil
             } label: {
-                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .modifier(ChatButtonHover())
             .accessibilityLabel("Cancel reply")
             .help("Cancel reply")
         }
-        .padding(.horizontal, 10).padding(.vertical, 6)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
-        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.hairline).allowsHitTesting(false) }
+        .padding(.trailing, 4)
+        .background(Theme.bubble, in: RoundedRectangle(cornerRadius: 8))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .padding(.horizontal, 8)
     }
 
     private func chooseMention(_ member: TaskChatMember, in draft: Binding<String>) {
@@ -796,12 +791,11 @@ private struct TaskChatMessageRow: View {
                 Spacer(minLength: 64)
                 replyButton
                 VStack(alignment: .trailing, spacing: 4) {
-                    if let quote {
-                        TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal)
-                    }
                     let attachments = message.attachmentNames ?? []
-                    if !message.text.isEmpty || attachments.isEmpty {
-                        UserPromptBubble(prompt: message.text, mentionRanges: mentionRanges)
+                    if !message.text.isEmpty || attachments.isEmpty || quote != nil {
+                        UserPromptBubble(prompt: message.text, mentionRanges: mentionRanges, replyQuote: quote.map {
+                            TaskChatReplyQuote(message: $0, onAccent: true, revealOriginal: revealOriginal)
+                        })
                     }
                     ChatMessageAttachments(names: attachments, previews: message.attachmentPreviews)
                 }
@@ -818,11 +812,8 @@ private struct TaskChatMessageRow: View {
                         }
                         replyButton
                     }
-                    if let quote {
-                        TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal)
-                    }
-                    ChatMarkdown(markdown: message.text, mentionRanges: mentionRanges)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    TaskChatAgentReply(text: message.text, mentionRanges: mentionRanges, quote: quote,
+                                       revealOriginal: revealOriginal)
                 }
             }
         case .notice:
@@ -849,41 +840,82 @@ private struct TaskChatMessageRow: View {
     }
 }
 
-private struct TaskChatReplyQuote: View {
+struct TaskChatReplyQuote: View {
     let message: TaskChatMessage
+    var onAccent = false
     let revealOriginal: (UUID) -> Void
 
     var body: some View {
-        let preview = TaskChatReply.preview(of: message)
-        let speaker = switch message.author {
+        let excerpt = TaskChatQuoteExcerpt(message: message, onAccent: onAccent)
+        Button {
+            revealOriginal(message.id)
+        } label: {
+            excerpt
+                .background(onAccent ? Theme.onAccent.opacity(0.14) : Theme.bubble)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: 320, alignment: .leading)
+        .accessibilityLabel(Text("In reply to \(excerpt.speaker): \(excerpt.preview)"))
+        .accessibilityHint("Jump to the original message")
+        .help("Jump to the original message")
+    }
+}
+
+private struct TaskChatQuoteExcerpt: View {
+    let message: TaskChatMessage
+    var onAccent = false
+    var lineLimit = 2
+
+    var speaker: String {
+        switch message.author {
         case .user: "You"
         case let .bot(_, name, _, _): name
         case .notice: "Notice"
         }
-        Button {
-            revealOriginal(message.id)
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "quote.open")
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(verbatim: speaker)
-                        .font(.caption2.weight(.semibold))
-                    Text(verbatim: preview)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                }
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 8).padding(.vertical, 5)
-            .background(Theme.bubble, in: RoundedRectangle(cornerRadius: 6))
-            .contentShape(Rectangle())
+    }
+
+    var preview: String { TaskChatReply.preview(of: message) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: speaker)
+                .fontWeight(.semibold)
+                .lineLimit(1)
+                .foregroundStyle(onAccent ? Theme.onAccent : Color.primary)
+            Text(verbatim: preview)
+                .foregroundStyle(onAccent ? Theme.onAccent.opacity(0.82) : Color(nsColor: .secondaryLabelColor))
+                .lineLimit(lineLimit)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text("In reply to \(speaker): \(preview)"))
-        .accessibilityHint("Jump to the original message")
-        .help("Jump to the original message")
+        .font(.caption)
+        .multilineTextAlignment(.leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.leading, 10).padding(.trailing, 8).padding(.vertical, 5)
+        .overlay(alignment: .leading) {
+            Rectangle()
+                .fill((onAccent ? Theme.onAccent : Color.primary).opacity(0.5))
+                .frame(width: 3)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+private struct TaskChatAgentReply: View {
+    let text: String
+    let mentionRanges: (String) -> [Range<String.Index>]
+    let quote: TaskChatMessage?
+    let revealOriginal: (UUID) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let quote {
+                TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal)
+            }
+            ChatMarkdown(markdown: text, mentionRanges: mentionRanges)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }
 
@@ -1001,12 +1033,9 @@ private struct TaskChatLiveRun: View {
                 case let .message(item):
                     // The .user row contains the generated group prompt.
                     if item.kind == .agent {
-                        if let quote, item.id == replies.first?.id {
-                            TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal)
-                                .padding(.horizontal, 4)
-                        }
-                        ChatMarkdown(markdown: item.text, mentionRanges: mentionRanges)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        TaskChatAgentReply(text: item.text, mentionRanges: mentionRanges,
+                                           quote: item.id == replies.first?.id ? quote : nil,
+                                           revealOriginal: revealOriginal)
                             .padding(.horizontal, 4).padding(.vertical, 2)
                     } else if approvalIDs.contains(item.id) {
                         ChatRow(item: item).environmentObject(session)
