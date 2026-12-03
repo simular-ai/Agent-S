@@ -2,6 +2,7 @@
 
 import ast
 import inspect
+import math
 import typing
 
 from gui_agents.s3.utils.common_utils import (
@@ -46,13 +47,13 @@ def _matches_annotation(value, annotation, default):
         return any(_matches_annotation(value, t, default) for t in targs)
     if annotation is type(None):
         return value is None
-    # Grounding code coerces with int()/float() before use, so accept what they accept.
+    # Keep numeric coercion while rejecting non-finite floats in generated code.
     if annotation in (int, float):
         try:
-            annotation(value)
-            return True
-        except (ValueError, TypeError):
+            number = annotation(value)
+        except (ValueError, TypeError, OverflowError):
             return False
+        return annotation is int or math.isfinite(number)
     if annotation in (str, bool):
         return isinstance(value, annotation)
     if annotation in (list, dict) or origin in (list, dict):

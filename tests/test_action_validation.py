@@ -1,11 +1,13 @@
 """The format validator must never run the action it checks."""
 
 import ast
+from unittest.mock import Mock
 
 import pytest
 
 from gui_agents.s3.utils.formatters import _valid_action_signature
 from gui_agents.s3.agents.grounding import OSWorldACI
+from gui_agents.s3.agents.worker import Worker
 from gui_agents.utils import dispatch_agent_action, parse_agent_action
 
 
@@ -98,3 +100,63 @@ def test_single_action_check_uses_ast(response, expected):
     from gui_agents.s3.utils.formatters import single_action_check
 
     assert single_action_check(response) is expected
+
+
+@pytest.fixture
+def worker(monkeypatch):
+    worker = Worker.__new__(Worker)
+    worker.grounding_agent = OSWorldACI.__new__(OSWorldACI)
+    worker.grounding_agent.notes = []
+    worker.generator_agent = Mock(messages=[], engine=Mock(model="test"))
+    worker.turn_count = 1
+    worker.enable_reflection = False
+    worker.temperature = 0.0
+    worker.use_thinking = False
+    worker.worker_history = []
+    worker.screenshot_inputs = []
+    monkeypatch.setattr(worker, "flush_messages", Mock())
+    monkeypatch.setattr("gui_agents.s3.utils.common_utils.time", Mock())
+    return worker
+
+
+def test_worker_waits_after_three_rejected_actions(worker):
+    rejected = '```python\nagent.type(text="a", enter="yes")\n```'
+    worker.generator_agent.get_response.return_value = rejected
+
+    info, actions = worker.generate_next_action("Type a", {"screenshot": b""})
+
+    assert worker.generator_agent.get_response.call_count == 3
+    assert actions == ["import time; time.sleep(1.333)"]
+    assert info["plan_code"].strip() == "agent.wait(1.333)"
+    assert worker.worker_history == [info["plan"]]
+    worker.generator_agent.add_message.assert_called_with(
+        info["plan"], role="assistant"
+    )
+    assert rejected not in info["plan"]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [str(10**400), '"1e400"', '"nan"'],
+    ids=["integer-overflow", "float-string-overflow", "nan-string"],
+)
+def test_worker_retries_after_invalid_duration(worker, value):
+    responses = iter(
+        [f"```python\nagent.wait({value})\n```", "```python\nagent.wait(0.5)\n```"]
+    )
+    feedback = []
+
+    def respond(*, messages, **kwargs):
+        if messages:
+            feedback.append(messages[-1]["content"][0]["text"])
+        return next(responses)
+
+    worker.generator_agent.get_response.side_effect = respond
+
+    info, actions = worker.generate_next_action("Wait", {"screenshot": b""})
+
+    assert worker.generator_agent.get_response.call_count == 2
+    assert len(feedback) == 1
+    assert "use valid parameters" in feedback[0]
+    assert info["plan_code"].strip() == "agent.wait(0.5)"
+    assert actions == ["import time; time.sleep(0.5)"]

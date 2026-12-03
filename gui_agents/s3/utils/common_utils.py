@@ -3,7 +3,7 @@ import time
 from io import BytesIO
 from PIL import Image
 
-from typing import Tuple, Dict
+from typing import Tuple, Dict, Literal, Optional, overload
 
 from gui_agents.s3.memory.procedural_memory import PROCEDURAL_MEMORY
 from gui_agents.utils import dispatch_agent_action
@@ -57,18 +57,32 @@ def call_llm_safe(
     return response if response is not None else ""
 
 
-def call_llm_formatted(generator, format_checkers, **kwargs):
+@overload
+def call_llm_formatted(
+    generator, format_checkers, *, require_valid: Literal[False] = False, **kwargs
+) -> str: ...
+
+
+@overload
+def call_llm_formatted(
+    generator, format_checkers, *, require_valid: bool, **kwargs
+) -> Optional[str]: ...
+
+
+def call_llm_formatted(
+    generator, format_checkers, *, require_valid: bool = False, **kwargs
+) -> Optional[str]:
     """
     Calls the generator agent's LLM and ensures correct formatting.
 
     Args:
         generator (ACI): The generator agent to call.
-        obs (Dict): The current observation containing the screenshot.
         format_checkers (Callable): Functions that take the response and return a tuple of (success, feedback).
+        require_valid (bool): Return None if all responses fail validation.
         **kwargs: Additional keyword arguments for the LLM call.
 
     Returns:
-        response (str): The formatted response from the generator agent.
+        The accepted response, or the final response on failure if require_valid is false.
     """
     max_retries = 3  # Set the maximum number of retries
     attempt = 0
@@ -91,7 +105,7 @@ def call_llm_formatted(generator, format_checkers, **kwargs):
                 feedback_msgs.append(feedback)
         if not feedback_msgs:
             # logger.info(f"Response formatted correctly on attempt {attempt} for {generator.engine.model}")
-            break
+            return response
         logger.error(
             f"Response formatting error on attempt {attempt} for {generator.engine.model}. Response: {response} {', '.join(feedback_msgs)}"
         )
@@ -125,7 +139,7 @@ def call_llm_formatted(generator, format_checkers, **kwargs):
                 "Max retries reached when formatting response. Handling failure."
             )
         time.sleep(1.0)
-    return response
+    return None if require_valid else response
 
 
 def split_thinking_response(full_response: str) -> Tuple[str, str]:
