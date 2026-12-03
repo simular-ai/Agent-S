@@ -1424,6 +1424,13 @@ final class AppModel: ObservableObject {
             }
         }
         guard !Task.isCancelled, vm.state == .running else { return }
+        do {
+            try await shell.run(GuestTools.startClipboardCommand, on: ip, timeout: 15)
+        } catch {
+            guard !Task.isCancelled, vm.state == .running else { return }
+            NSLog("Agent S: could not start the sandbox clipboard: %@", "\(error)")
+        }
+        guard !Task.isCancelled, vm.state == .running else { return }
         sandboxNeedsFullToolInstall = false
         sandboxCanCheckpoint = true
         phase = .ready

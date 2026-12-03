@@ -618,6 +618,7 @@ main().then(() => process.exit(0), (e) => fail(e.message ?? String(e)))
             put(ui, uiPath, "755"), put(uiScript, uiScriptPath, "644"),
             put(uiAction, uiActionPath, "755"), put(desktopLease, desktopLeasePath, "755"),
             put(desktopLauncher, desktopLauncherPath, "755"),
+            put(GuestClipboard.supervisor, GuestClipboard.supervisorPath, "755"),
             put(web, webPath, "755"), put(webScript, webScriptPath, "644"),
             put(browserLauncher, browserLauncherPath, "755"),
             put(browserService, "/etc/systemd/user/\(browserServiceName)", "644"),
@@ -649,6 +650,8 @@ main().then(() => process.exit(0), (e) => fail(e.message ?? String(e)))
     }
 
     public static let installTimeoutSeconds = 300
+
+    public static let startClipboardCommand = GuestClipboard.startCommand
 
     public static var installCommand: String {
         let commands = [GuestSetup.ensureNodeCommand(asRoot: false), GuestSetup.ensureBaseHarnessesCommand(asRoot: false),
@@ -704,17 +707,6 @@ main().then(() => process.exit(0), (e) => fail(e.message ?? String(e)))
             + " || (cd /usr/local/lib/sai && sudo npm install --no-audit --no-fund --silent playwright-core@\(playwrightVersion) >/dev/null 2>&1))"
     }
 
-    /// Clipboard sharing for computers set up before it existed: install spice-vdagent once and
-    /// start it with the desktop. It must run inside the desktop's login session (spice-vdagentd
-    /// ignores agents from other sessions, such as this SSH one), so when it isn't running the
-    /// desktop session is restarted and Openbox's autostart starts it.
-    static var clipboard: String {
-        let autostart = "/home/sai/.config/openbox/autostart"
-        return [
-            "(command -v spice-vdagent >/dev/null || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q spice-vdagent >/dev/null 2>&1)",
-            "(grep -q spice-vdagent \(autostart) 2>/dev/null || { mkdir -p $(dirname \(autostart)) && echo spice-vdagent >> \(autostart); })",
-            "(pgrep -x spice-vdagent >/dev/null || sudo systemctl restart getty@tty1)",
-            "true",
-        ].joined(separator: " && ")
-    }
+    private static let clipboard =
+        "(command -v spice-vdagent >/dev/null || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q spice-vdagent >/dev/null 2>&1)"
 }

@@ -255,9 +255,59 @@ struct GuestToolsTests {
         #expect(line.contains("sudo mkdir -p /usr/local/lib/sai"))
         #expect(line.contains("sudo tee /usr/local/lib/sai/ui.ts"))
         #expect(line.contains("command -v xterm >/dev/null || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q xterm"))
-        // The clipboard agent must start in the desktop session, never from this SSH command.
-        #expect(line.contains("pgrep -x spice-vdagent >/dev/null || sudo systemctl restart getty@tty1"))
-        #expect(!line.contains("DISPLAY=:0 $(tr"))
+        #expect(line.contains("sudo tee /usr/local/lib/sai/supervise-clipboard"))
+    }
+
+    @Test func recoversClipboardInTheExistingDesktopSession() throws {
+        let start = GuestTools.startClipboardCommand
+        #expect(start.contains("loginctl show-seat seat0 -p ActiveSession"))
+        #expect(start.contains(#"grep -Fxq "0::$cgroup" "/proc/$desktop/cgroup""#))
+        let join = try #require(start.range(of: "/cgroup.procs"))
+        let dropPrivileges = try #require(start.range(of: "setpriv --reuid=sai"))
+        #expect(join.upperBound < dropPrivileges.lowerBound)
+        #expect(!start.contains("restart getty"))
+    }
+
+    @Test func restartsAnExitedClipboardAgent() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let scripts = [
+            "flock": "#!/bin/sh\nexit 0",
+            "pgrep": "#!/bin/sh\nexit 1",
+            "spice-vdagent": #"""
+                #!/bin/sh
+                test "$1" = "-x" || exit 1
+                if [ -f "$XDG_RUNTIME_DIR/first-attempt" ]; then
+                    touch "$XDG_RUNTIME_DIR/restarted"
+                    kill "$DESKTOP_PID"
+                else
+                    touch "$XDG_RUNTIME_DIR/first-attempt"
+                    exit 1
+                fi
+                """#,
+            "supervisor": GuestClipboard.supervisor,
+        ]
+        for (name, script) in scripts {
+            let file = directory.appendingPathComponent(name)
+            try script.write(to: file, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
+        }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.environment = ["PATH": "\(directory.path):/usr/bin:/bin", "XDG_RUNTIME_DIR": directory.path]
+        process.arguments = ["-c", #"""
+            sleep 12 &
+            export DESKTOP_PID=$!
+            trap 'kill "$DESKTOP_PID" 2>/dev/null || true' EXIT
+            supervisor "$DESKTOP_PID"
+            test -f "$XDG_RUNTIME_DIR/restarted"
+            """#]
+        try process.run()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
     }
 
     @Test func existingGuestChecksAndRepairsOnlyTheDeepSeekRuntime() {
