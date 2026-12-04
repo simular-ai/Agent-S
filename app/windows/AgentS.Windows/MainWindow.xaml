@@ -141,6 +141,17 @@
     <Grid x:Name="ChatPane" Grid.Column="1" Padding="24,12,24,20" RowSpacing="12" AllowDrop="True" DragOver="ChatDragOver" DragLeave="ChatDragLeave" Drop="ChatDrop">
       <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
       <Grid>
+        <!-- A persistent way to see and install an available update (see UpdateControls). -->
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" Spacing="6">
+          <Button x:Name="UpdateButton" Style="{StaticResource AccentButtonStyle}" CornerRadius="16" Padding="12,6"
+                  Click="ShowUpdateDetails" Visibility="Collapsed"
+                  AutomationProperties.Name="Update available" AutomationProperties.AutomationId="UpdateButton">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <FontIcon Glyph="&#xE777;" FontSize="14" />
+              <TextBlock Text="Update available" />
+            </StackPanel>
+          </Button>
+        </StackPanel>
         <Button x:Name="ModelPill" HorizontalAlignment="Center" CornerRadius="20" Padding="16,8" Background="{ThemeResource CardBackground}"
                 BorderBrush="{ThemeResource CardBorder}" AutomationProperties.Name="Model" AutomationProperties.AutomationId="ModelPill" Click="OpenModelMenu">
           <StackPanel Orientation="Horizontal" Spacing="8">

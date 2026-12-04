@@ -23,6 +23,27 @@ internal sealed class WindowsUpdates : GithubSource
         return manager.IsInstalled && !manager.IsPortable && manager.AppId == PackageId ? manager : null;
     }
 
+    /// <summary>
+    /// Development-only preview of the update UI: set <c>AGENT_S_UPDATE_PREVIEW</c> to a version (for example
+    /// 9.9.9) and optionally <c>AGENT_S_UPDATE_PREVIEW_NOTES</c> to Markdown notes. Release builds ignore it,
+    /// and a preview cannot install anything.
+    /// </summary>
+    internal static UpdateInfo? PreviewForDevelopment()
+    {
+        if (AppIdentity.IsRelease) return null;
+        if (!SemanticVersion.TryParse(Environment.GetEnvironmentVariable("AGENT_S_UPDATE_PREVIEW") ?? "", out var version))
+            return null;
+        return new UpdateInfo(new VelopackAsset
+        {
+            PackageId = PackageId,
+            Version = version,
+            Type = VelopackAssetType.Full,
+            FileName = $"{PackageId}-{version}-win-x64-full.nupkg",
+            NotesMarkdown = Environment.GetEnvironmentVariable("AGENT_S_UPDATE_PREVIEW_NOTES")
+                ?? "## What's new\n\n- The header now shows **Update available** while a release is waiting.\n- It shows the version, notes and **Install and restart**.",
+        }, false, null, []);
+    }
+
     public override async Task<VelopackAssetFeed> GetReleaseFeed(IVelopackLogger logger, string? appId,
         string channel, Guid? stagingId = null, VelopackAsset? latestLocalRelease = null)
     {

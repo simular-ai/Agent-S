@@ -148,17 +148,28 @@ public sealed partial class MainWindow
 
         // ---- Updates ----
         content.Children.Add(Header("Updates"));
-        var version = Assembly.GetExecutingAssembly().GetName().Version;
-        var current = version is null ? "0.0.0" : $"{version.Major}.{version.Minor}.{version.Build}";
+        var current = CurrentVersion;
         var updateStatus = Muted($"{AppIdentity.Name} {current}");
+        var updateNotes = new TextBlock
+        {
+            TextWrapping = TextWrapping.Wrap, FontSize = 13, Foreground = Theme("MutedText"),
+            Visibility = Visibility.Collapsed,
+        };
         var checkUpdates = new Button { Content = "Check for Updates…" };
-        var restartUpdate = new Button { Content = "Restart to update", Visibility = Visibility.Collapsed };
+        var restartUpdate = new Button { Content = "Install and restart", Visibility = Visibility.Collapsed };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(checkUpdates, "CheckForUpdates");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(restartUpdate, "RestartToUpdate");
         void RefreshUpdate()
         {
-            if (availableUpdate is not { } available) return;
-            updateStatus.Text = $"Agent S {available.TargetFullRelease.Version} is available.";
+            if (availableUpdate is not { } available)
+            {
+                updateNotes.Visibility = Visibility.Collapsed;
+                restartUpdate.Visibility = Visibility.Collapsed;
+                return;
+            }
+            updateStatus.Text = $"{AppIdentity.Name} {available.TargetFullRelease.Version} is available (you have {current}).";
+            updateNotes.Text = ReleaseNotes(available.TargetFullRelease);
+            updateNotes.Visibility = updateNotes.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             restartUpdate.Visibility = Visibility.Visible;
         }
         RefreshUpdate();
@@ -168,7 +179,7 @@ public sealed partial class MainWindow
             updateStatus.Text = "Checking…";
             updateStatus.Text = updateManager is not null
                 ? await CheckInstalledUpdate(notify: false) : await CheckForUpdates(current);
-            restartUpdate.Visibility = availableUpdate is not null ? Visibility.Visible : Visibility.Collapsed;
+            RefreshUpdate();
             checkUpdates.IsEnabled = true;
         };
         restartUpdate.Click += async (_, _) =>
@@ -178,7 +189,7 @@ public sealed partial class MainWindow
             updateStatus.Text = await RestartWithUpdate();
             checkUpdates.IsEnabled = restartUpdate.IsEnabled = true;
         };
-        content.Children.Add(updateStatus); content.Children.Add(checkUpdates); content.Children.Add(restartUpdate);
+        content.Children.Add(updateStatus); content.Children.Add(updateNotes); content.Children.Add(checkUpdates); content.Children.Add(restartUpdate);
 
         content.Children.Add(Muted("Ollama runs models on this PC. Simular Box agents run their harness on this PC and use the Box's tools. Agent S adds your OpenRouter key to each OpenRouter request itself."));
         dialog = new ContentDialog
