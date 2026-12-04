@@ -151,6 +151,7 @@ struct ChatTasksView: View {
 
     private func taskRow(_ task: GroupChatTask) -> some View {
         let status = taskStatus(task)
+        let shape = RoundedRectangle(cornerRadius: 9)
         return Button {
             selectedTask = task.id
         } label: {
@@ -162,12 +163,12 @@ struct ChatTasksView: View {
                 SwiftUI.Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
             }
             .padding(12)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 9))
-            .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.hairline).allowsHitTesting(false) }
+            .background(Theme.card, in: shape)
+            .overlay { shape.strokeBorder(Theme.hairline).allowsHitTesting(false) }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .modifier(ChatButtonHover())
+        .modifier(ChatButtonHover(shape: AnyShape(shape)))
     }
 
     private func suggestion(for message: TaskChatMessage, task: GroupChatTask) -> some View {

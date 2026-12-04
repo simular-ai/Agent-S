@@ -1174,6 +1174,7 @@ private struct ChatHeaderMenuLabel: View {
 
 struct ChatButtonHover: ViewModifier {
     var tint = Color.primary.opacity(0.09)
+    var shape = AnyShape(Capsule())
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
@@ -1181,7 +1182,7 @@ struct ChatButtonHover: ViewModifier {
     func body(content: Content) -> some View {
         let highlighted = isHovered && isEnabled
         content
-            .overlay { Capsule().fill(tint).opacity(highlighted ? 1 : 0).allowsHitTesting(false) }
+            .overlay { shape.fill(tint).opacity(highlighted ? 1 : 0).allowsHitTesting(false) }
             .onHover { isHovered = $0 }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: highlighted)
     }
