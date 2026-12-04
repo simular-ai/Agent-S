@@ -14,8 +14,10 @@ struct TaskComputerPanel: View {
         let selected = computers.first { $0.id == expandedComputer }
         let activeMemberIDs = Set(taskChats.activeRuns(for: room.id).map(\.member.id))
         VStack(spacing: 0) {
-            header(isExpanded: selected != nil)
-            Divider()
+            if selected != nil {
+                expandedHeader
+                Divider()
+            }
             if let error = model.groupComputerControlError(in: room.id) {
                 Text(verbatim: error)
                     .font(.callout).foregroundStyle(.secondary)
@@ -35,22 +37,18 @@ struct TaskComputerPanel: View {
         }
     }
 
-    private func header(isExpanded: Bool) -> some View {
+    private var expandedHeader: some View {
         HStack(spacing: 8) {
-            Label("Group computers", systemImage: "display")
-                .font(.headline)
-                .fixedSize(horizontal: true, vertical: false)
+            Label("Group computers", systemImage: "display").font(.headline)
             WindowHeaderSpace(minWidth: 8)
-            if isExpanded {
-                CircleButton(systemImage: "arrow.down.right.and.arrow.up.left", help: "Back to group computers") {
-                    expandedComputer = nil
-                }
-                .accessibilityLabel("Back to group computers")
-                .keyboardShortcut(.cancelAction)
+            CircleButton(systemImage: "arrow.down.right.and.arrow.up.left", help: "Back to group computers") {
+                expandedComputer = nil
             }
+            .accessibilityLabel("Back to group computers")
+            .keyboardShortcut(.cancelAction)
         }
         .padding(.horizontal, 16)
-        .padding(.leading, isExpanded ? 64 : 0)
+        .padding(.leading, 64)
         .frame(height: Theme.titleBarHeight)
     }
 

@@ -2770,7 +2770,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func launchTaskRun(_ prompt: String, session: AgentSession, imageURLs: [URL] = []) -> TaskChatLaunchResult {
+    func launchTaskRun(_ prompt: String, session: AgentSession, attachmentURLs: [URL] = []) -> TaskChatLaunchResult {
         guard taskChats.activeSession(id: session.id) === session, !session.isRunning, !session.isSendingSteering else {
             return .unavailable("This group chat reply is no longer ready to start.")
         }
@@ -2801,14 +2801,14 @@ final class AppModel: ObservableObject {
             return .wait("Waiting for this agent’s previous sandbox turn to finish.")
         }
         if let blocker = computerChatBlocker(for: session) { return .unavailable(blocker) }
-        if config.harness == .codex, config.provider == .codexAccount, accountStatus(for: config).needsVerification {
+        if config.provider.usesAccount, accountStatus(for: config).needsVerification {
             let account = AccountRoute(config)
             guard accountComputerReady(for: account) else { return .unavailable("Waiting for the sandbox…") }
             if accountChecks[account] == nil {
                 Task { @MainActor [weak self] in await self?.refreshAccountStatus(for: config) }
             }
             // The queued request is revalidated once the account check finishes.
-            return .wait("Checking the Codex account.")
+            return .wait("Checking \(config.harness.displayName) sign-in…")
         }
         if config.harness != .sai, let blocker = modelBlocker(for: session) { return .unavailable(blocker) }
 
@@ -2820,16 +2820,16 @@ final class AppModel: ObservableObject {
             self.dispatchChatTurn(prompt, to: session, route: route, verifyRoute: verifyRoute,
                                   includesScreenContext: false)
         }
-        if imageURLs.isEmpty {
+        if attachmentURLs.isEmpty {
             if dispatch() { return .started }
         } else {
-            guard Self.canAttachFiles(to: config) else { return .unavailable("This agent can’t receive images.") }
+            guard Self.canAttachFiles(to: config) else { return .unavailable("This agent can’t receive attachments.") }
             do {
-                let attachments = try ChatAttachments.stage(imageURLs, in: files.root, agentID: session.id)
+                let attachments = try ChatAttachments.stage(attachmentURLs, in: files.root, agentID: session.id)
                 if session.withChatAttachments(attachments, send: dispatch) { return .started }
                 attachments.discard()
             } catch {
-                return .unavailable("Couldn’t prepare the images. \(error.localizedDescription)")
+                return .unavailable("Couldn’t prepare the attachments. \(error.localizedDescription)")
             }
         }
         if let notice = session.items.last, case .notice(isError: true) = notice.kind {
