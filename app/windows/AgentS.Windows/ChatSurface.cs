@@ -23,7 +23,8 @@ public sealed partial class MainWindow
         public Dictionary<string, ActivityGroup> Groups { get; } = [];
         /// <summary>The tool-step group the next step joins, while steps follow each other; any other row ends it.</summary>
         public ActivityGroup? OpenGroup { get; set; }
-        public bool Following => Scroll.ScrollableHeight - Scroll.VerticalOffset < 64;
+        public bool ScrollToEndPending { get; set; }
+        public bool Following => ScrollToEndPending || Scroll.ScrollableHeight - Scroll.VerticalOffset < 64;
 
         public void Clear()
         {
@@ -53,11 +54,21 @@ public sealed partial class MainWindow
         ScrollChatToEnd(surface);
     }
 
-    private void ScrollChatToEnd(ChatSurface surface) =>
-        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+    private void ScrollChatToEnd(ChatSurface surface)
+    {
+        if (surface.ScrollToEndPending) return;
+        // A stream can update several rows before layout. Read the scroll extent once those
+        // updates have been measured, and keep following until the queued scroll runs.
+        surface.ScrollToEndPending = true;
+        bool queued = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
-            if (windowClosed || !surface.Scroll.IsLoaded) return;
-            surface.Scroll.UpdateLayout();
-            surface.Scroll.ChangeView(null, surface.Scroll.ScrollableHeight, null, true);
+            if (!windowClosed && surface.Scroll.IsLoaded)
+            {
+                surface.Scroll.UpdateLayout();
+                surface.Scroll.ChangeView(null, surface.Scroll.ScrollableHeight, null, true);
+            }
+            surface.ScrollToEndPending = false;
         });
+        if (!queued) surface.ScrollToEndPending = false;
+    }
 }
