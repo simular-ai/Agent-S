@@ -140,16 +140,25 @@
     <!-- Middle: chat -->
     <Grid x:Name="ChatPane" Grid.Column="1" Padding="24,12,24,20" RowSpacing="12" AllowDrop="True" DragOver="ChatDragOver" DragLeave="ChatDragLeave" Drop="ChatDrop">
       <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
-      <Grid>
-        <Button x:Name="ModelPill" HorizontalAlignment="Center" CornerRadius="20" Padding="16,8" Background="{ThemeResource CardBackground}"
+      <Grid ColumnSpacing="8">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <Button x:Name="ModelPill" HorizontalAlignment="Left" HorizontalContentAlignment="Stretch" CornerRadius="20" Padding="12,8" Background="{ThemeResource CardBackground}"
                 BorderBrush="{ThemeResource CardBorder}" AutomationProperties.Name="Model" AutomationProperties.AutomationId="ModelPill" Click="OpenModelMenu">
-          <StackPanel Orientation="Horizontal" Spacing="8">
+          <Grid ColumnSpacing="6">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
             <FontIcon x:Name="ModelPillIcon" Glyph="&#xE753;" FontSize="14" Foreground="{ThemeResource MutedText}" />
-            <TextBlock x:Name="ModelPillText" Text="Choose an agent" />
-            <FontIcon Glyph="&#xE70D;" FontSize="11" />
-          </StackPanel>
+            <TextBlock x:Name="ModelPillText" Grid.Column="1" Text="Choose an agent" TextTrimming="CharacterEllipsis" />
+            <FontIcon Grid.Column="2" Glyph="&#xE70D;" FontSize="11" />
+          </Grid>
         </Button>
-        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="6">
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
           <!-- As on macOS: "Ask for approval" or "Auto approve" for the selected agent. -->
           <Button x:Name="ApprovalButton" CornerRadius="16" Padding="12,6" Background="{ThemeResource CardBackground}" BorderBrush="{ThemeResource CardBorder}"
                   Click="OpenApprovalMenu" Visibility="Collapsed" AutomationProperties.Name="Approvals" AutomationProperties.AutomationId="ApprovalButton">

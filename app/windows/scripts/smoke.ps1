@@ -131,7 +131,7 @@ try {
     Set-Content -Path (Join-Path $env:AGENT_S_DATA_DIR 'settings.json') -Value '{"FinishedFirstAgentSetup":true}' -Encoding ascii
     if ($CheckChatLayout) {
         $prompt = 'Chat layout smoke prompt'
-        $conversation = '[{"Name":"Layout smoke","Target":"ThisPc","Entries":[{"Role":"You","Text":"Chat layout smoke prompt"},{"Role":"Sai","Text":"This reply should wrap within the chat column when the computer view is open.\n\n---\n\nThe divider should fit both layouts."}]}]'
+        $conversation = '[{"Name":"Layout smoke","Target":"ThisPc","Provider":"OpenRouter","ModelId":"organization/model-with-a-long-name-for-testing-the-narrow-chat-header","Entries":[{"Role":"You","Text":"Chat layout smoke prompt"},{"Role":"Sai","Text":"This reply should wrap within the chat column when the computer view is open.\n\n---\n\nThe divider should fit both layouts."}]}]'
         Set-Content -Path (Join-Path $env:AGENT_S_DATA_DIR 'conversations.json') -Value $conversation -Encoding ascii
     }
     $startedAt = Get-Date
@@ -172,11 +172,11 @@ try {
         $hiddenSend = (Find-Element 'SendButton').Current.BoundingRectangle
         $hiddenAttach = (Find-Element 'AttachButton').Current.BoundingRectangle
         $hiddenComposer = (Find-Element 'Composer').Current.BoundingRectangle
-        $model = (Find-Element 'ModelPill').Current.BoundingRectangle
+        $model = Find-Element 'ModelPill'
+        $approval = Find-Element 'ApprovalButton'
+        $hiddenModel = $model.Current.BoundingRectangle
         Assert-State ($hiddenAttach.Right -lt $hiddenComposer.Left -and $hiddenComposer.Right -lt $hiddenSend.Left) 'The message field sits between Add files and Send'
-        # The attachment and send buttons sit against the card's equal left and right padding.
-        $composerCenter = ($hiddenAttach.Left + $hiddenSend.Right) / 2
-        Assert-State ([Math]::Abs($composerCenter - ($model.Left + $model.Width / 2)) -le 3) 'Composer and model picker share the chat center'
+        Assert-State ($hiddenModel.Left -lt $hiddenComposer.Left -and $hiddenModel.Right -lt $approval.Current.BoundingRectangle.Left) 'Model picker is on the left, clear of approval controls'
         Capture 'computer-view-hidden'
         $toggle = (Find-Element 'PanelToggle').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
         $toggle.Invoke()
@@ -188,6 +188,9 @@ try {
         }
         Assert-State ($openPrompt.Right -lt $hiddenPrompt.Right - 25) 'Prompt moves to the narrower chat right edge when the computer view opens'
         Assert-State ([Math]::Abs(($hiddenPrompt.Right - $hiddenSend.Right) - ($openPrompt.Right - $openSend.Right)) -le 3) 'Prompt and composer stay aligned across chat widths'
+        $openModel = $model.Current.BoundingRectangle
+        Assert-State ([Math]::Abs($openModel.Left - $hiddenModel.Left) -le 3 -and $openModel.Width -gt 0 -and
+            $openModel.Right -lt $approval.Current.BoundingRectangle.Left) 'Long model picker stays on the left and clear of approval controls in the narrow chat'
         Capture 'computer-view-open'
         $toggle.Invoke()
         for ($attempt = 0; $attempt -lt 20; $attempt++) {

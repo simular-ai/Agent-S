@@ -342,7 +342,6 @@ public sealed partial class MainWindow : Window
 
         // Model pill: "{harness} · {model}" with where it runs, as on macOS. Switch after the answer.
         ModelPill.IsEnabled = selected is not null && !busy && !mine;
-        ToolTipService.SetToolTip(ModelPill, mine ? "Switch after this answer" : "Switch the harness or the model");
         ModelPillIcon.Glyph = selected?.Target switch
         {
             ConversationTarget.Private => "",   // lock
@@ -350,6 +349,8 @@ public sealed partial class MainWindow : Window
             _ => "",                            // cloud
         };
         ModelPillText.Text = selected is null ? "No agent selected" : PillText(selected);
+        var modelAction = mine ? "Switch after this answer" : "Switch the harness or the model";
+        ToolTipService.SetToolTip(ModelPill, selected is null ? modelAction : $"{ModelPillText.Text}\n{modelAction}");
         UpdateApproval();
         Composer.PlaceholderText = selected is null ? "Create an agent to start…"
             : mine && TurnOf(selected)?.StopRequested == true ? "Stopping the current turn…"
