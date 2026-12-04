@@ -7,9 +7,9 @@
 	<key>CFBundleIdentifier</key><string>ai.simular.agent-s</string>
 	<key>CFBundleExecutable</key><string>AgentS</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
-	<key>CFBundleShortVersionString</key><string>0.3.13</string>
+	<key>CFBundleShortVersionString</key><string>0.3.14</string>
 	<key>CFBundleIconFile</key><string>AppIcon</string>
-	<key>CFBundleVersion</key><string>11</string>
+	<key>CFBundleVersion</key><string>12</string>
 	<key>LSMinimumSystemVersion</key><string>14.0</string>
 	<key>NSHighResolutionCapable</key><true/>
 	<key>NSPrincipalClass</key><string>NSApplication</string>
