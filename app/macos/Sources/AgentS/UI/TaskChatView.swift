@@ -127,6 +127,7 @@ struct TaskChatView: View {
         case message(UUID)
         case activity(UUID)
         case busy(UUID)
+        case steering(UUID)
         case approval(String)
         case queued
         case continuation
@@ -331,6 +332,7 @@ struct TaskChatView: View {
         let rows = (room.messages.map(TranscriptRow.message) + activeRuns.map(TranscriptRow.activity))
             .sorted { $0.order < $1.order }
         let busyOffers = taskChats.busyOffers(in: room.id)
+        let steeringStatuses = taskChats.steeringStatuses(in: room.id)
         let queued = taskChats.pendingCount(for: room.id) - busyOffers.count
         let waitingReason = taskChats.waitingReason(for: room.id)
         let showsQueue = queued > 0 || waitingReason != nil
@@ -340,6 +342,8 @@ struct TaskChatView: View {
             target = .continuation
         } else if let offer = busyOffers.last {
             target = .busy(offer.id)
+        } else if let status = steeringStatuses.last {
+            target = .steering(status.id)
         } else if showsQueue {
             target = .queued
         } else {
@@ -423,6 +427,10 @@ struct TaskChatView: View {
                         }
                         .id(ScrollAnchor.busy(offer.id))
                     }
+                    ForEach(steeringStatuses) { status in
+                        steeringCard(status)
+                            .id(ScrollAnchor.steering(status.id))
+                    }
                     if !continuations.isEmpty {
                         TaskContinuationCard(roomID: room.id, offers: continuations)
                             .id(ScrollAnchor.continuation)
@@ -466,6 +474,28 @@ struct TaskChatView: View {
             }
         }
         .id(room.id)
+    }
+
+    private func steeringCard(_ status: TaskChatSteeringStatus) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(verbatim: status.needsReview ? "Couldn’t confirm steering for \(status.memberName)"
+                 : "Waiting for \(status.memberName) to take the steering message…")
+                .font(.callout.weight(.medium))
+            Text(verbatim: status.text)
+                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            if status.needsReview {
+                Text("The agent may have received this message. Check its reply before sending it again.")
+                    .font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Button("Send as new turn") { taskChats.retryUnconfirmedSteering(status.id) }
+                    Button("Dismiss") { taskChats.dismissUnconfirmedSteering(status.id) }
+                }
+                .controlSize(.small)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func composer(draft: Binding<String>, room: TaskChatRoom, suggestions: [TaskChatMember],
