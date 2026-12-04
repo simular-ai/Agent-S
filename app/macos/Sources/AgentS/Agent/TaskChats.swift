@@ -1135,18 +1135,9 @@ extension TaskChats {
             taskRecognitionQueue[roomID]?.remove(message.id)
             if room.taskIndex?.decisions[message.id] != nil { continue }
 
-            let context = recognitionContext(for: message, at: position, in: room)
-            let result: GroupChatTaskRecognition.Result
-            if message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                result = context.quotedTask.map(GroupChatTaskRecognition.Result.link) ?? .conversation
-            } else if let immediate = GroupChatTaskRecognition.immediateResult(for: context) {
-                result = immediate
-            } else {
-                let response = try? await HandoffDraftService.draft(instructions: GroupChatTaskRecognition.instructions,
-                    prompt: GroupChatTaskRecognition.prompt(for: context), using: .onDevice)
-                result = response.flatMap { GroupChatTaskRecognition.result(from: $0, in: context) }
-                    ?? GroupChatTaskRecognition.fallback(for: context)
-            }
+            let context = (room.taskIndex ?? GroupChatTaskIndex())
+                .recognitionContext(at: position, in: room.messages)
+            let result = await recognizeChatTask(for: context, attachmentOnly: message.text.allSatisfy(\.isWhitespace))
 
             // Re-read after the model returns. The user may already have moved this request.
             guard let latest = rooms.first(where: { $0.id == roomID }) else { return }
@@ -1155,48 +1146,10 @@ extension TaskChats {
             if case let .link(id) = result, latest.taskIndex?.tasks.contains(where: { $0.id == id }) != true { continue }
             if case let .suggest(id) = result, latest.taskIndex?.tasks.contains(where: { $0.id == id }) != true { continue }
             if !editTaskIndex(in: roomID, { index in
-                switch result {
-                case let .new(title): _ = index.create(title: title, for: message.id)
-                case let .link(id): index.setDecision(.linked(id), for: message.id)
-                case let .suggest(id): index.setDecision(.suggested(id), for: message.id)
-                case .conversation: index.setDecision(.conversation, for: message.id)
-                }
+                index.record(result, for: message.id)
             }) { return }
             await Task.yield()
         }
-    }
-
-    private func recognitionContext(for message: TaskChatMessage, at position: Int,
-                                    in room: TaskChatRoom) -> GroupChatTaskRecognition.Context {
-        let index = room.taskIndex ?? GroupChatTaskIndex()
-        let earlier = room.messages[..<position]
-        let lastUser = earlier.last { $0.author == .user }
-        let recent = lastUser.flatMap(index.taskID(for:))
-        let quoted = message.replyToMessageID
-            .flatMap { id in room.messages.first { $0.id == id } }.flatMap(index.taskID(for:))
-        var latest: [UUID: TaskChatMessage] = [:]
-        for item in earlier.reversed() where item.author == .user {
-            guard let id = index.taskID(for: item), latest[id] == nil else { continue }
-            latest[id] = item
-        }
-        let ranked = index.tasks.compactMap { task -> (GroupChatTaskRecognition.Candidate, Int, Int)? in
-            guard let previous = latest[task.id] else { return nil }
-            let candidate = GroupChatTaskRecognition.Candidate(id: task.id, title: task.title,
-                excerpt: TaskChatReply.preview(of: previous, limit: 160))
-            let priority = task.id == quoted ? 10_000 : task.id == recent ? 1_000 : 0
-            return (candidate, priority + GroupChatTaskRecognition.relevance(of: message.text, to: candidate),
-                    previous.orderInTranscript)
-        }.sorted {
-            if $0.1 != $1.1 { return $0.1 > $1.1 }
-            if $0.2 != $1.2 { return $0.2 > $1.2 }
-            return $0.0.id.uuidString < $1.0.id.uuidString
-        }
-        let history = earlier.suffix(5).compactMap { item in
-            TaskChatReply.speaker(of: item).map { "\($0): \(TaskChatReply.preview(of: item, limit: 160))" }
-        }
-        let text = message.text.isEmpty ? TaskChatReply.preview(of: message) : message.text
-        return .init(message: text, history: history, candidates: ranked.prefix(8).map(\.0),
-                     quotedTask: quoted, recentTask: recent)
     }
 
     func taskStatus(_ task: GroupChatTask, in room: TaskChatRoom) -> GroupChatTask.Status {
@@ -1253,21 +1206,22 @@ extension TaskChats {
     }
 
     func taskFileURL(_ url: URL, from message: TaskChatMessage, in room: TaskChatRoom) -> URL? {
+        let location = message.agentAuthorID.map { room.routes[$0]?.privacy.location ?? .cloud } ?? .thisMac
+        return taskFileURL(url, location: location)
+    }
+
+    func taskFileURL(_ url: URL, location: AgentLocation) -> URL? {
         let candidate: URL
-        if let agentID = message.agentAuthorID {
-            switch room.routes[agentID]?.privacy.location {
-            case .thisMac: candidate = url
-            case .linuxVM:
-                let mount = "/mnt/sai/"
-                guard url.path.hasPrefix(mount) else { return nil }
-                let share = files.share.resolvingSymlinksInPath().standardizedFileURL
-                candidate = share.appendingPathComponent(String(url.path.dropFirst(mount.count)))
-                    .resolvingSymlinksInPath().standardizedFileURL
-                guard candidate.path.hasPrefix(share.path + "/") else { return nil }
-            default: return nil
-            }
-        } else {
-            candidate = url
+        switch location {
+        case .thisMac: candidate = url
+        case .linuxVM:
+            let mount = "/mnt/sai/"
+            guard url.path.hasPrefix(mount) else { return nil }
+            let share = files.share.resolvingSymlinksInPath().standardizedFileURL
+            candidate = share.appendingPathComponent(String(url.path.dropFirst(mount.count)))
+                .resolvingSymlinksInPath().standardizedFileURL
+            guard candidate.path.hasPrefix(share.path + "/") else { return nil }
+        case .cloud: return nil
         }
         return FileManager.default.fileExists(atPath: candidate.path) ? candidate : nil
     }

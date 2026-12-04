@@ -104,7 +104,7 @@ public enum HarnessAccountPlan: Equatable, Sendable {
 }
 
 /// The computer the agent controls, independent of its model provider.
-public enum AgentLocation: String, CaseIterable, Identifiable, Sendable {
+public enum AgentLocation: String, CaseIterable, Codable, Identifiable, Sendable {
     case linuxVM
     case thisMac
     case cloud
