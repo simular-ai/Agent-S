@@ -1042,7 +1042,9 @@ final class AgentSession: ObservableObject, Identifiable {
         noteTurnResult(success: false)
         pauseQueuedFollowUps()
         memoryTurn?.canCommit = false
-        endSteering()
+        // Disable new sends now. The sandbox output reader can still receive an
+        // acknowledgment for an in-flight send before finish() closes the transport.
+        setSteeringReady(false)
         denyPendingApprovals()
         // A turn may still be awaiting approval or preparing to launch its process.
         if isRunning, process == nil, appProcess == nil, hostedTask == nil, saiTask == nil {

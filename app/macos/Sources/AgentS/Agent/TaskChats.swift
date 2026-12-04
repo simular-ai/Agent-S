@@ -182,6 +182,13 @@ enum TaskChatBusyChoice {
     case clone
 }
 
+struct TaskChatSteeringStatus: Identifiable {
+    let id: UUID
+    let memberName: String
+    let text: String
+    let needsReview: Bool
+}
+
 /// Owns task transcripts and dispatches work using fresh, separate agent sessions.
 @MainActor
 final class TaskChats: ObservableObject {
@@ -193,6 +200,10 @@ final class TaskChats: ObservableObject {
     @Published private(set) var error: String?
     @Published private var sendErrors: [UUID: String] = [:]
 
+    private enum SteeringState {
+        case sending, unconfirmed
+    }
+
     private struct Request {
         let id = UUID()
         let taskID: UUID
@@ -203,7 +214,7 @@ final class TaskChats: ObservableObject {
         var previousResponderID: UUID? = nil
         var allowsParallelReply = false
         var choseToWait = false
-        var steering = false
+        var steering: SteeringState?
         var cloneNumber: Int?
 
         var isUserRequest: Bool { triggerIDs == [rootID] }
@@ -465,7 +476,7 @@ final class TaskChats: ObservableObject {
 
     func sendError(for id: UUID) -> String? { sendErrors[id] }
 
-    func pendingCount(for id: UUID) -> Int { queue.count { $0.taskID == id && !$0.steering } }
+    func pendingCount(for id: UUID) -> Int { queue.count { $0.taskID == id && $0.steering == nil } }
 
     func active(for roomID: UUID) -> TaskChatRun? { activeRuns(for: roomID).first }
 
@@ -503,7 +514,7 @@ final class TaskChats: ObservableObject {
     }
 
     private func busyRun(for request: Request, in room: TaskChatRoom) -> TaskChatRun? {
-        guard request.isUserRequest, !request.choseToWait, !request.steering, request.cloneNumber == nil,
+        guard request.isUserRequest, !request.choseToWait, request.steering == nil, request.cloneNumber == nil,
               let botID = request.botID, let route = rounds[request.rootID]?.routes[botID],
               let bot = model?.agents.first(where: { $0.id == botID }),
               route == room.routes[botID], route == Self.routingConfig(bot.config) else { return nil }
@@ -533,7 +544,7 @@ final class TaskChats: ObservableObject {
                 self?.finishSteering(requestID, result: result)
             }
             guard sent else { return }
-            queue[index].steering = true
+            queue[index].steering = .sending
         }
         advance()
     }
@@ -551,11 +562,34 @@ final class TaskChats: ObservableObject {
             }
             closeRoundIfFinished(request.rootID)
         case .notDelivered:
-            queue[index].steering = false
+            queue[index].steering = nil
             queue[index].choseToWait = true
         case .unconfirmed:
-            skip(request, note: "Couldn’t confirm steering. Review the agent’s reply before sending the request again.")
+            queue[index].steering = .unconfirmed
         }
+        advance()
+    }
+
+    func steeringStatuses(in roomID: UUID) -> [TaskChatSteeringStatus] {
+        guard let room = rooms.first(where: { $0.id == roomID }) else { return [] }
+        return queue.compactMap { request in
+            guard request.taskID == roomID, let state = request.steering,
+                  let member = room.members.first(where: { $0.id == request.botID }),
+                  let message = room.messages.first(where: { $0.id == request.rootID }) else { return nil }
+            return TaskChatSteeringStatus(id: request.id, memberName: member.name, text: message.text,
+                                          needsReview: state == .unconfirmed)
+        }
+    }
+
+    func retryUnconfirmedSteering(_ requestID: UUID) {
+        guard let index = queue.firstIndex(where: { $0.id == requestID && $0.steering == .unconfirmed }) else { return }
+        queue[index].steering = nil
+        queue[index].choseToWait = true
+        advance()
+    }
+
+    func dismissUnconfirmedSteering(_ requestID: UUID) {
+        cancelQueued { $0.id == requestID && $0.steering == .unconfirmed }
         advance()
     }
 
@@ -607,7 +641,7 @@ final class TaskChats: ObservableObject {
 
     func cancelPending(in id: UUID) {
         dismissPausedReplies(in: id)
-        cancelQueued { $0.taskID == id && !$0.steering }
+        cancelQueued { $0.taskID == id && $0.steering == nil }
         advance()
     }
 
@@ -684,7 +718,7 @@ final class TaskChats: ObservableObject {
         // Replies to new user requests can pass unrelated work. Delegated replies stay ordered per room.
         for queued in queue {
             var request = queued
-            if request.steering { continue }
+            if request.steering != nil { continue }
             guard let room = rooms.first(where: { $0.id == request.taskID }) else {
                 skip(request, note: "This group is no longer available.")
                 continue
@@ -890,7 +924,7 @@ final class TaskChats: ObservableObject {
                 // Keep the reply in its original position even if another run finishes first.
                 updated[index].messages.insertInTranscript(reply)
                 let members = updated[index].members.filter { rounds[request.rootID]?.routes[$0.id] != nil }
-                let queued = queue.filter { $0.rootID == request.rootID && $0.isUserRequest && !$0.steering }
+                let queued = queue.filter { $0.rootID == request.rootID && $0.isUserRequest && $0.steering == nil }
                 let plan = TaskChatRouting.followUps(in: text, from: active.member.id, members: members,
                     queuedUserReplies: Set(queued.compactMap(\.botID)), scheduledReplies: rounds[request.rootID]?.scheduledReplies ?? [:],
                     allowsHandoffs: rounds[request.rootID]?.allowsHandoffs == true)
@@ -913,7 +947,7 @@ final class TaskChats: ObservableObject {
                     for id in plan.enqueue { rounds[request.rootID]?.scheduledReplies[id, default: 0] += 1 }
                     // A pending bot request keeps its original trigger.
                     for queued in queue.indices where queue[queued].rootID == request.rootID
-                        && queue[queued].isUserRequest && !queue[queued].steering
+                        && queue[queued].isUserRequest && queue[queued].steering == nil
                         && queue[queued].botID.map(plan.redirect.contains) == true {
                         queue[queued].triggerIDs = [reply.id]
                     }
@@ -1154,7 +1188,9 @@ extension TaskChats {
 
     func taskStatus(_ task: GroupChatTask, in room: TaskChatRoom) -> GroupChatTask.Status {
         guard task.status == .open, let index = room.taskIndex else { return task.status }
-        let working = queue.contains { $0.taskID == room.id && index.decisions[$0.rootID] == .linked(task.id) }
+        let working = queue.contains {
+            $0.taskID == room.id && $0.steering != .unconfirmed && index.decisions[$0.rootID] == .linked(task.id)
+        }
             || running.contains { $0.request.taskID == room.id && index.decisions[$0.request.rootID] == .linked(task.id) }
         return working ? .inProgress : .open
     }
