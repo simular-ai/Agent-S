@@ -337,6 +337,7 @@ public sealed partial class MainWindow : Window
         ToolTipService.SetToolTip(SendButton, computerBusy ? "Queue this follow-up (Enter)" : "Send (Enter)");
         RefreshWorkingRow(Chat);
         FloatingChatButton.Visibility = IsThisPc ? Visibility.Visible : Visibility.Collapsed;
+        RefreshUpdateButton();
         if (activityVisible) RefreshActivity();
         foreach (var conversation in conversations) Row(conversation).Working = IsWorking(conversation);
 

@@ -141,6 +141,7 @@
     <Grid x:Name="ChatPane" Grid.Column="1" Padding="24,12,24,20" RowSpacing="12" AllowDrop="True" DragOver="ChatDragOver" DragLeave="ChatDragLeave" Drop="ChatDrop">
       <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
       <Grid ColumnSpacing="8">
+        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width="*" />
           <ColumnDefinition Width="Auto" />
@@ -178,6 +179,15 @@
             <FontIcon Glyph="&#xE8A0;" FontSize="14" />
           </Button>
         </StackPanel>
+        <Button x:Name="UpdateButton" Grid.Row="1" Grid.ColumnSpan="2" HorizontalAlignment="Left"
+                Margin="0,6,0,0" Style="{StaticResource AccentButtonStyle}" CornerRadius="16" Padding="12,6"
+                Click="ShowUpdateDetails" Visibility="Collapsed"
+                AutomationProperties.Name="Update available" AutomationProperties.AutomationId="UpdateButton">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <FontIcon Glyph="&#xE777;" FontSize="14" />
+            <TextBlock Text="Update available" />
+          </StackPanel>
+        </Button>
       </Grid>
       <Grid Grid.Row="1" MaxWidth="760" RowSpacing="12">
         <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>

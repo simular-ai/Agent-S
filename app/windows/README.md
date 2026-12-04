@@ -6,9 +6,10 @@ Agent S for Windows is a native WinUI 3 app for running agents on a private Linu
 
 The per-user x64 installer adds Agent S to the Start menu. An installed release checks for
 updates at startup and every six hours. **Settings › Check for Updates…** also checks on
-demand. **Restart to update** downloads the full package, verifies the signed catalog, and
-applies the update after the app closes. Finish running and queued turns and clear unsaved
-drafts before restarting.
+demand. When a release is waiting, a persistent **Update available** button stays in the
+chat header; it shows the version, the release notes and **Install and restart**. Installing
+downloads the full package, verifies the signed catalog, and applies the update after the
+app closes. Finish running and queued turns and clear unsaved drafts before restarting.
 
 The portable ZIP remains available. Close the ZIP copy before launching the installer.
 The installer uses the same release profile under `%LOCALAPPDATA%\Simular\Agent S` and the
@@ -123,7 +124,7 @@ Agent S Dev also accepts `AGENT_S_DSH_RUNTIME` for a development runtime directo
 - **Settings:** Computer (memory, as above), saved-key OpenRouter spend (daily, weekly, monthly and total), Accounts (with "Get a key" and key-prefix checks), ZDR, Ollama status, and **Check for Updates…** (opens the newest GitHub release).
 - **Look:** black/white accent instead of the system blue, and the macOS chat, composer and button sizes.
 
-`AGENT_S_DATA_DIR` points conversations and settings at another folder (used by the smoke test for a fresh install); the Private computer, CLI profiles and keys are unaffected.
+`AGENT_S_DATA_DIR` points conversations and settings at another folder (used by the smoke test for a fresh install); the Private computer, CLI profiles and keys are unaffected. Development builds can preview the update button and dialog without an installed release: set `AGENT_S_UPDATE_PREVIEW` to a version such as `9.9.9`, and optionally `AGENT_S_UPDATE_PREVIEW_NOTES` to Markdown notes.
 
 ## Sai cloud
 
