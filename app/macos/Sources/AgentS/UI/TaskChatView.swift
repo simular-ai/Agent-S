@@ -102,7 +102,12 @@ struct TaskChatView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var taskChats: TaskChats
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Binding var showsComputer: Bool
+    let sidebarControls: ChatSidebarControls
+    let showsSidebar: Bool
+    @Binding var selectedTask: UUID?
+    @Binding var sourceMessage: UUID?
+    @Binding var newTask: TaskChatMessage?
+    let showTasks: () -> Void
     @State private var attachmentDrafts: [UUID: ComposerAttachmentDraft] = [:]
     @State private var attachmentPickerRoom: UUID?
     @State private var showsAttachmentPicker = false
@@ -114,11 +119,6 @@ struct TaskChatView: View {
     @State private var editing: TaskChatEditSheet?
     @State private var isTitleHovered = false
     @State private var showsJumpToLatest = false
-    @State private var showsTasks = false
-    @State private var chatSize = CGSize.zero
-    @State private var selectedTask: UUID?
-    @State private var sourceMessage: UUID?
-    @State private var newTask: TaskChatMessage?
     @State private var createdTask: UUID?
 
     @FocusState private var composerFocused: Bool
@@ -180,7 +180,7 @@ struct TaskChatView: View {
             if let room = taskChats.rooms.first(where: { $0.id == taskChats.selectedID }) {
                 let requestID = (room.taskIndex ?? GroupChatTaskIndex()).requestID(for: message)
                 let request = room.messages.first(where: { $0.id == requestID }) ?? message
-                GroupChatTaskTitleSheet(title: "Create task", value: TaskChatReply.preview(of: request, limit: 100)) { title in
+                GroupChatTaskTitleSheet(title: "Create task", value: TaskChatReply.preview(of: request, limit: 100), showsGroupError: true) { title in
                     guard let taskID = taskChats.createTask(from: message, title: title, in: room.id) else { return false }
                     createdTask = taskID
                     return true
@@ -195,14 +195,7 @@ struct TaskChatView: View {
             hidesSuggestions = false
             isFileDropTargeted = false
             isTitleHovered = false
-            showsTasks = false
-            selectedTask = nil
-            sourceMessage = nil
-            newTask = nil
             createdTask = nil
-        }
-        .onChange(of: showsTasks) {
-            if showsTasks { composerFocused = false }
         }
         .onChange(of: taskChats.rooms.map(\.id)) { _, rooms in
             attachmentDrafts = attachmentDrafts.filter { rooms.contains($0.key) }
@@ -222,14 +215,13 @@ struct TaskChatView: View {
             chatTranscript(room, draft: draft, suggestions: suggestions, action: action, selectedMember: selectedMember)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { chatSize = $0 }
         .background(Theme.canvas)
         .modifier(GroupSubscriptionLimits(memberIDs: room.members.map(\.id)))
     }
 
     private func openTask(_ id: UUID) {
         selectedTask = id
-        showsTasks = true
+        showTasks()
     }
 
     private func chatTranscript(_ room: TaskChatRoom, draft: Binding<String>, suggestions: [TaskChatMember],
@@ -295,50 +287,10 @@ struct TaskChatView: View {
                 headerActions(room, compact: false)
                 headerActions(room, compact: true)
             }
-            tasksButton(room)
+            if !showsSidebar { sidebarControls }
         }
         .padding(.horizontal, 16)
         .frame(height: Theme.titleBarHeight)
-    }
-
-    private func tasksButton(_ room: TaskChatRoom) -> some View {
-        let suggestions = room.taskIndex?.decisions.values.count(where: {
-            if case .suggested = $0 { return true }
-            return false
-        }) ?? 0
-        return Button {
-            if !showsTasks { selectedTask = nil }
-            showsTasks.toggle()
-        } label: {
-            headerControl("checklist", active: showsTasks)
-                .overlay(alignment: .topTrailing) {
-                    if suggestions > 0 {
-                        Circle()
-                            .fill(Color.accentColor)
-                            .frame(width: 7, height: 7)
-                            .accessibilityHidden(true)
-                    }
-                }
-        }
-        .buttonStyle(.plain)
-        .modifier(ChatButtonHover())
-        .fixedSize()
-        .accessibilityLabel("Tasks")
-        .accessibilityValue(suggestions == 0 ? "" : "\(suggestions) pending")
-        .accessibilityAddTraits(showsTasks ? [.isSelected] : [])
-        .help(suggestions == 0 ? "Tasks" : "Tasks (\(suggestions) pending suggestions)")
-        .popover(isPresented: $showsTasks, arrowEdge: .bottom) {
-            GroupChatTasksView(room: room, selectedTask: $selectedTask, revealSource: { id in
-                showsTasks = false
-                sourceMessage = id
-            }, createTask: { message in
-                showsTasks = false
-                newTask = message
-            })
-            .id(room.id)
-            .frame(width: min(760, max(340, chatSize.width - 32)),
-                   height: min(620, max(320, chatSize.height - Theme.titleBarHeight - 28)))
-        }
     }
 
     private func headerActions(_ room: TaskChatRoom, compact: Bool) -> some View {
@@ -359,15 +311,7 @@ struct TaskChatView: View {
             .accessibilityLabel("Group members")
             .accessibilityValue(memberCount == 1 ? "1 member" : "\(memberCount) members")
             .help("Manage group members")
-            Button { showsComputer.toggle() } label: {
-                headerControl("display", active: showsComputer)
-            }
-            .buttonStyle(.plain)
-            .modifier(ChatButtonHover())
-            .fixedSize()
-            .accessibilityLabel("Group computers")
-            .accessibilityAddTraits(showsComputer ? [.isSelected] : [])
-            .help(showsComputer ? "Hide group computers" : "Show group computers")
+
         }
         .fixedSize()
     }
@@ -429,7 +373,8 @@ struct TaskChatView: View {
                                                quote: TaskChatReply.quotedMessageID(for: message).flatMap { messagesByID[$0] },
                                                revealOriginal: revealOriginal,
                                                attachmentURL: { taskChats.savedAttachment(for: message, at: $0, in: room.id) },
-                                               taskActions: GroupChatTaskMessageMenu(room: room, message: message,
+                                               taskActions: ChatTaskMessageMenu(index: room.taskIndex ?? GroupChatTaskIndex(), message: message,
+                                                   moveToTask: { taskChats.moveToTask($0, message: $1, in: room.id) },
                                                    createTask: { newTask = message }, openTask: openTask),
                                                reply: {
                                                    replyTargets[room.id] = message.id
@@ -919,7 +864,7 @@ struct TaskChatMessageRow: View {
     let quote: TaskChatMessage?
     let revealOriginal: (UUID) -> Void
     var attachmentURL: ((Int) -> URL?)? = nil
-    var taskActions: GroupChatTaskMessageMenu? = nil
+    var taskActions: ChatTaskMessageMenu? = nil
     var reply: (() -> Void)? = nil
 
     var body: some View {

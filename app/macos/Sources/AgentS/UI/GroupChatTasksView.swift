@@ -3,19 +3,50 @@ import AppKit
 import Markdown
 import SwiftUI
 
-struct GroupChatTasksView: View {
+struct GroupChatTasksSidebar: View {
     @EnvironmentObject private var taskChats: TaskChats
     let room: TaskChatRoom
     @Binding var selectedTask: UUID?
     let revealSource: (UUID) -> Void
     let createTask: (TaskChatMessage) -> Void
+
+    var body: some View {
+        ChatTasksView(messages: room.messages, index: room.taskIndex ?? GroupChatTaskIndex(),
+            selectedTask: $selectedTask,
+            isRecognizing: taskChats.recognizingTasksIn.contains(room.id), error: taskChats.error, showsGroupError: true,
+            revealSource: revealSource, createTask: createTask,
+            moveToTask: { taskChats.moveToTask($0, message: $1, in: room.id) },
+            updateTask: { taskChats.updateTask($0, in: room.id, title: $1, status: $2) },
+            taskStatus: { taskChats.taskStatus($0, in: room) },
+            activeMembers: { taskChats.activeTaskMembers($0, in: room) },
+            mentionRanges: room.mentionRanges(in:),
+            attachmentURL: { taskChats.savedAttachment(for: $0, at: $1, in: room.id) },
+            fileURL: { taskChats.taskFileURL($0, from: $1, in: room) })
+            .task(id: room.id) { taskChats.recognizeTaskHistory(in: room.id) }
+    }
+}
+
+struct ChatTasksView: View {
+    let messages: [TaskChatMessage]
+    let index: GroupChatTaskIndex
+    @Binding var selectedTask: UUID?
+    let isRecognizing: Bool
+    var error: String? = nil
+    var showsGroupError = false
+    let revealSource: (UUID) -> Void
+    let createTask: (TaskChatMessage) -> Void
+    let moveToTask: (UUID?, TaskChatMessage) -> Void
+    let updateTask: (UUID, String?, GroupChatTask.Status?) -> Bool
+    let taskStatus: (GroupChatTask) -> GroupChatTask.Status
+    let activeMembers: (UUID) -> [String]
+    let mentionRanges: (String) -> [Range<String.Index>]
+    let attachmentURL: (TaskChatMessage, Int) -> URL?
+    let fileURL: (URL, TaskChatMessage) -> URL?
     @State private var query = ""
     @State private var statusFilter: GroupChatTask.Status?
     @State private var renaming: GroupChatTask?
     @State private var showsAssets = false
     @State private var outputToReveal: UUID?
-
-    private var index: GroupChatTaskIndex { room.taskIndex ?? GroupChatTaskIndex() }
 
     var body: some View {
         Group {
@@ -27,34 +58,29 @@ struct GroupChatTasksView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let error = taskChats.error {
+            if let error {
                 SwiftUI.Text(verbatim: error).font(.caption).foregroundStyle(.red).padding(8)
             }
         }
-        .task(id: room.id) { taskChats.recognizeTaskHistory(in: room.id) }
         .onChange(of: selectedTask) {
             showsAssets = false
             outputToReveal = nil
         }
         .sheet(item: $renaming) { task in
-            GroupChatTaskTitleSheet(title: "Rename task", value: task.title) { title in
-                taskChats.updateTask(task.id, in: room.id, title: title)
+            GroupChatTaskTitleSheet(title: "Rename task", value: task.title, showsGroupError: showsGroupError) { title in
+                updateTask(task.id, title, nil)
             }
         }
     }
 
     private var taskList: some View {
-        let suggestions = room.messages.reversed().compactMap { message -> (TaskChatMessage, GroupChatTask)? in
+        let suggestions = self.messages.reversed().compactMap { message -> (TaskChatMessage, GroupChatTask)? in
             guard case let .suggested(id) = index.decisions[message.id],
                   let task = index.tasks.first(where: { $0.id == id }) else { return nil }
             return (message, task)
         }
         let tasks = filteredTasks
         return VStack(spacing: 0) {
-            SwiftUI.Text("Tasks").font(.headline)
-                .accessibilityAddTraits(.isHeader)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 20).padding(.top, 14)
             HStack {
                 TextField("Search tasks", text: $query)
                     .textFieldStyle(.roundedBorder)
@@ -73,7 +99,7 @@ struct GroupChatTasksView: View {
             Divider()
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
-                    if taskChats.recognizingTasksIn.contains(room.id) {
+                    if isRecognizing {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
                             SwiftUI.Text("Recognizing tasks…").font(.caption).foregroundStyle(.secondary)
@@ -109,7 +135,7 @@ struct GroupChatTasksView: View {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
         var latest: [UUID: Int] = [:]
         var matches = Set<UUID>()
-        for (position, message) in room.messages.enumerated() {
+        for (position, message) in self.messages.enumerated() {
             guard let taskID = index.taskID(for: message) else { continue }
             latest[taskID] = position
             if !search.isEmpty, message.text.localizedCaseInsensitiveContains(search)
@@ -118,13 +144,13 @@ struct GroupChatTasksView: View {
             }
         }
         return index.tasks.filter { task in
-            (statusFilter == nil || statusFilter == taskChats.taskStatus(task, in: room))
+            (statusFilter == nil || statusFilter == taskStatus(task))
                 && (search.isEmpty || task.title.localizedCaseInsensitiveContains(search) || matches.contains(task.id))
         }.sorted { latest[$0.id, default: -1] > latest[$1.id, default: -1] }
     }
 
     private func taskRow(_ task: GroupChatTask) -> some View {
-        let status = taskChats.taskStatus(task, in: room)
+        let status = taskStatus(task)
         return Button {
             selectedTask = task.id
         } label: {
@@ -155,10 +181,10 @@ struct GroupChatTasksView: View {
                     .lineLimit(2)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 8)
-                Button("Add") { taskChats.moveToTask(task.id, message: message, in: room.id) }
+                Button("Add") { moveToTask(task.id, message) }
                 Menu {
                     Button("Create separate task") { createTask(message) }
-                    Button("Dismiss suggestion") { taskChats.moveToTask(nil, message: message, in: room.id) }
+                    Button("Dismiss suggestion") { moveToTask(nil, message) }
                 } label: {
                     SwiftUI.Image(systemName: "ellipsis.circle").accessibilityLabel("More suggestion actions")
                 }
@@ -173,7 +199,7 @@ struct GroupChatTasksView: View {
     }
 
     private func detail(_ task: GroupChatTask) -> some View {
-        let messages = index.messages(for: task.id, in: room.messages)
+        let messages = index.messages(for: task.id, in: self.messages)
         // Replies stay next to their requests in the transcript, even when they finish out of order.
         let recentMessages = messages.enumerated().sorted { lhs, rhs in
             let left = lhs.element.sentAt ?? .distantPast
@@ -181,14 +207,15 @@ struct GroupChatTasksView: View {
             return left == right ? lhs.offset > rhs.offset : left > right
         }.map(\.element)
         let assets = GroupChatTaskAsset.collect(from: recentMessages)
-        let status = taskChats.taskStatus(task, in: room)
+        let status = taskStatus(task)
         return GeometryReader { geometry in
             let showsAssetsInline = geometry.size.width >= 600
             VStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Button { selectedTask = nil } label: { Label("All tasks", systemImage: "chevron.left") }
+                        Button { selectedTask = nil } label: { Label("All tasks", systemImage: "chevron.left").labelStyle(.iconOnly) }
                             .buttonStyle(.link)
+                            .help("All tasks")
                         Spacer()
                         if !showsAssetsInline {
                             Button { showsAssets.toggle() } label: {
@@ -203,7 +230,7 @@ struct GroupChatTasksView: View {
                         Menu {
                             ForEach(GroupChatTask.Status.allCases, id: \.self) { state in
                                 Button {
-                                    taskChats.updateTask(task.id, in: room.id, status: state)
+                                    _ = updateTask(task.id, nil, state)
                                 } label: {
                                     if status == state { Label(state.label, systemImage: "checkmark") }
                                     else { SwiftUI.Text(state.label) }
@@ -246,7 +273,7 @@ struct GroupChatTasksView: View {
             $0.agentAuthorID != nil && $0.isPartialReply != true
                 && !TaskChatReply.preview(of: $0).isEmpty
         }
-        let activeAgents = taskChats.activeTaskMembers(taskID, in: room)
+        let activeAgents = activeMembers(taskID)
         var seenNames = Set(activeAgents)
         let agents = activeAgents + recentMessages.compactMap { message -> String? in
             guard case let .bot(_, name, _, _) = message.author, seenNames.insert(name).inserted else { return nil }
@@ -277,7 +304,7 @@ struct GroupChatTasksView: View {
     }
 
     private func conversation(_ messages: [TaskChatMessage], taskID: UUID, recentMessages: [TaskChatMessage]) -> some View {
-        let messagesByID = Dictionary(room.messages.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let messagesByID = Dictionary(self.messages.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let taskMessageIDs = Set(messages.map(\.id))
         return ScrollViewReader { proxy in
             ScrollView {
@@ -285,14 +312,14 @@ struct GroupChatTasksView: View {
                     taskOverview(taskID, recentMessages: recentMessages)
                     ForEach(messages) { message in
                         VStack(alignment: .trailing, spacing: 3) {
-                            TaskChatMessageRow(message: message, mentionRanges: room.mentionRanges(in:),
+                            TaskChatMessageRow(message: message, mentionRanges: mentionRanges,
                                 quote: TaskChatReply.quotedMessageID(for: message).flatMap { messagesByID[$0] },
                                 revealOriginal: { id in
                                     if taskMessageIDs.contains(id) { proxy.scrollTo(id, anchor: .center) }
                                     else { revealSource(id) }
                                 },
-                                attachmentURL: { taskChats.savedAttachment(for: message, at: $0, in: room.id) },
-                                taskActions: GroupChatTaskMessageMenu(room: room, message: message,
+                                attachmentURL: { attachmentURL(message, $0) },
+                                taskActions: ChatTaskMessageMenu(index: index, message: message, moveToTask: moveToTask,
                                     createTask: { createTask(message) }, openTask: { selectedTask = $0 },
                                     revealSource: { revealSource(message.id) }))
                             HStack {
@@ -310,7 +337,7 @@ struct GroupChatTasksView: View {
                         }
                         .id(message.id)
                     }
-                    ForEach(taskChats.activeTaskMembers(taskID, in: room), id: \.self) { name in
+                    ForEach(activeMembers(taskID), id: \.self) { name in
                         HStack {
                             ProgressView().controlSize(.small)
                             SwiftUI.Text("\(name) is working…").font(.caption).foregroundStyle(.secondary)
@@ -356,11 +383,11 @@ struct GroupChatTasksView: View {
         let symbol: String
         switch asset.kind {
         case let .attachment(position):
-            url = taskChats.savedAttachment(for: asset.message, at: position, in: room.id)
+            url = attachmentURL(asset.message, position)
             preview = asset.message.attachmentPreviews.flatMap { $0.indices.contains(position) ? $0[position] : nil }
             symbol = preview == nil ? "doc" : "photo"
         case let .link(destination):
-            url = destination.isFileURL ? taskChats.taskFileURL(destination, from: asset.message, in: room) : destination
+            url = destination.isFileURL ? fileURL(destination, asset.message) : destination
             preview = nil
             symbol = destination.isFileURL ? "doc" : "link"
         }
@@ -400,16 +427,15 @@ struct GroupChatTasksView: View {
     }
 }
 
-struct GroupChatTaskMessageMenu: View {
-    @EnvironmentObject private var taskChats: TaskChats
-    let room: TaskChatRoom
+struct ChatTaskMessageMenu: View {
+    let index: GroupChatTaskIndex
     let message: TaskChatMessage
+    let moveToTask: (UUID?, TaskChatMessage) -> Void
     let createTask: () -> Void
     let openTask: (UUID) -> Void
     var revealSource: (() -> Void)? = nil
 
     var body: some View {
-        let index = room.taskIndex ?? GroupChatTaskIndex()
         let current = index.taskID(for: message)
         let otherTasks = index.tasks.reversed().filter { $0.id != current }
         if let revealSource {
@@ -421,12 +447,12 @@ struct GroupChatTaskMessageMenu: View {
         if !otherTasks.isEmpty {
             Menu(current == nil ? "Add to Task" : "Move to Task") {
                 ForEach(otherTasks) { task in
-                    Button(task.title) { taskChats.moveToTask(task.id, message: message, in: room.id) }
+                    Button(task.title) { moveToTask(task.id, message) }
                 }
             }
         }
         if current != nil {
-            Button("Remove from Task") { taskChats.moveToTask(nil, message: message, in: room.id) }
+            Button("Remove from Task") { moveToTask(nil, message) }
         }
     }
 }
@@ -436,13 +462,14 @@ struct GroupChatTaskTitleSheet: View {
     @EnvironmentObject private var taskChats: TaskChats
     let title: String
     @State var value: String
+    var showsGroupError = false
     let save: (String) -> Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             SwiftUI.Text(title).font(.headline)
             TextField("Task title", text: $value)
-            if let error = taskChats.error {
+            if showsGroupError, let error = taskChats.error {
                 SwiftUI.Text(verbatim: error).font(.caption).foregroundStyle(.red)
             }
             HStack {

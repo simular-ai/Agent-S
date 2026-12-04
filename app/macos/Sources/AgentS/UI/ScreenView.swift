@@ -15,7 +15,6 @@ enum PanelMode: String, CaseIterable, Identifiable {
 /// lands in the middle of the agent's work.
 struct ComputerPanel: View {
     @EnvironmentObject private var model: AppModel
-    @Binding var showComputer: Bool
     @Binding var showSettings: Bool
     @Binding var maximized: Bool
     @Binding var takeOver: Bool
@@ -114,7 +113,6 @@ struct ComputerPanel: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            ComputerToggle(showComputer: $showComputer)
             // The dot on the icon says "on"; words only when there is more to say.
             if model.privacy == .thisMac {
                 Text("This Mac").font(.callout).foregroundStyle(.secondary).lineLimit(1)

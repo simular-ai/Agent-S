@@ -8,7 +8,11 @@ struct ChatView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var agent: AgentSession
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Binding var showComputer: Bool
+    let sidebarControls: ChatSidebarControls
+    let showsSidebar: Bool
+    @Binding var selectedTask: UUID?
+    @Binding var newTask: TaskChatMessage?
+    let showTasks: () -> Void
     @State private var drafts: [UUID: String] = [:]
     @State private var draftMentions: [UUID: DraftMention] = [:]
     @State private var attachmentDrafts: [UUID: ComposerAttachmentDraft] = [:]
@@ -117,6 +121,17 @@ struct ChatView: View {
                 }
                 .frame(width: 520, height: 400)
             }
+            .sheet(item: $newTask) { message in
+                let requestID = agent.individualTaskIndex.requestID(for: message)
+                let request = agent.items.first { IndividualTaskTranscript.messageID(for: $0.id) == requestID }
+                let title = GroupChatTaskRecognition.cleanTitle(request?.text ?? message.text)
+                let suggestedTitle = title.isEmpty ? TaskChatReply.preview(of: message, limit: 100) : title
+                GroupChatTaskTitleSheet(title: "Create task", value: suggestedTitle) { title in
+                    guard let id = agent.createIndividualTask(title, from: message) else { return false }
+                    openTask(id)
+                    return true
+                }
+            }
             .fileImporter(isPresented: $showsAttachmentPicker, allowedContentTypes: [.data],
                           allowsMultipleSelection: true, onCompletion: attachPickedFiles)
             .onChange(of: agent.id) {
@@ -181,6 +196,10 @@ struct ChatView: View {
     private var transcript: some View {
         let transcript = ChatTranscript(agent.items)
         let rows = transcript.rows
+        let taskTranscript = IndividualTaskTranscript(agent)
+        let taskMessages = Dictionary(uniqueKeysWithValues: taskTranscript.messages.compactMap { message in
+            taskTranscript.sourceIDs[message.id].map { ($0, message) }
+        })
         let activityAtEnd: Bool
         if let last = rows.last, last.isCurrentTurn, case .activity = last.content {
             activityAtEnd = true
@@ -200,6 +219,13 @@ struct ChatView: View {
                             ChatTranscriptRow(row: row, isRunning: agent.isRunning,
                                               showsWorking: showsWorking && activityAtEnd && row.id == rows.last?.id,
                                               onHandoffDecision: agent.decideHandoff)
+                                .contextMenu {
+                                    if let message = taskMessages[row.id] {
+                                        ChatTaskMessageMenu(index: agent.individualTaskIndex, message: message,
+                                            moveToTask: agent.moveIndividualMessage,
+                                            createTask: { newTask = message }, openTask: openTask)
+                                    }
+                                }
                                 .id(TranscriptAnchor.row(row.id))
                         }
                         if showsWorkingRow {
@@ -261,6 +287,11 @@ struct ChatView: View {
         }
     }
 
+    private func openTask(_ id: UUID) {
+        selectedTask = id
+        showTasks()
+    }
+
     private func scrollToLatest(_ proxy: ScrollViewProxy, target: TranscriptAnchor?) {
         // Target a rendered row so an estimate of earlier Markdown heights cannot hide the newest message.
         if let target { proxy.scrollTo(target, anchor: .bottom) }
@@ -300,8 +331,7 @@ struct ChatView: View {
                         model.showMacTurnPanel(for: agent)
                     }
                 }
-                // While the panel is open, the button lives at the top of the panel instead.
-                if !showComputer { ComputerToggle(showComputer: $showComputer) }
+                if !showsSidebar { sidebarControls }
             }
             .fixedSize()
             .padding(.trailing, 16)

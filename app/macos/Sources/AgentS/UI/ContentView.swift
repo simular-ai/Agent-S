@@ -3,11 +3,11 @@ import UniformTypeIdentifiers
 import AgentSCore
 
 /// One window: conversations on the left, the chat in the middle, and the computer's screen in a
-/// panel on the right that the Computer button opens and closes. Setup lives in a settings sheet.
+/// sidebar on the right for the computer and tasks. Setup lives in a settings sheet.
 struct ContentView: View {
     @EnvironmentObject private var model: AppModel
-    @AppStorage("openAgentComputerPanels") private var agentComputerPanels = ComputerPanelPreferences()
-    @AppStorage("openGroupComputerPanels") private var groupComputerPanels = ComputerPanelPreferences()
+    @AppStorage("openAgentComputerPanels") private var agentSidebars = ChatSidebarPreferences()
+    @AppStorage("openGroupComputerPanels") private var groupSidebars = ChatSidebarPreferences()
 
     var body: some View {
         if model.needsFirstAgentSetup {
@@ -15,42 +15,52 @@ struct ContentView: View {
                 .frame(minWidth: 641, maxWidth: .infinity, maxHeight: .infinity)
                 .background(Theme.canvas)
         } else if model.needsFirstAgentPreparation {
-            FirstAgentPreparationView { agentComputerPanels[model.selectedAgentID] = true }
+            FirstAgentPreparationView { agentSidebars[model.selectedAgentID] = .computer }
                 .frame(minWidth: 641)
                 .background(Theme.canvas)
         } else {
-            ConversationWorkspace(agentComputerPanels: $agentComputerPanels, groupComputerPanels: $groupComputerPanels)
+            ConversationWorkspace(agentSidebars: $agentSidebars, groupSidebars: $groupSidebars)
                 .environmentObject(model.agent)
                 .environmentObject(model.taskChats)
         }
     }
 }
 
-private struct ComputerPanelPreferences: RawRepresentable {
-    private var openIDs: Set<UUID> = []
+private struct ChatSidebarPreferences: RawRepresentable {
+    private var tabs: [UUID: ChatSidebarTab] = [:]
 
     init() {}
 
     init?(rawValue: String) {
-        openIDs = Set(rawValue.split(separator: ",").compactMap { UUID(uuidString: String($0)) })
+        for entry in rawValue.split(separator: ",") {
+            let parts = entry.split(separator: ":", maxSplits: 1)
+            guard let first = parts.first, let id = UUID(uuidString: String(first)) else { continue }
+            // Previous versions stored the computer panels as bare conversation IDs.
+            tabs[id] = parts.count == 1 ? .computer : ChatSidebarTab(rawValue: String(parts[1]))
+        }
     }
 
-    var rawValue: String { openIDs.map(\.uuidString).sorted().joined(separator: ",") }
+    var rawValue: String {
+        tabs.map { id, tab in tab == .computer ? id.uuidString : "\(id.uuidString):\(tab.rawValue)" }
+            .sorted().joined(separator: ",")
+    }
 
-    subscript(id: UUID) -> Bool {
-        get { openIDs.contains(id) }
-        set {
-            if newValue { openIDs.insert(id) }
-            else { openIDs.remove(id) }
-        }
+    subscript(id: UUID) -> ChatSidebarTab? {
+        get { tabs[id] }
+        set { tabs[id] = newValue }
     }
 }
 
 private struct ConversationWorkspace: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var taskChats: TaskChats
-    @Binding var agentComputerPanels: ComputerPanelPreferences
-    @Binding var groupComputerPanels: ComputerPanelPreferences
+    @Binding var agentSidebars: ChatSidebarPreferences
+    @Binding var groupSidebars: ChatSidebarPreferences
+    @State private var selectedGroupTask: UUID?
+    @State private var selectedIndividualTask: UUID?
+    @State private var newIndividualTask: TaskChatMessage?
+    @State private var groupSourceMessage: UUID?
+    @State private var newGroupTask: TaskChatMessage?
     @State private var showSettings = false
     @State private var takeOverSandbox = false
     @State private var expandedTaskComputer: TaskComputerID?
@@ -60,32 +70,54 @@ private struct ConversationWorkspace: View {
     private var showsTask: Bool { taskChats.selectedID != nil }
     private var showsBoxSetup: Bool { !showsTask && model.showsBoxAgentSetup }
     private var showsAgentChat: Bool { !showsTask && !showsBoxSetup }
-    private var showsAgentComputer: Bool { showsAgentChat && agentComputerPanels[model.selectedAgentID] }
-    private var agentComputerVisibility: Binding<Bool> {
+    private var groupRoom: TaskChatRoom? {
+        taskChats.rooms.first { $0.id == taskChats.selectedID }
+    }
+
+    private var agentTab: ChatSidebarTab? {
+        showsAgentChat ? agentSidebars[model.selectedAgentID] : nil
+    }
+
+    private var groupTab: ChatSidebarTab? {
+        guard let id = groupRoom?.id else { return nil }
+        return groupSidebars[id]
+    }
+
+    private var showsAgentComputer: Bool { agentTab == .computer }
+    private var taskComputerRoom: TaskChatRoom? { groupTab == .computer ? groupRoom : nil }
+
+    private func selectAgentTab(_ tab: ChatSidebarTab?) {
         let id = model.selectedAgentID
-        return Binding(get: { agentComputerPanels[id] }, set: { agentComputerPanels[id] = $0 })
+        agentSidebars[id] = tab
+        if tab != .computer {
+            maximized = false
+            takeOverSandbox = false
+        }
     }
 
-    private var taskComputerRoom: TaskChatRoom? {
-        guard let id = taskChats.selectedID, groupComputerPanels[id] else { return nil }
-        return taskChats.rooms.first { $0.id == id }
+    private func selectGroupTab(_ tab: ChatSidebarTab?) {
+        guard let id = groupRoom?.id else { return }
+        groupSidebars[id] = tab
+        if tab != .computer {
+            model.releaseGroupComputerControl(in: id)
+            expandedTaskComputer = nil
+        }
     }
 
-    private var taskComputerVisibility: Binding<Bool> {
-        guard let id = taskChats.selectedID else { return .constant(false) }
-        return Binding(get: { groupComputerPanels[id] }, set: { visible in
-            groupComputerPanels[id] = visible
-            if !visible {
-                model.releaseGroupComputerControl(in: id)
-                expandedTaskComputer = nil
-            }
-        })
+    private func sidebarControls(_ selection: ChatSidebarTab?, group: Bool) -> ChatSidebarControls {
+        ChatSidebarControls(selection: selection, group: group, suggestions: group
+            ? groupRoom?.taskIndex?.suggestionCount ?? 0
+            : model.agent.individualTaskIndex.suggestionCount,
+            select: { tab in
+                if group { selectGroupTab(tab) }
+                else { selectAgentTab(tab) }
+            })
     }
 
     var body: some View {
         Group {
             if maximized, showsAgentComputer {
-                ComputerPanel(showComputer: agentComputerVisibility, showSettings: $showSettings, maximized: $maximized,
+                ComputerPanel(showSettings: $showSettings, maximized: $maximized,
                               takeOver: $takeOverSandbox)
             } else {
                 layout
@@ -105,6 +137,12 @@ private struct ConversationWorkspace: View {
         .onChange(of: model.selectedAgentID) {
             maximized = false
             takeOverSandbox = false
+            selectedIndividualTask = nil
+            newIndividualTask = nil
+        }
+        .onChange(of: model.agent.handoffConversationID) {
+            selectedIndividualTask = nil
+            newIndividualTask = nil
         }
         .onChange(of: model.agent.config.usesLocalComputer) { _, local in
             if !local { takeOverSandbox = false }
@@ -119,6 +157,9 @@ private struct ConversationWorkspace: View {
             if selected != nil { model.closeBoxAgentSetup() }
             if let previous { model.releaseGroupComputerControl(in: previous) }
             expandedTaskComputer = nil
+            selectedGroupTask = nil
+            groupSourceMessage = nil
+            newGroupTask = nil
         }
         .onChange(of: taskComputerRoom?.computers.map(\.id)) { _, computers in
             model.reconcileGroupComputerControl(computers ?? [])
@@ -130,7 +171,7 @@ private struct ConversationWorkspace: View {
             if let roomID = taskChats.selectedID { model.releaseGroupComputerControl(in: roomID) }
         }
         .onChange(of: model.sandboxSignInRequest) {
-            if showsAgentChat { agentComputerPanels[model.selectedAgentID] = true }
+            if showsAgentChat { selectAgentTab(.computer) }
         }
         .sheet(isPresented: $showSettings) {
             VStack(spacing: 0) {
@@ -149,7 +190,8 @@ private struct ConversationWorkspace: View {
     private var layout: some View {
         let taskRoom = taskComputerRoom
         let taskScreenIsExpanded = taskRoom?.computers.contains { $0.id == expandedTaskComputer } == true
-        let showsPanel = showsAgentComputer || taskRoom != nil
+        let selection = groupTab ?? agentTab
+        let showsPanel = selection != nil
         return HStack(spacing: 0) {
             if !taskScreenIsExpanded {
                 Sidebar(showSettings: $showSettings)
@@ -160,7 +202,9 @@ private struct ConversationWorkspace: View {
             HSplitView {
                 // Split panes host their own views and reapply the window's title bar inset.
                 ZStack {
-                    ChatView(showComputer: agentComputerVisibility)
+                    ChatView(sidebarControls: sidebarControls(nil, group: false), showsSidebar: agentTab != nil,
+                             selectedTask: $selectedIndividualTask, newTask: $newIndividualTask,
+                             showTasks: { selectAgentTab(.tasks) })
                         .opacity(showsAgentChat ? 1 : 0)
                         .disabled(!showsAgentChat)
                         .allowsHitTesting(showsAgentChat)
@@ -168,7 +212,9 @@ private struct ConversationWorkspace: View {
                     if showsBoxSetup {
                         BoxAgentSetupView()
                     }
-                    TaskChatView(showsComputer: taskComputerVisibility)
+                    TaskChatView(sidebarControls: sidebarControls(nil, group: true), showsSidebar: groupTab != nil,
+                                 selectedTask: $selectedGroupTask, sourceMessage: $groupSourceMessage,
+                                 newTask: $newGroupTask, showTasks: { selectGroupTab(.tasks) })
                         .opacity(showsTask ? 1 : 0)
                         .disabled(!showsTask)
                         .allowsHitTesting(showsTask)
@@ -183,17 +229,45 @@ private struct ConversationWorkspace: View {
                 // Keep a zero-width pane when closed so HSplitView updates the minimum width.
                 // Its height must stay flexible so the empty pane doesn't constrain the chat.
                 ZStack {
-                    if let taskRoom {
-                        TaskComputerPanel(room: taskRoom, expandedComputer: $expandedTaskComputer)
-                            .id(taskRoom.id)
-                    } else if showsAgentComputer {
-                        ComputerPanel(showComputer: agentComputerVisibility, showSettings: $showSettings, maximized: $maximized,
-                                      takeOver: $takeOverSandbox)
+                    if let selection {
+                        VStack(spacing: 0) {
+                            if !taskScreenIsExpanded {
+                                HStack {
+                                    sidebarControls(selection, group: showsTask)
+                                    Spacer(minLength: 8)
+                                    CircleButton(systemImage: "sidebar.right", help: "Close right sidebar") {
+                                        if showsTask { selectGroupTab(nil) }
+                                        else { selectAgentTab(nil) }
+                                    }
+                                    .accessibilityLabel("Close right sidebar")
+                                }
+                                .padding(.horizontal, 12)
+                                .frame(height: Theme.titleBarHeight)
+                                Divider()
+                            }
+                            if let taskRoom {
+                                TaskComputerPanel(room: taskRoom, expandedComputer: $expandedTaskComputer)
+                                    .id(taskRoom.id)
+                            } else if showsAgentComputer {
+                                ComputerPanel(showSettings: $showSettings, maximized: $maximized,
+                                              takeOver: $takeOverSandbox)
+                            } else if let room = groupRoom {
+                                GroupChatTasksSidebar(room: room, selectedTask: $selectedGroupTask,
+                                    revealSource: { groupSourceMessage = $0 },
+                                    createTask: { newGroupTask = $0 })
+                                    .id(room.id)
+                            } else {
+                                IndividualChatTasksSidebar(selectedTask: $selectedIndividualTask,
+                                    createTask: { newIndividualTask = $0 })
+                                    .id(model.agent.handoffConversationID)
+                            }
+                        }
+                        .background(Theme.sidebar)
                     }
                 }
                 .ignoresSafeArea(.container, edges: .top)
-                .frame(minWidth: showsAgentComputer ? 420 : taskRoom == nil ? 0 : 310,
-                       idealWidth: showsAgentComputer ? ContentView.panelWidth : taskRoom == nil ? 0 : 390,
+                .frame(minWidth: showsAgentComputer ? 420 : showsPanel ? 310 : 0,
+                       idealWidth: showsAgentComputer ? ContentView.panelWidth : showsPanel ? 390 : 0,
                        maxWidth: showsPanel ? .infinity : 0,
                        minHeight: 0, maxHeight: .infinity)
             }
@@ -286,30 +360,55 @@ struct SaiAvatar: View {
     }
 }
 
-/// The computer's button: a display icon with the computer's status dot. It sits at the top right
-/// of the chat while the computer panel is closed, and at the top left of the panel while it is
-/// open (gray), where it closes the panel.
-struct ComputerToggle: View {
+enum ChatSidebarTab: String, CaseIterable {
+    case computer = "Computer"
+    case tasks = "Tasks"
+
+    var symbol: String { self == .computer ? "display" : "checklist" }
+}
+
+/// Both buttons move together between the conversation header and the sidebar.
+struct ChatSidebarControls: View {
     @EnvironmentObject private var model: AppModel
-    @Binding var showComputer: Bool
+    let selection: ChatSidebarTab?
+    let group: Bool
+    let suggestions: Int
+    let select: (ChatSidebarTab) -> Void
 
     var body: some View {
-        Button { withAnimation(.easeInOut(duration: 0.2)) { showComputer.toggle() } } label: {
-            Image(systemName: "display")
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(Color.primary)
-                .frame(width: 38, height: 38)
-                .background(Circle().fill(showComputer ? Theme.bubble.opacity(2) : Theme.card))
-                .overlay(Circle().stroke(Theme.hairline))
-                .overlay(alignment: .topTrailing) {
-                    Circle().fill(dot)
-                        .frame(width: 10, height: 10)
-                        .overlay(Circle().stroke(Theme.canvas, lineWidth: 2))
-                        .offset(x: 1, y: -1)
+        HStack(spacing: 6) {
+            ForEach(ChatSidebarTab.allCases, id: \.self) { tab in
+                Button { select(tab) } label: {
+                    Image(systemName: tab.symbol)
+                        .font(.system(size: 15, weight: .medium))
+                        .frame(width: 34, height: 34)
+                        .background(selection == tab ? Theme.bubble.opacity(2) : Theme.card, in: Circle())
+                        .overlay { Circle().strokeBorder(Theme.hairline).allowsHitTesting(false) }
+                        .overlay(alignment: .topTrailing) {
+                            if tab == .computer && !group {
+                                statusDot(dot)
+                            } else if tab == .tasks && suggestions > 0 {
+                                statusDot(.accentColor)
+                            }
+                        }
+                        .contentShape(Circle())
                 }
+                .buttonStyle(.plain)
+                .modifier(ChatButtonHover())
+                .accessibilityLabel(tab.rawValue)
+                .accessibilityValue(tab == .tasks && suggestions > 0 ? "\(suggestions) pending suggestions" : "")
+                .accessibilityAddTraits(selection == tab ? .isSelected : [])
+                .help(tab == .computer && !group ? "Computer · \(label)" : tab.rawValue)
+            }
         }
-        .buttonStyle(.plain)
-        .help("\(label) · \(showComputer ? "hide" : "show") the computer")
+        .fixedSize()
+    }
+
+    private func statusDot(_ color: Color) -> some View {
+        Circle().fill(color)
+            .frame(width: 9, height: 9)
+            .overlay { Circle().strokeBorder(Theme.canvas, lineWidth: 1.5) }
+            .accessibilityHidden(true)
     }
 
     private var dot: Color {

@@ -1,0 +1,79 @@
+import AgentSCore
+import CryptoKit
+import Foundation
+
+/// Adapts individual messages to the task transcript. Tool calls and approvals stay in Chat.
+struct IndividualTaskTranscript {
+    let messages: [TaskChatMessage]
+    let sourceIDs: [UUID: String]
+    let locations: [UUID: AgentLocation]
+    let activeRequestID: UUID?
+
+    @MainActor init(_ agent: AgentSession) {
+        let config = agent.config
+        let author = TaskChatMessage.Author.bot(id: agent.id, name: config.name,
+            avatarColor: config.avatarColor, avatarImage: config.avatarImage)
+        var messages: [TaskChatMessage] = []
+        var sourceIDs: [UUID: String] = [:]
+        var locations: [UUID: AgentLocation] = [:]
+        var requestID: UUID?
+        var location: AgentLocation = .cloud
+        var isPartial = false
+        for (position, item) in agent.items.enumerated() {
+            let id = Self.messageID(for: item.id)
+            let message: TaskChatMessage
+            switch item.kind {
+            case .user:
+                if item.isSteering != true {
+                    requestID = id
+                    switch item.turnProvenance {
+                    case let .completed(route):
+                        location = route?.privacy.location ?? item.taskComputerLocation ?? .cloud
+                        isPartial = false
+                    case .incomplete:
+                        location = item.taskComputerLocation ?? .cloud
+                        isPartial = true
+                    case nil:
+                        location = item.taskComputerLocation ?? .cloud
+                        isPartial = false
+                    }
+                }
+                message = TaskChatMessage(id: id, author: .user, text: item.text,
+                    attachmentNames: item.attachmentNames, attachmentPreviews: item.attachmentPreviews,
+                    requestMessageID: requestID, attachmentBatchID: item.attachmentBatchID, transcriptOrder: position)
+            case .agent where requestID != nil && !item.isBlankAssistantMessage:
+                message = TaskChatMessage(id: id, author: author, text: item.text,
+                    requestMessageID: requestID, transcriptOrder: position, isPartialReply: isPartial)
+                locations[id] = location
+            default:
+                continue
+            }
+            messages.append(message)
+            sourceIDs[id] = item.id
+        }
+        self.messages = messages
+        self.sourceIDs = sourceIDs
+        self.locations = locations
+        activeRequestID = agent.activeIndividualTaskRequestID.map(Self.messageID(for:))
+    }
+
+    static func messageID(for sourceID: String) -> UUID {
+        if let uuid = UUID(uuidString: sourceID) { return uuid }
+        // Streaming response IDs can include the turn and segment IDs. Keep those rows stable.
+        let bytes = Array(SHA256.hash(data: Data(sourceID.utf8)).prefix(16))
+        return UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                           bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
+    }
+}
+
+func recognizeChatTask(for context: GroupChatTaskRecognition.Context,
+                       attachmentOnly: Bool) async -> GroupChatTaskRecognition.Result {
+    if attachmentOnly {
+        return context.quotedTask.map(GroupChatTaskRecognition.Result.link) ?? .conversation
+    }
+    if let immediate = GroupChatTaskRecognition.immediateResult(for: context) { return immediate }
+    let response = try? await HandoffDraftService.draft(instructions: GroupChatTaskRecognition.instructions,
+        prompt: GroupChatTaskRecognition.prompt(for: context), using: .onDevice)
+    return response.flatMap { GroupChatTaskRecognition.result(from: $0, in: context) }
+        ?? GroupChatTaskRecognition.fallback(for: context)
+}
