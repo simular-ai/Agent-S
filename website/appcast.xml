@@ -6,6 +6,28 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Agent S</title>
         <item>
+            <title>0.3.14</title>
+            <pubDate>Fri, 04 Dec 2026 00:14:08 -0800</pubDate>
+            <sparkle:version>12</sparkle:version>
+            <sparkle:shortVersionString>0.3.14</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[## macOS
+
+- Switch between Computer and Tasks in chat. Group chats keep their previous pane width after you expand and restore a computer preview.
+- Paste hyperlinks into individual and group chats, quote and reply to group messages, and jump to the latest reply.
+- Separate agents can run sandbox tasks in parallel. They share access to the desktop when they need it.
+- Group chats verify Claude Code sign-in before starting a reply, and the private desktop restores its clipboard when an agent finishes.
+
+## Windows
+
+- The app includes the DeepSeek runtime. Private computer startup keeps the app responsive, and the WSL desktop supports clipboard shortcuts.
+- **Show floating chat** can reveal the desktop. The model picker stays left-aligned, and update availability appears in the chat header.
+- The app includes a compatibility fix for startup on Windows 10 22H2.
+]]></description>
+            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.14/Agent-S-macOS-0.3.14-arm64.dmg" length="190416690" type="application/octet-stream" sparkle:edSignature="fzj9zW6+/auriOQbusogpBaLZEjSvysEYKTY8JXyr5RTwkrCuDjNw2iw4JJxFsRUqtVysyrXye1gWSi0fCPKBg=="/>
+        </item>
+        <item>
             <title>0.3.13</title>
             <pubDate>Mon, 30 Nov 2026 23:15:54 -0800</pubDate>
             <sparkle:version>11</sparkle:version>
@@ -39,6 +61,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: 8CMjDyRLmSZLab/BfH3THxEIWXr/69oQK4coI8VXb9iCncY2qYEhxqp4N4BciuFxaQTJXdaAIZmzE8omUaHODg==
-length: 2976
+edSignature: lkVQgqnooMNOzdUpJrrQfn9vLTTZrMz+YMxdmNw+oKcjWns9JoAYXk4KlRq3Y5MCVVCLIDuPNOlqvnzkN20aCw==
+length: 4623
 -->
