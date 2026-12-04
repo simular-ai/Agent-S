@@ -1253,13 +1253,8 @@ public sealed partial class MainWindow : Window
         if (selected is not null) drafts[selected] = Composer.Text;
         selected = next; usage = null; boxState = null;
         Composer.Text = selected is not null && drafts.TryGetValue(selected, out var draft) ? draft : "";
-        Messages.Children.Clear(); entryText.Clear(); entryMarkdown.Clear(); approvalControls.Clear();
-        stepGroups.Clear(); openGroup = null;
-        if (selected is not null) foreach (var entry in selected.Entries) Draw(entry);
-        openGroup?.Refresh();
+        Redraw(Chat);
         Controls();
-        // After the rows (and folded step groups) have laid out, show the newest message.
-        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => { Transcript.UpdateLayout(); Transcript.ChangeView(null, Transcript.ScrollableHeight, null, true); });
         if (!busy && selected?.Target == ConversationTarget.Sai && client is not null && computers.Length == 0)
             await Refresh();
         await UpdateScreen();
@@ -1289,13 +1284,21 @@ public sealed partial class MainWindow : Window
     /// which shows its own spinner.</summary>
     private void RefreshWorkingRow(ChatSurface surface)
     {
-        if (surface == Chat) WorkingChip.Visibility = IsWorking(selected) && Chat.OpenGroup is null ? Visibility.Visible : Visibility.Collapsed;
+        if (surface == Chat)
+        {
+            var visibility = IsWorking(selected) && surface.OpenGroup is null ? Visibility.Visible : Visibility.Collapsed;
+            if (WorkingChip.Visibility == visibility) return;
+            bool following = surface.Following;
+            WorkingChip.Visibility = visibility;
+            if (following) ScrollChatToEnd(surface);
+        }
         else if (surface == activityChat) RefreshActivity();
     }
 
     /// <summary>Draws one row into <paramref name="surface"/>: the main chat, or the floating window (smaller).</summary>
     private void Draw(ChatEntry entry, ChatSurface surface)
     {
+        bool following = surface.Following;
         bool compact = surface.Compact;
         var text = new TextBlock { Text = entry.Text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, FontSize = compact ? 14 : 16, LineHeight = compact ? 20 : 24 };
         surface.Text[entry.Id] = text;
@@ -1305,7 +1308,6 @@ public sealed partial class MainWindow : Window
         if (entry.Role == "Activity" && entry.Tool is not null)
         {
             surface.Text.Remove(entry.Id);
-            var near = surface.Following;
             if (surface.OpenGroup is null)
             {
                 surface.OpenGroup = new ActivityGroup(Theme, group => GroupRunning(surface, group));
@@ -1314,7 +1316,7 @@ public sealed partial class MainWindow : Window
             surface.OpenGroup.Add(entry);
             surface.Groups[entry.Id] = surface.OpenGroup;
             RefreshWorkingRow(surface);
-            if (near) DispatcherQueue.TryEnqueue(() => surface.Scroll.ChangeView(null, surface.Scroll.ScrollableHeight, null, true));
+            if (following) ScrollChatToEnd(surface);
             return;
         }
         var ended = surface.OpenGroup;
@@ -1436,11 +1438,9 @@ public sealed partial class MainWindow : Window
             panel.Children.Add(buttons);
             surface.Approvals[entry.Id] = buttons;
         }
-        bool following = surface.Following;
         surface.Panel.Children.Add(element);
-        if (surface == activityChat && entry.LocalAnswer is not null && !entry.Answered)
+        if (following || (surface == activityChat && entry.LocalAnswer is not null && !entry.Answered))
             ScrollChatToEnd(surface);
-        else if (following) DispatcherQueue.TryEnqueue(() => surface.Scroll.ChangeView(null, surface.Scroll.ScrollableHeight, null, true));
     }
     private void Add(Conversation owner, ChatEntry entry)
     {
@@ -1460,7 +1460,7 @@ public sealed partial class MainWindow : Window
             else if (surface.Text.TryGetValue(entry.Id, out var text)) text.Text = entry.Text;
             else if (surface.Markdown.TryGetValue(entry.Id, out var markdown)) MarkdownView.Fill(markdown, entry.Text, Theme);
             else continue;
-            if (following) DispatcherQueue.TryEnqueue(() => surface.Scroll.ChangeView(null, surface.Scroll.ScrollableHeight, null, true));
+            if (following) ScrollChatToEnd(surface);
         }
         if (activityVisible && activityOwner?.Entries.Contains(entry) == true) RefreshActivity();
     }
@@ -1589,7 +1589,7 @@ public sealed partial class MainWindow : Window
         ChatAttachments? staged = null;
         var prompt = message;
         Add(owner, userEntry);
-        DispatcherQueue.TryEnqueue(() => Transcript.ChangeView(null, Transcript.ScrollableHeight, null, true));
+        if (selected == owner) ScrollChatToEnd(Chat);
         try
         {
             await Persist();
