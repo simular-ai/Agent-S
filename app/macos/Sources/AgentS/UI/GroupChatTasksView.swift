@@ -13,6 +13,10 @@ struct GroupChatTasksView: View {
     @State private var statusFilter: GroupChatTask.Status?
     @State private var renaming: GroupChatTask?
     @State private var showsAssets = false
+    @State private var showsOverview = false
+    @State private var outputToReveal: UUID?
+    @State private var assetPanelRequests = 0
+    @AccessibilityFocusState private var assetsHeadingFocused: Bool
 
     private var index: GroupChatTaskIndex { room.taskIndex ?? GroupChatTaskIndex() }
 
@@ -31,6 +35,11 @@ struct GroupChatTasksView: View {
             }
         }
         .task(id: room.id) { taskChats.recognizeTaskHistory(in: room.id) }
+        .onChange(of: selectedTask) {
+            showsOverview = false
+            showsAssets = false
+            outputToReveal = nil
+        }
         .sheet(item: $renaming) { task in
             GroupChatTaskTitleSheet(title: "Rename task", value: task.title) { title in
                 taskChats.updateTask(task.id, in: room.id, title: title)
@@ -175,6 +184,14 @@ struct GroupChatTasksView: View {
                         Button { selectedTask = nil } label: { Label("All tasks", systemImage: "chevron.left") }
                             .buttonStyle(.link)
                         Spacer()
+                        Button { showsOverview.toggle() } label: {
+                            Label("Overview", systemImage: "info.circle")
+                        }
+                        .fixedSize()
+                        .help("Show task overview")
+                        .popover(isPresented: $showsOverview, arrowEdge: .bottom) {
+                            taskOverview(task, messages: messages, showsAssetsInline: showsAssetsInline)
+                        }
                         if !showsAssetsInline {
                             Button { showsAssets = true } label: {
                                 Label("Assets (\(assets.count))", systemImage: "paperclip")
@@ -225,6 +242,74 @@ struct GroupChatTasksView: View {
         }
     }
 
+    private func taskOverview(_ task: GroupChatTask, messages: [TaskChatMessage],
+                              showsAssetsInline: Bool) -> some View {
+        // Replies stay next to their requests in the transcript, even when they finish out of order.
+        let recentMessages = messages.enumerated().sorted { lhs, rhs in
+            let left = lhs.element.sentAt ?? .distantPast
+            let right = rhs.element.sentAt ?? .distantPast
+            return left == right ? lhs.offset > rhs.offset : left > right
+        }.map(\.element)
+        let latestOutput = recentMessages.first {
+            $0.agentAuthorID != nil && $0.isPartialReply != true
+                && !TaskChatReply.preview(of: $0).isEmpty
+        }
+        let activeAgents = taskChats.activeTaskMembers(task.id, in: room)
+        var seenNames = Set(activeAgents)
+        let agents = activeAgents + recentMessages.compactMap { message -> String? in
+            guard case let .bot(_, name, _, _) = message.author, seenNames.insert(name).inserted else { return nil }
+            return name
+        }
+        let recentAssets = GroupChatTaskAsset.collect(from: recentMessages).prefix(3)
+
+        return VStack(alignment: .leading, spacing: 12) {
+            SwiftUI.Text("Task overview").font(.headline).accessibilityAddTraits(.isHeader)
+            SwiftUI.Text(verbatim: task.title).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+            if latestOutput == nil, agents.isEmpty, recentAssets.isEmpty {
+                SwiftUI.Text("No agent replies or assets yet").font(.callout).foregroundStyle(.secondary)
+            }
+            if let latestOutput {
+                VStack(alignment: .leading, spacing: 5) {
+                    SwiftUI.Text("Latest output").font(.subheadline.weight(.semibold))
+                    SwiftUI.Text(verbatim: TaskChatReply.preview(of: latestOutput, limit: 220))
+                        .font(.callout).lineLimit(3)
+                    Button("Show reply") {
+                        showsOverview = false
+                        outputToReveal = latestOutput.id
+                    }
+                    .buttonStyle(.link)
+                }
+            }
+            if !agents.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    SwiftUI.Text("Agents").font(.subheadline.weight(.semibold))
+                    SwiftUI.Text(verbatim: agents.formatted(.list(type: .and)))
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            if !recentAssets.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        SwiftUI.Text("Recent assets").font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Button("View all") {
+                            showsOverview = false
+                            if showsAssetsInline { assetPanelRequests += 1 }
+                            else { showsAssets = true }
+                        }
+                        .buttonStyle(.link)
+                        .accessibilityLabel("View all task assets")
+                    }
+                    ForEach(recentAssets) { asset in
+                        assetRow(asset, previewHeight: 44)
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .frame(width: 340, alignment: .leading)
+    }
+
     private func conversation(_ messages: [TaskChatMessage], taskID: UUID) -> some View {
         let messagesByID = Dictionary(room.messages.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let taskMessageIDs = Set(messages.map(\.id))
@@ -269,30 +354,43 @@ struct GroupChatTasksView: View {
                 .frame(maxWidth: 820)
                 .frame(maxWidth: .infinity)
             }
+            .onChange(of: outputToReveal) {
+                guard let id = outputToReveal, taskMessageIDs.contains(id) else { return }
+                proxy.scrollTo(id, anchor: .top)
+                outputToReveal = nil
+            }
         }
     }
 
     private func assetPanel(_ assets: [GroupChatTaskAsset]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             SwiftUI.Text("Assets").font(.headline).padding(14)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityFocused($assetsHeadingFocused)
             Divider()
             if assets.isEmpty {
                 SwiftUI.Text("No files or links yet").font(.caption).foregroundStyle(.secondary)
                     .padding(14)
                 Spacer()
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 8) {
-                        ForEach(assets) { asset in assetRow(asset) }
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(assets) { asset in assetRow(asset) }
+                        }
+                        .padding(10)
                     }
-                    .padding(10)
+                    .onChange(of: assetPanelRequests) {
+                        if let first = assets.first { proxy.scrollTo(first.id, anchor: .top) }
+                        assetsHeadingFocused = true
+                    }
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    private func assetRow(_ asset: GroupChatTaskAsset) -> some View {
+    private func assetRow(_ asset: GroupChatTaskAsset, previewHeight: CGFloat = 104) -> some View {
         let url: URL?
         let preview: Data?
         let symbol: String
@@ -310,7 +408,7 @@ struct GroupChatTasksView: View {
             if let preview, let image = NSImage(data: preview), image.size.width > 0, image.size.height > 0 {
                 SwiftUI.Image(nsImage: image)
                     .resizable().scaledToFit()
-                    .frame(maxWidth: .infinity, maxHeight: 104)
+                    .frame(maxWidth: .infinity, maxHeight: previewHeight)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                     .accessibilityHidden(true)
             }
