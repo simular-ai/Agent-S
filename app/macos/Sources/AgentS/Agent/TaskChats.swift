@@ -76,6 +76,7 @@ struct TaskChatRoom: Identifiable, Codable {
     fileprivate var askBeforeSandboxRuns: Bool?
     var members: [TaskChatMember]
     var messages: [TaskChatMessage] = []
+    var taskIndex: GroupChatTaskIndex?
     /// Sharing with a bot applies to the route selected when configuring task members.
     fileprivate var routes: [UUID: AgentConfig]
     fileprivate var unfinishedRuns = 0
@@ -198,7 +199,7 @@ final class TaskChats: ObservableObject {
         let rootID: UUID
         var triggerIDs: [UUID]
         var botID: UUID?
-        let includesImages: Bool
+        let includesAttachments: Bool
         var previousResponderID: UUID? = nil
         var allowsParallelReply = false
         var choseToWait = false
@@ -213,7 +214,7 @@ final class TaskChats: ObservableObject {
         let routes: [UUID: AgentConfig]
         let allowsHandoffs: Bool
         var scheduledReplies: [UUID: Int]
-        let images: ChatAttachments?
+        let attachments: ChatAttachments?
     }
 
     private struct RunningRequest {
@@ -243,6 +244,8 @@ final class TaskChats: ObservableObject {
     private var responderSelections: [UUID: ResponderSelection] = [:]
     private var nextCloneNumber: [UUID: Int] = [:]
     private var transcriptOrder = 0
+    @Published private(set) var recognizingTasksIn: Set<UUID> = []
+    private var taskRecognitionQueue: [UUID: Set<UUID>] = [:]
 
     init(files: GuestFiles) {
         self.files = files
@@ -380,8 +383,8 @@ final class TaskChats: ObservableObject {
     @discardableResult
     func send(_ text: String, to id: UUID, attachmentURLs: [URL] = [], replyTo: UUID? = nil) -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasImages = !attachmentURLs.isEmpty
-        guard !text.isEmpty || hasImages, let index = rooms.firstIndex(where: { $0.id == id }) else { return false }
+        let hasAttachments = !attachmentURLs.isEmpty
+        guard !text.isEmpty || hasAttachments, let index = rooms.firstIndex(where: { $0.id == id }) else { return false }
         let room = rooms[index]
         let target = replyTo.flatMap { target in room.messages.first { $0.id == target } }
         guard replyTo == nil || target != nil else {
@@ -389,8 +392,8 @@ final class TaskChats: ObservableObject {
             return false
         }
         let isAgentReply = target?.agentAuthorID != nil
-        let offers = room.continuationOffers(for: text, hasAttachments: hasImages, replyingToAgent: isAgentReply)
-        guard let recipients = room.addressedRecipients(in: text, hasAttachments: hasImages, replyingTo: target) else {
+        let offers = room.continuationOffers(for: text, hasAttachments: hasAttachments, replyingToAgent: isAgentReply)
+        guard let recipients = room.addressedRecipients(in: text, hasAttachments: hasAttachments, replyingTo: target) else {
             sendErrors[id] = isAgentReply ? "The agent you’re replying to is no longer in this group."
                 : "Choose a group member for each @mention."
             return false
@@ -400,57 +403,63 @@ final class TaskChats: ObservableObject {
             return false
         }
 
-        let images: ChatAttachments?
-        if hasImages {
+        let attachments: ChatAttachments?
+        if hasAttachments {
             if recipients.isEmpty, !room.routes.values.contains(where: AppModel.canAttachFiles(to:)) {
-                sendErrors[id] = "No agent in this group can receive images."
+                sendErrors[id] = "No agent in this group can receive attachments."
                 return false
             }
             if let unsupported = room.members.first(where: { member in
                 recipients.contains(member.id) && room.routes[member.id].map(AppModel.canAttachFiles(to:)) != true
             }) {
-                sendErrors[id] = isAgentReply ? "\(unsupported.name) can’t receive images."
-                    : "\(unsupported.name) can’t receive images. @mention an agent that can receive attachments."
+                sendErrors[id] = isAgentReply ? "\(unsupported.name) can’t receive attachments."
+                    : "\(unsupported.name) can’t receive attachments. @mention an agent that can."
                 return false
             }
             do {
-                // Keep an immutable snapshot while the recipients wait for their turns.
-                images = try ChatAttachments.stage(attachmentURLs, in: FileManager.default.temporaryDirectory,
-                                                   agentID: id, requiresImages: true)
+                // Keep a chat-owned copy. The agent receives its own working copy on dispatch.
+                try files.ensureFolders()
+                attachments = try ChatAttachments.stage(attachmentURLs, in: files.root, agentID: id)
             } catch {
-                sendErrors[id] = "Couldn’t attach the images. \(error.localizedDescription)"
+                sendErrors[id] = "Couldn’t attach the files. \(error.localizedDescription)"
                 return false
             }
         } else {
-            images = nil
+            attachments = nil
         }
 
-        let message = makeMessage(author: .user, text: text, attachmentNames: images?.files.map(\.lastPathComponent),
-                                  attachmentPreviews: images?.imagePreviews(), replyToMessageID: target?.id)
+        let message = makeMessage(author: .user, text: text, attachmentNames: attachments?.files.map(\.lastPathComponent),
+                                  attachmentPreviews: attachments?.imagePreviews(), replyToMessageID: target?.id,
+                                  attachmentBatchID: attachments.flatMap { UUID(uuidString: $0.folder.lastPathComponent) })
         var updated = rooms
         updated[index].messages.append(message)
+        if let resumedID = offers.first?.reply.originalUserMessageID,
+           case let .linked(taskID) = room.taskIndex?.decisions[resumedID] {
+            updated[index].taskIndex?.setDecision(.linked(taskID), for: message.id)
+        }
         updated[index].unfinishedRuns += max(1, recipients.count)
         updated[index].pausedReplies = nil
         sendErrors[id] = nil
         guard persist(updated) else {
-            images?.discard()
+            attachments?.discard()
             return false
         }
 
         rounds[message.id] = Round(originalUserMessageID: offers.first?.reply.originalUserMessageID ?? message.id,
                                    routes: updated[index].routes, allowsHandoffs: !isAgentReply,
-                                   scheduledReplies: Dictionary(uniqueKeysWithValues: recipients.map { ($0, 1) }), images: images)
+                                   scheduledReplies: Dictionary(uniqueKeysWithValues: recipients.map { ($0, 1) }), attachments: attachments)
         if recipients.isEmpty {
             queue.append(Request(taskID: id, rootID: message.id, triggerIDs: [message.id], botID: nil,
-                                 includesImages: hasImages, previousResponderID: active(for: id)?.member.id))
+                                 includesAttachments: hasAttachments, previousResponderID: active(for: id)?.member.id))
         } else {
             queue += recipients.map { botID in
                 let triggerIDs = offers.first(where: { $0.id == botID })?.reply.triggerIDs ?? [message.id]
                 return Request(taskID: id, rootID: message.id, triggerIDs: triggerIDs, botID: botID,
-                               includesImages: hasImages, allowsParallelReply: offers.isEmpty)
+                               includesAttachments: hasAttachments, allowsParallelReply: offers.isEmpty)
             }
         }
         advance()
+        enqueueTaskRecognition([message.id], in: id)
         return true
     }
 
@@ -471,11 +480,13 @@ final class TaskChats: ObservableObject {
 
     private func makeMessage(author: TaskChatMessage.Author, text: String, attachmentNames: [String]? = nil,
                              attachmentPreviews: [Data?]? = nil, originalUserMessageID: UUID? = nil,
-                             replyToMessageID: UUID? = nil, transcriptOrder: Int? = nil,
+                             replyToMessageID: UUID? = nil, requestMessageID: UUID? = nil,
+                             attachmentBatchID: UUID? = nil, transcriptOrder: Int? = nil,
                              needsOpenRouterKey: Bool? = nil, isPartialReply: Bool? = nil) -> TaskChatMessage {
         TaskChatMessage(author: author, text: text, attachmentNames: attachmentNames,
                         attachmentPreviews: attachmentPreviews, originalUserMessageID: originalUserMessageID,
-                        replyToMessageID: replyToMessageID, transcriptOrder: transcriptOrder ?? nextTranscriptOrder(),
+                        replyToMessageID: replyToMessageID, requestMessageID: requestMessageID,
+                        attachmentBatchID: attachmentBatchID, transcriptOrder: transcriptOrder ?? nextTranscriptOrder(),
                         needsOpenRouterKey: needsOpenRouterKey, isPartialReply: isPartialReply, sentAt: Date())
     }
 
@@ -485,7 +496,7 @@ final class TaskChats: ObservableObject {
             guard request.taskID == roomID, let run = busyRun(for: request, in: room),
                   let message = room.messages.first(where: { $0.id == request.rootID }) else { return nil }
             return TaskChatBusyOffer(id: request.id, run: run, text: message.text,
-                                     canSteer: !request.includesImages && rounds[request.rootID]?.allowsHandoffs == true
+                                     canSteer: !request.includesAttachments && rounds[request.rootID]?.allowsHandoffs == true
                                          && run.session.supportsSteering,
                                      canClone: run.session.config.privacy == .thisMac)
         }
@@ -747,8 +758,8 @@ final class TaskChats: ObservableObject {
             running.append(RunningRequest(run: run, request: request))
             session.onTurnEnded = { [weak self] session, success in self?.complete(session, success: success) }
             if config.privacy == .thisMac { model.observeMacUIActivity(for: session) }
-            let imageURLs = request.includesImages ? round.images?.files ?? [] : []
-            switch model.launchTaskRun(prompt, session: session, imageURLs: imageURLs) {
+            let attachmentURLs = request.includesAttachments ? round.attachments?.files ?? [] : []
+            switch model.launchTaskRun(prompt, session: session, attachmentURLs: attachmentURLs) {
             case .started:
                 queue.removeAll { $0.id == request.id }
             case let .wait(reason):
@@ -776,7 +787,7 @@ final class TaskChats: ObservableObject {
             guard let bot = model.agents.first(where: { $0.id == member.id }),
                   let authorized = round.routes[member.id], authorized == room.routes[member.id],
                   authorized == Self.routingConfig(bot.config),
-                  !request.includesImages || AppModel.canAttachFiles(to: bot.config) else { return nil }
+                  !request.includesAttachments || AppModel.canAttachFiles(to: bot.config) else { return nil }
             let config = bot.config
             let specialties: [String] = switch config.harness {
             case .codex, .claudeCode: ["code", "repository", "debugging", "terminal"]
@@ -804,7 +815,7 @@ final class TaskChats: ObservableObject {
         }.first
         return .init(text: room.messages[index].text, history: history, candidates: candidates,
                      previousResponderID: request.previousResponderID ?? lastResponder,
-                     hasAttachments: request.includesImages, groupDescription: room.description)
+                     hasAttachments: request.includesAttachments, groupDescription: room.description)
     }
 
     private func chooseResponder(for request: Request, context: TaskChatResponder.Context) {
@@ -852,7 +863,7 @@ final class TaskChats: ObservableObject {
         if let index = rooms.firstIndex(where: { $0.id == request.taskID }) {
             var updated = rooms
             updated[index].unfinishedRuns = max(0, updated[index].unfinishedRuns - 1)
-            updated[index].messages.append(makeMessage(author: .notice, text: note,
+            updated[index].messages.append(makeMessage(author: .notice, text: note, requestMessageID: request.rootID,
                                                         needsOpenRouterKey: needsOpenRouterKey ? true : nil))
             persistResult(updated)
         }
@@ -874,7 +885,8 @@ final class TaskChats: ObservableObject {
                 avatarColor: session.config.avatarColor, avatarImage: session.config.avatarImage)
             if success, !canceled, let text = session.taskReply {
                 let reply = makeMessage(author: author,
-                    text: text, originalUserMessageID: active.originalUserMessageID, transcriptOrder: active.transcriptOrder)
+                    text: text, originalUserMessageID: active.originalUserMessageID,
+                    requestMessageID: request.rootID, transcriptOrder: active.transcriptOrder)
                 // Keep the reply in its original position even if another run finishes first.
                 updated[index].messages.insertInTranscript(reply)
                 let members = updated[index].members.filter { rounds[request.rootID]?.routes[$0.id] != nil }
@@ -906,7 +918,7 @@ final class TaskChats: ObservableObject {
                         queue[queued].triggerIDs = [reply.id]
                     }
                     queue += plan.enqueue.map { Request(taskID: request.taskID, rootID: request.rootID,
-                                                triggerIDs: [reply.id], botID: $0, includesImages: false) }
+                                                triggerIDs: [reply.id], botID: $0, includesAttachments: false) }
                 } else {
                     // Keep the visible reply when storage fails. Start no new work from it.
                     updated[index].unfinishedRuns -= plan.enqueue.count
@@ -915,8 +927,8 @@ final class TaskChats: ObservableObject {
             } else {
                 for progress in session.taskProgressMessages {
                     let message = makeMessage(author: author, text: progress.text,
-                        originalUserMessageID: active.originalUserMessageID, transcriptOrder: active.transcriptOrder,
-                        isPartialReply: true)
+                        originalUserMessageID: active.originalUserMessageID, requestMessageID: request.rootID,
+                        transcriptOrder: active.transcriptOrder, isPartialReply: true)
                     updated[index].messages.insertInTranscript(message)
                 }
                 let failure = canceled || success ? nil : session.taskFailure
@@ -925,7 +937,7 @@ final class TaskChats: ObservableObject {
                     else { "couldn’t finish. \(failure?.text ?? "")" }
                 updated[index].messages.insertInTranscript(makeMessage(author: .notice,
                     text: "\(active.displayName) \(reason)".trimmingCharacters(in: .whitespaces),
-                    transcriptOrder: active.transcriptOrder,
+                    requestMessageID: request.rootID, transcriptOrder: active.transcriptOrder,
                     needsOpenRouterKey: failure?.needsOpenRouterKey))
                 persistResult(updated)
             }
@@ -942,7 +954,7 @@ final class TaskChats: ObservableObject {
     private func closeRoundIfFinished(_ id: UUID) {
         guard !running.contains(where: { $0.request.rootID == id }),
               !queue.contains(where: { $0.rootID == id }) else { return }
-        rounds.removeValue(forKey: id)?.images?.discard()
+        rounds.removeValue(forKey: id)
     }
 
     func isCurrentSaiRun(_ session: AgentSession) -> Bool {
@@ -1027,10 +1039,10 @@ final class TaskChats: ObservableObject {
             \(triggers.map { String(reflecting: $0.text) }.joined(separator: "\n"))
             """
         let userRequest = if !original.text.isEmpty { original.text }
-            else if request.includesImages { "Review the attached images." }
-            else { "The user asked the group to review images." }
-        let imageContext = original.attachmentNames != nil && !request.includesImages
-            ? "\nThe original message included images. Use the group's written context if you need details from them."
+            else if request.includesAttachments { "Review the attached files." }
+            else { "The user asked the group to review attachments." }
+        let attachmentContext = original.attachmentNames != nil && !request.includesAttachments
+            ? "\nThe original message included attachments. Use the group's written context if you need details from them."
             : ""
         var profile: AgentProfileSummary?
         if let config = model?.agents.first(where: { $0.id == member.id })?.config {
@@ -1050,7 +1062,7 @@ final class TaskChats: ObservableObject {
             \(history)
 
             Current user request:
-            \(String(reflecting: userRequest))\(imageContext)\(continued)\(requestText)\(replyContext)
+            \(String(reflecting: userRequest))\(attachmentContext)\(continued)\(requestText)\(replyContext)
             """
     }
 
@@ -1092,5 +1104,184 @@ final class TaskChats: ObservableObject {
             self.error = "Couldn’t save group chats. \(error.localizedDescription)"
             return false
         }
+    }
+}
+
+extension TaskChats {
+    /// First opening Tasks can index earlier messages. Sending a message only schedules that message.
+    func recognizeTaskHistory(in roomID: UUID) {
+        guard let room = rooms.first(where: { $0.id == roomID }) else { return }
+        enqueueTaskRecognition(room.messages.filter { $0.author == .user }.map(\.id), in: roomID)
+    }
+
+    private func enqueueTaskRecognition(_ messageIDs: [UUID], in roomID: UUID) {
+        guard let room = rooms.first(where: { $0.id == roomID }) else { return }
+        let pending = messageIDs.filter { room.taskIndex?.decisions[$0] == nil }
+        guard !pending.isEmpty else { return }
+        taskRecognitionQueue[roomID, default: []].formUnion(pending)
+        guard recognizingTasksIn.insert(roomID).inserted else { return }
+        Task { [weak self] in await self?.recognizeTasks(in: roomID) }
+    }
+
+    private func recognizeTasks(in roomID: UUID) async {
+        defer {
+            taskRecognitionQueue[roomID] = nil
+            recognizingTasksIn.remove(roomID)
+        }
+        while let pending = taskRecognitionQueue[roomID], !pending.isEmpty,
+              let room = rooms.first(where: { $0.id == roomID }),
+              let position = room.messages.firstIndex(where: { pending.contains($0.id) }) {
+            let message = room.messages[position]
+            taskRecognitionQueue[roomID]?.remove(message.id)
+            if room.taskIndex?.decisions[message.id] != nil { continue }
+
+            let context = recognitionContext(for: message, at: position, in: room)
+            let result: GroupChatTaskRecognition.Result
+            if message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                result = context.quotedTask.map(GroupChatTaskRecognition.Result.link) ?? .conversation
+            } else if let immediate = GroupChatTaskRecognition.immediateResult(for: context) {
+                result = immediate
+            } else {
+                let response = try? await HandoffDraftService.draft(instructions: GroupChatTaskRecognition.instructions,
+                    prompt: GroupChatTaskRecognition.prompt(for: context), using: .onDevice)
+                result = response.flatMap { GroupChatTaskRecognition.result(from: $0, in: context) }
+                    ?? GroupChatTaskRecognition.fallback(for: context)
+            }
+
+            // Re-read after the model returns. The user may already have moved this request.
+            guard let latest = rooms.first(where: { $0.id == roomID }) else { return }
+            taskRecognitionQueue[roomID]?.remove(message.id)
+            if latest.taskIndex?.decisions[message.id] != nil { continue }
+            if case let .link(id) = result, latest.taskIndex?.tasks.contains(where: { $0.id == id }) != true { continue }
+            if case let .suggest(id) = result, latest.taskIndex?.tasks.contains(where: { $0.id == id }) != true { continue }
+            if !editTaskIndex(in: roomID, { index in
+                switch result {
+                case let .new(title): _ = index.create(title: title, for: message.id)
+                case let .link(id): index.setDecision(.linked(id), for: message.id)
+                case let .suggest(id): index.setDecision(.suggested(id), for: message.id)
+                case .conversation: index.setDecision(.conversation, for: message.id)
+                }
+            }) { return }
+            await Task.yield()
+        }
+    }
+
+    private func recognitionContext(for message: TaskChatMessage, at position: Int,
+                                    in room: TaskChatRoom) -> GroupChatTaskRecognition.Context {
+        let index = room.taskIndex ?? GroupChatTaskIndex()
+        let earlier = room.messages[..<position]
+        let lastUser = earlier.last { $0.author == .user }
+        let recent = lastUser.flatMap(index.taskID(for:))
+        let quoted = message.replyToMessageID
+            .flatMap { id in room.messages.first { $0.id == id } }.flatMap(index.taskID(for:))
+        var latest: [UUID: TaskChatMessage] = [:]
+        for item in earlier.reversed() where item.author == .user {
+            guard let id = index.taskID(for: item), latest[id] == nil else { continue }
+            latest[id] = item
+        }
+        let ranked = index.tasks.compactMap { task -> (GroupChatTaskRecognition.Candidate, Int, Int)? in
+            guard let previous = latest[task.id] else { return nil }
+            let candidate = GroupChatTaskRecognition.Candidate(id: task.id, title: task.title,
+                excerpt: TaskChatReply.preview(of: previous, limit: 160))
+            let priority = task.id == quoted ? 10_000 : task.id == recent ? 1_000 : 0
+            return (candidate, priority + GroupChatTaskRecognition.relevance(of: message.text, to: candidate),
+                    previous.orderInTranscript)
+        }.sorted {
+            if $0.1 != $1.1 { return $0.1 > $1.1 }
+            if $0.2 != $1.2 { return $0.2 > $1.2 }
+            return $0.0.id.uuidString < $1.0.id.uuidString
+        }
+        let history = earlier.suffix(5).compactMap { item in
+            TaskChatReply.speaker(of: item).map { "\($0): \(TaskChatReply.preview(of: item, limit: 160))" }
+        }
+        let text = message.text.isEmpty ? TaskChatReply.preview(of: message) : message.text
+        return .init(message: text, history: history, candidates: ranked.prefix(8).map(\.0),
+                     quotedTask: quoted, recentTask: recent)
+    }
+
+    func taskStatus(_ task: GroupChatTask, in room: TaskChatRoom) -> GroupChatTask.Status {
+        guard task.status == .open, let index = room.taskIndex else { return task.status }
+        let working = queue.contains { $0.taskID == room.id && index.decisions[$0.rootID] == .linked(task.id) }
+            || running.contains { $0.request.taskID == room.id && index.decisions[$0.request.rootID] == .linked(task.id) }
+        return working ? .inProgress : .open
+    }
+
+    func createTask(from message: TaskChatMessage, title: String, in roomID: UUID) -> UUID? {
+        let title = GroupChatTaskRecognition.cleanTitle(title)
+        guard !title.isEmpty else { return nil }
+        var created: UUID?
+        let saved = editTaskIndex(in: roomID) { index in
+            created = index.create(title: title, for: index.requestID(for: message))
+        }
+        return saved ? created : nil
+    }
+
+    func moveToTask(_ taskID: UUID?, message: TaskChatMessage, in roomID: UUID) {
+        _ = editTaskIndex(in: roomID) { index in
+            guard taskID == nil || index.tasks.contains(where: { $0.id == taskID }) else { return }
+            index.setDecision(taskID.map(GroupChatTaskIndex.Decision.linked) ?? .conversation,
+                              for: index.requestID(for: message))
+        }
+    }
+
+    @discardableResult
+    func updateTask(_ taskID: UUID, in roomID: UUID, title: String? = nil, status: GroupChatTask.Status? = nil) -> Bool {
+        editTaskIndex(in: roomID) { index in
+            guard let position = index.tasks.firstIndex(where: { $0.id == taskID }) else { return }
+            if let title, !GroupChatTaskRecognition.cleanTitle(title).isEmpty {
+                index.tasks[position].title = GroupChatTaskRecognition.cleanTitle(title)
+            }
+            if let status { index.tasks[position].status = status }
+        }
+    }
+
+    private func editTaskIndex(in roomID: UUID, _ edit: (inout GroupChatTaskIndex) -> Void) -> Bool {
+        guard let position = rooms.firstIndex(where: { $0.id == roomID }) else { return false }
+        var updated = rooms
+        var index = updated[position].taskIndex ?? GroupChatTaskIndex()
+        edit(&index)
+        updated[position].taskIndex = index
+        return persist(updated)
+    }
+
+    func activeTaskMembers(_ taskID: UUID, in room: TaskChatRoom) -> [String] {
+        guard let index = room.taskIndex else { return [] }
+        return Set(running.compactMap { current in
+            current.request.taskID == room.id && index.decisions[current.request.rootID] == .linked(taskID)
+                ? current.run.displayName : nil
+        }).sorted()
+    }
+
+    func taskFileURL(_ url: URL, from message: TaskChatMessage, in room: TaskChatRoom) -> URL? {
+        let candidate: URL
+        if let agentID = message.agentAuthorID {
+            switch room.routes[agentID]?.privacy.location {
+            case .thisMac: candidate = url
+            case .linuxVM:
+                let mount = "/mnt/sai/"
+                guard url.path.hasPrefix(mount) else { return nil }
+                let share = files.share.resolvingSymlinksInPath().standardizedFileURL
+                candidate = share.appendingPathComponent(String(url.path.dropFirst(mount.count)))
+                    .resolvingSymlinksInPath().standardizedFileURL
+                guard candidate.path.hasPrefix(share.path + "/") else { return nil }
+            default: return nil
+            }
+        } else {
+            candidate = url
+        }
+        return FileManager.default.fileExists(atPath: candidate.path) ? candidate : nil
+    }
+
+    func savedAttachment(for message: TaskChatMessage, at position: Int, in roomID: UUID) -> URL? {
+        guard let batchID = message.attachmentBatchID, let names = message.attachmentNames,
+              names.indices.contains(position) else { return nil }
+        let name = names[position]
+        guard !name.isEmpty, !name.contains("/"), name != ".", name != ".." else { return nil }
+        let url = ChatAttachments.folder(in: files.root, agentID: roomID)
+            .appendingPathComponent(batchID.uuidString, isDirectory: true)
+            .appendingPathComponent(String(position), isDirectory: true)
+            .appendingPathComponent(name, isDirectory: false)
+        guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return nil }
+        return url
     }
 }

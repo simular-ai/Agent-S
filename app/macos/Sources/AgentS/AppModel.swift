@@ -2770,7 +2770,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func launchTaskRun(_ prompt: String, session: AgentSession, imageURLs: [URL] = []) -> TaskChatLaunchResult {
+    func launchTaskRun(_ prompt: String, session: AgentSession, attachmentURLs: [URL] = []) -> TaskChatLaunchResult {
         guard taskChats.activeSession(id: session.id) === session, !session.isRunning, !session.isSendingSteering else {
             return .unavailable("This group chat reply is no longer ready to start.")
         }
@@ -2820,16 +2820,16 @@ final class AppModel: ObservableObject {
             self.dispatchChatTurn(prompt, to: session, route: route, verifyRoute: verifyRoute,
                                   includesScreenContext: false)
         }
-        if imageURLs.isEmpty {
+        if attachmentURLs.isEmpty {
             if dispatch() { return .started }
         } else {
-            guard Self.canAttachFiles(to: config) else { return .unavailable("This agent can’t receive images.") }
+            guard Self.canAttachFiles(to: config) else { return .unavailable("This agent can’t receive attachments.") }
             do {
-                let attachments = try ChatAttachments.stage(imageURLs, in: files.root, agentID: session.id)
+                let attachments = try ChatAttachments.stage(attachmentURLs, in: files.root, agentID: session.id)
                 if session.withChatAttachments(attachments, send: dispatch) { return .started }
                 attachments.discard()
             } catch {
-                return .unavailable("Couldn’t prepare the images. \(error.localizedDescription)")
+                return .unavailable("Couldn’t prepare the attachments. \(error.localizedDescription)")
             }
         }
         if let notice = session.items.last, case .notice(isError: true) = notice.kind {

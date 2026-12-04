@@ -1203,14 +1203,6 @@ struct ComposerFile: Identifiable, Sendable {
         temporaryImage = image
     }
 
-    var isImage: Bool {
-        if temporaryImage != nil { return true }
-        if UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true { return true }
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        return (try? url.resourceValues(forKeys: [.contentTypeKey]).contentType)?.conforms(to: .image) == true
-    }
-
     private static let standardImages: [UTType] = [.png, .jpeg, .gif, .tiff, .heic, .heif, .bmp, .ico, .svg, .webP, .image]
 
     static func accepts(_ item: NSItemProvider) -> Bool {
@@ -1354,12 +1346,23 @@ struct ChatAttachmentPreview: View {
 struct ChatMessageAttachments: View {
     let names: [String]
     let previews: [Data?]?
+    var attachmentURL: ((Int) -> URL?)? = nil
 
     var body: some View {
         ForEach(Array(names.enumerated()), id: \.offset) { index, name in
             let preview = previews.flatMap { $0.indices.contains(index) ? $0[index] : nil }
-            ChatAttachmentPreview(name: name, preview: preview)
+            let card = ChatAttachmentPreview(name: name, preview: preview)
                 .fixedSize(horizontal: true, vertical: false)
+            if let url = attachmentURL?(index) {
+                Button { NSWorkspace.shared.open(url) } label: { card }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                    }
+                    .accessibilityLabel("Open \(name)")
+            } else {
+                card
+            }
         }
     }
 }
