@@ -3,6 +3,7 @@ import textwrap
 from typing import Dict, List, Tuple
 
 from gui_agents.s2_5.agents.grounding import ACI
+from gui_agents.utils import dispatch_agent_action
 from gui_agents.s2_5.core.module import BaseModule
 from gui_agents.s2_5.memory.procedural_memory import PROCEDURAL_MEMORY
 from gui_agents.s2_5.utils.common_utils import (
@@ -182,11 +183,11 @@ class Worker(BaseModule):
             plan_code = parse_single_code_from_string(plan.split("Grounded Action")[-1])
             plan_code = sanitize_code(plan_code)
             plan_code = extract_first_agent_function(plan_code)
-            exec_code = eval(plan_code)
+            exec_code = dispatch_agent_action(agent, plan_code)
         except Exception as e:
             logger.error("Error in parsing plan code: %s", e)
             plan_code = "agent.wait(1.0)"
-            exec_code = eval(plan_code)
+            exec_code = dispatch_agent_action(agent, plan_code)
 
         executor_info = {
             "full_plan": full_plan,

@@ -151,7 +151,7 @@ def set_cell_values(new_cell_values: dict[str, str], app_name: str = "Untitled 1
     else:
         raise ValueError(f"Could not find LibreOffice Calc app corresponding to {{app_name}}.")
 
-set_cell_values(new_cell_values={cell_values}, app_name="{app_name}", sheet_name="{sheet_name}")        
+set_cell_values(new_cell_values={cell_values!r}, app_name={app_name!r}, sheet_name={sheet_name!r})        
 """
 
 
@@ -387,7 +387,7 @@ class OSWorldACI(ACI):
         # TODO: specified duration?
         for k in hold_keys:
             command += f"pyautogui.keyDown({repr(k)}); "
-        command += f"""import pyautogui; pyautogui.click({x}, {y}, clicks={num_clicks}, button={repr(button_type)}); """
+        command += f"""import pyautogui; pyautogui.click({x}, {y}, clicks={int(num_clicks)}, button={repr(button_type)}); """
         for k in hold_keys:
             command += f"pyautogui.keyUp({repr(k)}); "
         # Return pyautoguicode to click on the element
@@ -402,7 +402,7 @@ class OSWorldACI(ACI):
         if self.platform == "darwin":
             return f"import pyautogui; import time; pyautogui.hotkey('command', 'space', interval=0.5); pyautogui.typewrite({repr(app_code)}); pyautogui.press('enter'); time.sleep(1.0)"
         elif self.platform == "linux":
-            return UBUNTU_APP_SETUP.replace("APP_NAME", app_code)
+            return UBUNTU_APP_SETUP.replace("'APP_NAME'", repr(app_code))
         elif self.platform == "windows":
             return f"import pyautogui; import time; pyautogui.hotkey('win', 'd', interval=0.5); pyautogui.typewrite({repr(app_code)}); pyautogui.press('enter'); time.sleep(1.0)"
 
@@ -545,9 +545,9 @@ class OSWorldACI(ACI):
         x, y = self.resize_coordinates(self.coords1)
 
         if shift:
-            return f"import pyautogui; import time; pyautogui.moveTo({x}, {y}); time.sleep(0.5); pyautogui.hscroll({clicks})"
+            return f"import pyautogui; import time; pyautogui.moveTo({x}, {y}); time.sleep(0.5); pyautogui.hscroll({int(clicks)})"
         else:
-            return f"import pyautogui; import time; pyautogui.moveTo({x}, {y}); time.sleep(0.5); pyautogui.vscroll({clicks})"
+            return f"import pyautogui; import time; pyautogui.moveTo({x}, {y}); time.sleep(0.5); pyautogui.vscroll({int(clicks)})"
 
     @agent_action
     def hotkey(self, keys: List):
@@ -555,8 +555,8 @@ class OSWorldACI(ACI):
         Args:
             keys:List the keys to press in combination in a list format (e.g. ['ctrl', 'c'])
         """
-        # add quotes around the keys
-        keys = [f"'{key}'" for key in keys]
+        # repr() quotes each key as a Python string literal, escaping \ and '
+        keys = [repr(key) for key in keys]
         return f"import pyautogui; pyautogui.hotkey({', '.join(keys)})"
 
     @agent_action
@@ -567,7 +567,7 @@ class OSWorldACI(ACI):
             press_keys:List, list of keys to press in a sequence
         """
 
-        press_keys_str = "[" + ", ".join([f"'{key}'" for key in press_keys]) + "]"
+        press_keys_str = "[" + ", ".join(repr(key) for key in press_keys) + "]"
         command = "import pyautogui; "
         for k in hold_keys:
             command += f"pyautogui.keyDown({repr(k)}); "
@@ -583,7 +583,7 @@ class OSWorldACI(ACI):
         Args:
             time:float the amount of time to wait in seconds
         """
-        return f"""import time; time.sleep({time})"""
+        return f"""import time; time.sleep({float(time)})"""
 
     @agent_action
     def done(
