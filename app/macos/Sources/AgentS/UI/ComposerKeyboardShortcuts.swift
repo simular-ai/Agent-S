@@ -5,14 +5,14 @@ import SwiftUI
 struct ComposerKeyboardShortcuts: NSViewRepresentable {
     let isEnabled: Bool
     var onReturn: (() -> Void)? = nil
-    let paste: () -> Bool
+    let pasteImages: () -> Bool
 
     func makeNSView(context: Context) -> MonitorView { MonitorView() }
 
     func updateNSView(_ view: MonitorView, context: Context) {
         view.isEnabled = isEnabled && context.environment.isEnabled
         view.onReturn = onReturn
-        view.paste = paste
+        view.pasteImages = pasteImages
     }
 
     static func dismantleNSView(_ view: MonitorView, coordinator: Void) {
@@ -22,7 +22,7 @@ struct ComposerKeyboardShortcuts: NSViewRepresentable {
     final class MonitorView: NSView {
         var isEnabled = false
         var onReturn: (() -> Void)?
-        var paste: (() -> Bool)?
+        var pasteImages: (() -> Bool)?
         private var monitor: Any?
 
         override func viewDidMoveToWindow() {
@@ -56,7 +56,12 @@ struct ComposerKeyboardShortcuts: NSViewRepresentable {
                 if !event.isARepeat { onReturn() }
                 return true
             case (.command, "v"):
-                return paste?() == true
+                if editor.isEditable,
+                   let text = ComposerClipboard.linkedText(from: .general) {
+                    editor.insertText(text, replacementRange: editor.selectedRange())
+                    return true
+                }
+                return pasteImages?() == true
             default:
                 return false
             }
