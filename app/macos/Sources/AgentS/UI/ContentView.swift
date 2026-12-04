@@ -64,6 +64,7 @@ private struct ConversationWorkspace: View {
     @State private var showSettings = false
     @State private var takeOverSandbox = false
     @State private var expandedTaskComputer: TaskComputerID?
+    @State private var rightPaneWidth: CGFloat = 0
     /// The computer's screen fills the window: sidebar, chat and context are hidden.
     @State private var maximized = false
 
@@ -193,12 +194,10 @@ private struct ConversationWorkspace: View {
         let selection = groupTab ?? agentTab
         let showsPanel = selection != nil
         return HStack(spacing: 0) {
-            if !taskScreenIsExpanded {
-                Sidebar(showSettings: $showSettings)
-                    .frame(width: 260)
-                    .layoutPriority(1)
-                Divider()
-            }
+            Sidebar(showSettings: $showSettings)
+                .frame(width: 260)
+                .layoutPriority(1)
+            Divider()
             HSplitView {
                 // Split panes host their own views and reapply the window's title bar inset.
                 ZStack {
@@ -221,34 +220,13 @@ private struct ConversationWorkspace: View {
                         .accessibilityHidden(!showsTask)
                 }
                 .ignoresSafeArea(.container, edges: .top)
-                .opacity(taskScreenIsExpanded ? 0 : 1)
-                .disabled(taskScreenIsExpanded)
-                .allowsHitTesting(!taskScreenIsExpanded)
-                .accessibilityHidden(taskScreenIsExpanded)
-                .frame(minWidth: taskScreenIsExpanded ? 0 : 380, maxWidth: taskScreenIsExpanded ? 0 : .infinity)
+                .frame(minWidth: 380, maxWidth: .infinity)
                 // Keep a zero-width pane when closed so HSplitView updates the minimum width.
                 // Its height must stay flexible so the empty pane doesn't constrain the chat.
                 ZStack {
-                    if let selection {
-                        VStack(spacing: 0) {
-                            if !taskScreenIsExpanded {
-                                HStack {
-                                    sidebarControls(selection, group: showsTask)
-                                    Spacer(minLength: 8)
-                                    CircleButton(systemImage: "sidebar.right", help: "Close right sidebar") {
-                                        if showsTask { selectGroupTab(nil) }
-                                        else { selectAgentTab(nil) }
-                                    }
-                                    .accessibilityLabel("Close right sidebar")
-                                }
-                                .padding(.horizontal, 12)
-                                .frame(height: Theme.titleBarHeight)
-                                Divider()
-                            }
-                            if let taskRoom {
-                                TaskComputerPanel(room: taskRoom, expandedComputer: $expandedTaskComputer)
-                                    .id(taskRoom.id)
-                            } else if showsAgentComputer {
+                    if let selection, taskRoom == nil {
+                        rightSidebar(selection) {
+                            if showsAgentComputer {
                                 ComputerPanel(showSettings: $showSettings, maximized: $maximized,
                                               takeOver: $takeOverSandbox)
                             } else if let room = groupRoom {
@@ -262,7 +240,6 @@ private struct ConversationWorkspace: View {
                                     .id(model.agent.handoffConversationID)
                             }
                         }
-                        .background(Theme.sidebar)
                     }
                 }
                 .ignoresSafeArea(.container, edges: .top)
@@ -270,8 +247,49 @@ private struct ConversationWorkspace: View {
                        idealWidth: showsAgentComputer ? ContentView.panelWidth : showsPanel ? 390 : 0,
                        maxWidth: showsPanel ? .infinity : 0,
                        minHeight: 0, maxHeight: .infinity)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { rightPaneWidth = $0 }
             }
         }
+        .opacity(taskScreenIsExpanded ? 0 : 1)
+        .disabled(taskScreenIsExpanded)
+        .allowsHitTesting(!taskScreenIsExpanded)
+        .accessibilityHidden(taskScreenIsExpanded)
+        .overlay(alignment: .trailing) {
+            if let taskRoom {
+                // Keep the native divider in place and resize the same live computer panel.
+                rightSidebar(.computer, showsHeader: !taskScreenIsExpanded) {
+                    TaskComputerPanel(room: taskRoom, expandedComputer: $expandedTaskComputer)
+                        .id(taskRoom.id)
+                }
+                .frame(width: taskScreenIsExpanded ? nil : rightPaneWidth)
+                .frame(maxWidth: taskScreenIsExpanded ? .infinity : nil, maxHeight: .infinity)
+                .clipped()
+                .ignoresSafeArea(.container, edges: .top)
+            }
+        }
+    }
+
+    private func rightSidebar<Content: View>(
+        _ selection: ChatSidebarTab, showsHeader: Bool = true, @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(spacing: 0) {
+            if showsHeader {
+                HStack {
+                    sidebarControls(selection, group: showsTask)
+                    Spacer(minLength: 8)
+                    CircleButton(systemImage: "sidebar.right", help: "Close right sidebar") {
+                        if showsTask { selectGroupTab(nil) }
+                        else { selectAgentTab(nil) }
+                    }
+                    .accessibilityLabel("Close right sidebar")
+                }
+                .padding(.horizontal, 12)
+                .frame(height: Theme.titleBarHeight)
+                Divider()
+            }
+            content()
+        }
+        .background(Theme.sidebar)
     }
 }
 
