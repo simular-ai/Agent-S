@@ -96,19 +96,18 @@ Like **This Mac** on macOS, a **This PC** agent works on the PC itself: its apps
 - **Zero Data Retention:** as on macOS, **Request Zero Data Retention (ZDR)** is on by default and applies to every OpenRouter agent. With it on, the proxy forwards only model requests and adds `"provider": {"zdr": true}` to each, so OpenRouter routes them only to ZDR endpoints. Turn it off in **Settings** or next to the OpenRouter model field.
 - **OpenRouter on the Private computer:** every Private harness can use OpenRouter, the built-in Agent S loop included (OpenAI chat completions through the proxy). The relay forwards a second guest port, `127.0.0.1:11435`, to the same proxy. The guest gets only the proxy's per-launch token, never the key. With OpenRouter, prompts and what the agent reads leave the PC, so only choose it when that's acceptable.
 
-### Set up DeepSeek on This PC
+### DeepSeek runtime on This PC
 
-Install Node.js 24 and run this in PowerShell from the directory containing the published `AgentS.Windows.exe`. Set `$channel` to `'Agent S'` for the production build.
+Windows builds ship the pinned Node.js 24 and the DeepSeek Harness packages in `DeepSeekRuntime\` beside `AgentS.Windows.exe`, so choosing **DeepSeek** in This PC works without installing anything. `scripts/vendor-deepseek.ps1` builds that folder: it checks the Node.js zip against a pinned SHA-256, runs `npm ci` on `DeepSeekRuntime/package-lock.json` without running package scripts, and prunes the tree to the packages the profile loads with `scripts/prune-deepseek.ps1`, the Windows counterpart of the macOS `prune.py`.
+
+For a development build, run the script once and then build the app:
 
 ```powershell
-$channel = 'Agent S Dev'
-$runtime = Join-Path $env:LOCALAPPDATA "Simular/$channel/DeepSeekRuntime"
-New-Item -ItemType Directory -Force $runtime | Out-Null
-Copy-Item -LiteralPath './DeepSeekRuntime/package.json','./DeepSeekRuntime/package-lock.json' -Destination $runtime
-npm.cmd ci --prefix $runtime --omit=dev --ignore-scripts --no-audit --no-fund
+./scripts/vendor-deepseek.ps1
+dotnet build -c Release -p:Platform=x64 -r win-x64
 ```
 
-Agent S Dev also accepts `AGENT_S_DSH_RUNTIME` for a development runtime directory with the locked packages and an optional portable Node binary at `bin/node.exe`.
+The app looks for the bundled folder first, then `%LOCALAPPDATA%\Simular\<channel>\DeepSeekRuntime` (used by installs set up before the runtime shipped), then that folder with a Node.js the person installed. Agent S Dev also accepts `AGENT_S_DSH_RUNTIME` pointing at a runtime directory with the locked packages and a portable Node binary at `bin/node.exe`.
 
 ## Matching the macOS app
 
