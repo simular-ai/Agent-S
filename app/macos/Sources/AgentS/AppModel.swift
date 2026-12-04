@@ -2801,14 +2801,14 @@ final class AppModel: ObservableObject {
             return .wait("Waiting for this agent’s previous sandbox turn to finish.")
         }
         if let blocker = computerChatBlocker(for: session) { return .unavailable(blocker) }
-        if config.harness == .codex, config.provider == .codexAccount, accountStatus(for: config).needsVerification {
+        if config.provider.usesAccount, accountStatus(for: config).needsVerification {
             let account = AccountRoute(config)
             guard accountComputerReady(for: account) else { return .unavailable("Waiting for the sandbox…") }
             if accountChecks[account] == nil {
                 Task { @MainActor [weak self] in await self?.refreshAccountStatus(for: config) }
             }
             // The queued request is revalidated once the account check finishes.
-            return .wait("Checking the Codex account.")
+            return .wait("Checking \(config.harness.displayName) sign-in…")
         }
         if config.harness != .sai, let blocker = modelBlocker(for: session) { return .unavailable(blocker) }
 
