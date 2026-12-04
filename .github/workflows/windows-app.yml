@@ -11,7 +11,7 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4.4.0
       - uses: actions/setup-dotnet@v4.3.1
@@ -19,6 +19,9 @@ jobs:
           dotnet-version: '10.0.x'
       - name: API and stream contract tests (no credentials)
         run: dotnet run --project app/windows/AgentS.Core.Tests -c Release
+      - name: Vendor the pinned Node.js and DeepSeek runtime
+        timeout-minutes: 15
+        run: ./app/windows/scripts/vendor-deepseek.ps1
       - name: Publish native WinUI app
         id: publish
         run: |

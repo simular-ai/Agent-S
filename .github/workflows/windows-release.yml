@@ -139,6 +139,10 @@ jobs:
       - name: API and stream contract tests (no credentials)
         run: dotnet run --project app/windows/AgentS.Core.Tests -c Release
 
+      - name: Vendor the pinned Node.js and DeepSeek runtime
+        shell: pwsh
+        timeout-minutes: 15
+        run: ./app/windows/scripts/vendor-deepseek.ps1
       - name: Publish native WinUI app
         shell: pwsh
         run: |

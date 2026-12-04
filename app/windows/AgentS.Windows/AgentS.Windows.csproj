@@ -58,8 +58,17 @@
     <Content Include="../scripts/guest-tools/*" Link="Guest/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <!-- This PC tools: the `pc` UI Automation tool and the approval hook, written to LocalAppData each turn. -->
     <Content Include="../scripts/pc-tools/pc;../scripts/pc-tools/pc.ps1" Link="PcTools/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="../scripts/this-pc.patch.yml;../scripts/deepseek-live-text.mjs;../../macos/DeepSeekRuntime/package.json;../../macos/DeepSeekRuntime/package-lock.json"
+    <!-- The DeepSeek Harness runtime. A vendored build (scripts/vendor-deepseek.ps1) ships the pinned Node.js
+         and its packages so no Node install is needed; without one the manifest ships and the app asks the
+         person to install Node.js and the runtime. The patch and the live-text plugin always ship. -->
+    <Content Include="../scripts/this-pc.patch.yml;../scripts/deepseek-live-text.mjs"
              Link="DeepSeekRuntime/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../macos/DeepSeekRuntime/package.json;../../macos/DeepSeekRuntime/package-lock.json"
+             Link="DeepSeekRuntime/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"
+             Condition="!Exists('$(MSBuildThisFileDirectory)../bin/vendor/$(RuntimeIdentifier)/DeepSeekRuntime/bin/node.exe')" />
+    <Content Include="../bin/vendor/$(RuntimeIdentifier)/DeepSeekRuntime/**/*"
+             Link="DeepSeekRuntime/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"
+             Condition="Exists('$(MSBuildThisFileDirectory)../bin/vendor/$(RuntimeIdentifier)/DeepSeekRuntime/bin/node.exe')" />
     <Content Include="Assets\AgentS.ico;Assets\AgentS.png;Assets\AgentS-Dev.ico;Assets\AgentS-Dev.png" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <!-- Publishing must run the SDK resource target, not just managed compilation. -->

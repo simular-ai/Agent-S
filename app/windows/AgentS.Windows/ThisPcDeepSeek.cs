@@ -11,13 +11,29 @@ internal static class ThisPcDeepSeek
 
     public static (string Node, string Entry)? Find()
     {
-        var root = AppIdentity.IsRelease ? RuntimeFolder
-            : Environment.GetEnvironmentVariable("AGENT_S_DSH_RUNTIME") is { Length: > 0 } dev ? dev : RuntimeFolder;
-        var portable = Path.Combine(root, "bin", "node.exe");
-        var node = File.Exists(portable) ? portable : ThisPcRunner.FindExecutable("node.exe", Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "nodejs"));
+        // The pinned runtime ships beside the app; AGENT_S_DSH_RUNTIME and the data folder cover
+        // development builds and installs set up before the bundled runtime.
+        foreach (var root in Roots())
+            if (Pinned(root, Path.Combine(root, "bin", "node.exe")) is { } runtime) return runtime;
+        // A Node the person installed can run the pinned packages in the data folder.
+        return Pinned(RuntimeFolder, ThisPcRunner.FindExecutable("node.exe", Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "nodejs")));
+    }
+
+    /// <summary>The runtime folders to try, most specific first.</summary>
+    private static IEnumerable<string> Roots()
+    {
+        if (!AppIdentity.IsRelease && Environment.GetEnvironmentVariable("AGENT_S_DSH_RUNTIME") is { Length: > 0 } dev)
+            yield return dev;
+        yield return Path.Combine(AppContext.BaseDirectory, "DeepSeekRuntime");
+        yield return RuntimeFolder;
+    }
+
+    /// <summary>The pinned dsh in <paramref name="root"/> run by <paramref name="node"/>, or null when it isn't usable.</summary>
+    private static (string Node, string Entry)? Pinned(string root, string? node)
+    {
         var package = Path.Combine(root, "node_modules", "@deepseek-ai", "dsh");
-        if (node is null || !File.Exists(Path.Combine(package, "package.json"))) return null;
+        if (node is null || !File.Exists(node) || !File.Exists(Path.Combine(package, "package.json"))) return null;
         try
         {
             using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(package, "package.json")));
