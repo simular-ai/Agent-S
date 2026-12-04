@@ -484,7 +484,7 @@ struct TaskChatView: View {
                             .background(ComposerKeyboardShortcuts(
                                 isEnabled: composerFocused,
                                 onReturn: { submit(draft, room: room, suggestions: suggestions) },
-                                paste: { pasteImages(in: room.id) }
+                                pasteImages: { pasteImages(in: room.id) }
                             ))
                             .padding(.vertical, 9)
                         Button { submit(draft, room: room, suggestions: suggestions) } label: {
