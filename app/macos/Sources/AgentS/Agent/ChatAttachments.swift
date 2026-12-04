@@ -17,7 +17,7 @@ struct ChatAttachments {
             .appendingPathComponent(agentID.uuidString, isDirectory: true)
     }
 
-    static func stage(_ selections: [URL], in dataFolder: URL, agentID: UUID, requiresImages: Bool = false) throws -> Self {
+    static func stage(_ selections: [URL], in dataFolder: URL, agentID: UUID) throws -> Self {
         let folder = folder(in: dataFolder, agentID: agentID).appendingPathComponent(UUID().uuidString, isDirectory: true)
         let manager = FileManager.default
         do {
@@ -42,15 +42,6 @@ struct ChatAttachments {
                     data.append(chunk)
                     guard data.count <= maximumFileBytes else { throw tooLarge(name) }
                 }
-                if requiresImages {
-                    guard let image = CGImageSourceCreateWithData(data as CFData, nil),
-                          let type = CGImageSourceGetType(image),
-                          UTType(type as String)?.conforms(to: .image) == true,
-                          CGImageSourceGetCount(image) > 0 else {
-                        throw Failure(message: "\(name) isn’t a readable image.")
-                    }
-                }
-
                 let directory = folder.appendingPathComponent(String(index), isDirectory: true)
                 let copy = directory.appendingPathComponent(name, isDirectory: false)
                 try manager.createDirectory(at: directory, withIntermediateDirectories: true,

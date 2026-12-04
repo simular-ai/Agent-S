@@ -33,6 +33,9 @@ public struct TaskChatMessage: Identifiable, Equatable, Codable, Sendable {
     public let attachmentPreviews: [Data?]?
     /// The user request a bot's reply answers. Set on bot replies.
     public let originalUserMessageID: UUID?
+    /// The dispatch that produced this reply, which can differ from its quote after a continuation.
+    public let requestMessageID: UUID?
+    public let attachmentBatchID: UUID?
     /// The message the user picked to reply to. Set on messages the user sends as a reply.
     public let replyToMessageID: UUID?
     // Older transcripts are already ordered in storage and have no sequence numbers.
@@ -47,7 +50,8 @@ public struct TaskChatMessage: Identifiable, Equatable, Codable, Sendable {
 
     public init(id: UUID = UUID(), author: Author, text: String, attachmentNames: [String]? = nil,
                 attachmentPreviews: [Data?]? = nil, originalUserMessageID: UUID? = nil,
-                replyToMessageID: UUID? = nil, transcriptOrder: Int? = nil,
+                replyToMessageID: UUID? = nil, requestMessageID: UUID? = nil, attachmentBatchID: UUID? = nil,
+                transcriptOrder: Int? = nil,
                 needsOpenRouterKey: Bool? = nil, isPartialReply: Bool? = nil, sentAt: Date? = nil) {
         self.id = id
         self.author = author
@@ -58,6 +62,8 @@ public struct TaskChatMessage: Identifiable, Equatable, Codable, Sendable {
         self.attachmentNames = attachmentNames
         self.attachmentPreviews = attachmentPreviews
         self.originalUserMessageID = originalUserMessageID
+        self.requestMessageID = requestMessageID
+        self.attachmentBatchID = attachmentBatchID
         self.replyToMessageID = replyToMessageID
         self.transcriptOrder = transcriptOrder
     }

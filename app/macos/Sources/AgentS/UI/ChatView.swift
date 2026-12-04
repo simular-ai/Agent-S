@@ -8,7 +8,11 @@ struct ChatView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var agent: AgentSession
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Binding var showComputer: Bool
+    let sidebarControls: ChatSidebarControls
+    let showsSidebar: Bool
+    @Binding var selectedTask: UUID?
+    @Binding var newTask: TaskChatMessage?
+    let showTasks: () -> Void
     @State private var drafts: [UUID: String] = [:]
     @State private var draftMentions: [UUID: DraftMention] = [:]
     @State private var attachmentDrafts: [UUID: ComposerAttachmentDraft] = [:]
@@ -117,6 +121,17 @@ struct ChatView: View {
                 }
                 .frame(width: 520, height: 400)
             }
+            .sheet(item: $newTask) { message in
+                let requestID = agent.individualTaskIndex.requestID(for: message)
+                let request = agent.items.first { IndividualTaskTranscript.messageID(for: $0.id) == requestID }
+                let title = GroupChatTaskRecognition.cleanTitle(request?.text ?? message.text)
+                let suggestedTitle = title.isEmpty ? TaskChatReply.preview(of: message, limit: 100) : title
+                GroupChatTaskTitleSheet(title: "Create task", value: suggestedTitle) { title in
+                    guard let id = agent.createIndividualTask(title, from: message) else { return false }
+                    openTask(id)
+                    return true
+                }
+            }
             .fileImporter(isPresented: $showsAttachmentPicker, allowedContentTypes: [.data],
                           allowsMultipleSelection: true, onCompletion: attachPickedFiles)
             .onChange(of: agent.id) {
@@ -181,6 +196,10 @@ struct ChatView: View {
     private var transcript: some View {
         let transcript = ChatTranscript(agent.items)
         let rows = transcript.rows
+        let taskTranscript = IndividualTaskTranscript(agent)
+        let taskMessages = Dictionary(uniqueKeysWithValues: taskTranscript.messages.compactMap { message in
+            taskTranscript.sourceIDs[message.id].map { ($0, message) }
+        })
         let activityAtEnd: Bool
         if let last = rows.last, last.isCurrentTurn, case .activity = last.content {
             activityAtEnd = true
@@ -200,6 +219,13 @@ struct ChatView: View {
                             ChatTranscriptRow(row: row, isRunning: agent.isRunning,
                                               showsWorking: showsWorking && activityAtEnd && row.id == rows.last?.id,
                                               onHandoffDecision: agent.decideHandoff)
+                                .contextMenu {
+                                    if let message = taskMessages[row.id] {
+                                        ChatTaskMessageMenu(index: agent.individualTaskIndex, message: message,
+                                            moveToTask: agent.moveIndividualMessage,
+                                            createTask: { newTask = message }, openTask: openTask)
+                                    }
+                                }
                                 .id(TranscriptAnchor.row(row.id))
                         }
                         if showsWorkingRow {
@@ -261,6 +287,11 @@ struct ChatView: View {
         }
     }
 
+    private func openTask(_ id: UUID) {
+        selectedTask = id
+        showTasks()
+    }
+
     private func scrollToLatest(_ proxy: ScrollViewProxy, target: TranscriptAnchor?) {
         // Target a rendered row so an estimate of earlier Markdown heights cannot hide the newest message.
         if let target { proxy.scrollTo(target, anchor: .bottom) }
@@ -300,8 +331,7 @@ struct ChatView: View {
                         model.showMacTurnPanel(for: agent)
                     }
                 }
-                // While the panel is open, the button lives at the top of the panel instead.
-                if !showComputer { ComputerToggle(showComputer: $showComputer) }
+                if !showsSidebar { sidebarControls }
             }
             .fixedSize()
             .padding(.trailing, 16)
@@ -1144,6 +1174,7 @@ private struct ChatHeaderMenuLabel: View {
 
 struct ChatButtonHover: ViewModifier {
     var tint = Color.primary.opacity(0.09)
+    var shape = AnyShape(Capsule())
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
@@ -1151,7 +1182,7 @@ struct ChatButtonHover: ViewModifier {
     func body(content: Content) -> some View {
         let highlighted = isHovered && isEnabled
         content
-            .overlay { Capsule().fill(tint).opacity(highlighted ? 1 : 0).allowsHitTesting(false) }
+            .overlay { shape.fill(tint).opacity(highlighted ? 1 : 0).allowsHitTesting(false) }
             .onHover { isHovered = $0 }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: highlighted)
     }
@@ -1201,14 +1232,6 @@ struct ComposerFile: Identifiable, Sendable {
     private init(image: TemporaryComposerImage) {
         url = image.url
         temporaryImage = image
-    }
-
-    var isImage: Bool {
-        if temporaryImage != nil { return true }
-        if UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true { return true }
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        return (try? url.resourceValues(forKeys: [.contentTypeKey]).contentType)?.conforms(to: .image) == true
     }
 
     private static let standardImages: [UTType] = [.png, .jpeg, .gif, .tiff, .heic, .heif, .bmp, .ico, .svg, .webP, .image]
@@ -1354,12 +1377,23 @@ struct ChatAttachmentPreview: View {
 struct ChatMessageAttachments: View {
     let names: [String]
     let previews: [Data?]?
+    var attachmentURL: ((Int) -> URL?)? = nil
 
     var body: some View {
         ForEach(Array(names.enumerated()), id: \.offset) { index, name in
             let preview = previews.flatMap { $0.indices.contains(index) ? $0[index] : nil }
-            ChatAttachmentPreview(name: name, preview: preview)
+            let card = ChatAttachmentPreview(name: name, preview: preview)
                 .fixedSize(horizontal: true, vertical: false)
+            if let url = attachmentURL?(index) {
+                Button { NSWorkspace.shared.open(url) } label: { card }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                    }
+                    .accessibilityLabel("Open \(name)")
+            } else {
+                card
+            }
         }
     }
 }

@@ -102,11 +102,16 @@ struct TaskChatView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var taskChats: TaskChats
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Binding var showsComputer: Bool
+    let sidebarControls: ChatSidebarControls
+    let showsSidebar: Bool
+    @Binding var selectedTask: UUID?
+    @Binding var sourceMessage: UUID?
+    @Binding var newTask: TaskChatMessage?
+    let showTasks: () -> Void
     @State private var attachmentDrafts: [UUID: ComposerAttachmentDraft] = [:]
     @State private var attachmentPickerRoom: UUID?
     @State private var showsAttachmentPicker = false
-    @State private var isImageDropTargeted = false
+    @State private var isFileDropTargeted = false
     @State private var highlightedMember: UUID?
     /// The message each group chat's composer is replying to.
     @State private var replyTargets: [UUID: UUID] = [:]
@@ -114,6 +119,8 @@ struct TaskChatView: View {
     @State private var editing: TaskChatEditSheet?
     @State private var isTitleHovered = false
     @State private var showsJumpToLatest = false
+    @State private var createdTask: UUID?
+
     @FocusState private var composerFocused: Bool
 
     fileprivate enum ScrollAnchor: Hashable {
@@ -164,14 +171,31 @@ struct TaskChatView: View {
             }
         }
         .sheet(item: $editing) { $0.content }
-        .fileImporter(isPresented: $showsAttachmentPicker, allowedContentTypes: [.image],
-                      allowsMultipleSelection: true, onCompletion: attachPickedImages)
+        .sheet(item: $newTask, onDismiss: {
+            if let createdTask {
+                openTask(createdTask)
+                self.createdTask = nil
+            }
+        }) { message in
+            if let room = taskChats.rooms.first(where: { $0.id == taskChats.selectedID }) {
+                let requestID = (room.taskIndex ?? GroupChatTaskIndex()).requestID(for: message)
+                let request = room.messages.first(where: { $0.id == requestID }) ?? message
+                GroupChatTaskTitleSheet(title: "Create task", value: TaskChatReply.preview(of: request, limit: 100), showsGroupError: true) { title in
+                    guard let taskID = taskChats.createTask(from: message, title: title, in: room.id) else { return false }
+                    createdTask = taskID
+                    return true
+                }
+            }
+        }
+        .fileImporter(isPresented: $showsAttachmentPicker, allowedContentTypes: [.item],
+                      allowsMultipleSelection: true, onCompletion: attachPickedFiles)
         .onChange(of: taskChats.selectedID) {
             composerFocused = false
             highlightedMember = nil
             hidesSuggestions = false
-            isImageDropTargeted = false
+            isFileDropTargeted = false
             isTitleHovered = false
+            createdTask = nil
         }
         .onChange(of: taskChats.rooms.map(\.id)) { _, rooms in
             attachmentDrafts = attachmentDrafts.filter { rooms.contains($0.key) }
@@ -188,6 +212,21 @@ struct TaskChatView: View {
         return VStack(spacing: 0) {
             header(room)
             Divider()
+            chatTranscript(room, draft: draft, suggestions: suggestions, action: action, selectedMember: selectedMember)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.canvas)
+        .modifier(GroupSubscriptionLimits(memberIDs: room.members.map(\.id)))
+    }
+
+    private func openTask(_ id: UUID) {
+        selectedTask = id
+        showTasks()
+    }
+
+    private func chatTranscript(_ room: TaskChatRoom, draft: Binding<String>, suggestions: [TaskChatMember],
+                                action: TaskChatRouting.ComposerAction, selectedMember: UUID?) -> some View {
+        VStack(spacing: 0) {
             transcript(room)
             VStack(alignment: .leading, spacing: 6) {
                 if let error = taskChats.sendError(for: room.id) ?? taskChats.error {
@@ -202,10 +241,7 @@ struct TaskChatView: View {
             .frame(maxWidth: 820, alignment: .leading)
             .padding(.horizontal, 24).padding(.top, 8).padding(.bottom, 16)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Theme.canvas)
-        .modifier(GroupSubscriptionLimits(memberIDs: room.members.map(\.id)))
-        .onDrop(of: [.fileURL, .image], isTargeted: $isImageDropTargeted) { acceptImageDrop($0, in: room.id) }
+        .onDrop(of: [.fileURL, .image], isTargeted: $isFileDropTargeted) { acceptFileDrop($0, in: room.id) }
     }
 
     private func header(_ room: TaskChatRoom) -> some View {
@@ -251,6 +287,7 @@ struct TaskChatView: View {
                 headerActions(room, compact: false)
                 headerActions(room, compact: true)
             }
+            if !showsSidebar { sidebarControls }
         }
         .padding(.horizontal, 16)
         .frame(height: Theme.titleBarHeight)
@@ -274,15 +311,7 @@ struct TaskChatView: View {
             .accessibilityLabel("Group members")
             .accessibilityValue(memberCount == 1 ? "1 member" : "\(memberCount) members")
             .help("Manage group members")
-            Button { showsComputer.toggle() } label: {
-                headerControl("display", active: showsComputer)
-            }
-            .buttonStyle(.plain)
-            .modifier(ChatButtonHover())
-            .fixedSize()
-            .accessibilityLabel("Group computers")
-            .accessibilityAddTraits(showsComputer ? [.isSelected] : [])
-            .help(showsComputer ? "Hide group computers" : "Show group computers")
+
         }
         .fixedSize()
     }
@@ -343,6 +372,10 @@ struct TaskChatView: View {
                             TaskChatMessageRow(message: message, mentionRanges: room.mentionRanges(in:),
                                                quote: TaskChatReply.quotedMessageID(for: message).flatMap { messagesByID[$0] },
                                                revealOriginal: revealOriginal,
+                                               attachmentURL: { taskChats.savedAttachment(for: message, at: $0, in: room.id) },
+                                               taskActions: ChatTaskMessageMenu(index: room.taskIndex ?? GroupChatTaskIndex(), message: message,
+                                                   moveToTask: { taskChats.moveToTask($0, message: $1, in: room.id) },
+                                                   createTask: { newTask = message }, openTask: openTask),
                                                reply: {
                                                    replyTargets[room.id] = message.id
                                                    composerFocused = true
@@ -421,9 +454,15 @@ struct TaskChatView: View {
             }
             .task(id: revision) {
                 await Task.yield()
-                guard !Task.isCancelled, let target else { return }
+                guard !Task.isCancelled else { return }
+                guard sourceMessage == nil, let target else { return }
                 // A real row can be measured when the heights of earlier Markdown rows are still estimated.
                 proxy.scrollTo(target, anchor: target == .continuation ? .top : .bottom)
+            }
+            .onChange(of: sourceMessage) {
+                guard let sourceMessage else { return }
+                revealOriginal(sourceMessage)
+                self.sourceMessage = nil
             }
         }
         .id(room.id)
@@ -433,16 +472,16 @@ struct TaskChatView: View {
                           action: TaskChatRouting.ComposerAction, selectedMember: UUID?) -> some View {
         let text = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachments = attachmentDrafts[room.id] ?? ComposerAttachmentDraft()
-        let hasImages = !attachments.files.isEmpty
+        let hasAttachments = !attachments.files.isEmpty
         let target = replyTarget(in: room)
-        let recipients = room.addressedRecipients(in: text, hasAttachments: hasImages, replyingTo: target)
+        let recipients = room.addressedRecipients(in: text, hasAttachments: hasAttachments, replyingTo: target)
         let recipientSummary = if target?.agentAuthorID != nil && recipients == nil {
             "The agent you’re replying to is no longer in this group."
         } else {
             recipientLabel(recipients, members: room.members)
         }
         let importing = attachments.pendingDrops > 0
-        let dropTarget = isImageDropTargeted && !importing
+        let dropTarget = isFileDropTargeted && !importing
         let actionEnabled = action != .none
         let actionLabel = if case .completeMention = action { "Select agent mention" } else { "Send message" }
         return VStack(alignment: .leading, spacing: 5) {
@@ -527,8 +566,8 @@ struct TaskChatView: View {
         }
         .buttonStyle(.plain)
         .modifier(ChatButtonHover())
-        .accessibilityLabel("Attach images")
-        .help("Attach images")
+        .accessibilityLabel("Attach files")
+        .help("Attach files")
     }
 
     @ViewBuilder private func attachmentDetails(_ attachments: ComposerAttachmentDraft, in roomID: UUID) -> some View {
@@ -551,7 +590,7 @@ struct TaskChatView: View {
         if attachments.pendingDrops > 0 {
             HStack(spacing: 6) {
                 ProgressView().controlSize(.mini).accessibilityHidden(true)
-                Text("Attaching images…").font(.caption).foregroundStyle(.secondary)
+                Text("Attaching files…").font(.caption).foregroundStyle(.secondary)
             }
             .padding(.horizontal, 14)
         } else if let error = attachments.error {
@@ -560,18 +599,17 @@ struct TaskChatView: View {
         }
     }
 
-    private func attachPickedImages(_ result: Result<[URL], Error>) {
+    private func attachPickedFiles(_ result: Result<[URL], Error>) {
         guard let roomID = attachmentPickerRoom else { return }
         attachmentPickerRoom = nil
         guard taskChats.rooms.contains(where: { $0.id == roomID }) else { return }
         var draft = attachmentDrafts[roomID] ?? ComposerAttachmentDraft()
         switch result {
         case let .success(urls):
-            let images = urls.filter(\.isFileURL).map { ComposerFile(url: $0) }.filter(\.isImage)
-            draft.error = images.count == urls.count ? nil : "Choose image files to attach."
-            for image in images { draft.append(image) }
+            draft.error = nil
+            for url in urls where url.isFileURL { draft.append(ComposerFile(url: url)) }
         case let .failure(error):
-            draft.error = "Couldn’t attach images. \(error.localizedDescription)"
+            draft.error = "Couldn’t attach files. \(error.localizedDescription)"
         }
         attachmentDrafts[roomID] = draft
         if taskChats.selectedID == roomID { composerFocused = true }
@@ -585,25 +623,25 @@ struct TaskChatView: View {
         return true
     }
 
-    private func acceptImageDrop(_ providers: [NSItemProvider], in roomID: UUID) -> Bool {
+    private func acceptFileDrop(_ providers: [NSItemProvider], in roomID: UUID) -> Bool {
         guard taskChats.selectedID == roomID, attachmentDrafts[roomID]?.pendingDrops ?? 0 == 0 else { return false }
-        let images = providers.filter(ComposerFile.accepts)
-        guard !images.isEmpty else { return false }
-        attachmentDrafts[roomID, default: ComposerAttachmentDraft()].pendingDrops = images.count
+        let files = providers.filter(ComposerFile.accepts)
+        guard !files.isEmpty else { return false }
+        attachmentDrafts[roomID, default: ComposerAttachmentDraft()].pendingDrops = files.count
         attachmentDrafts[roomID]?.error = nil
-        for provider in images {
+        for provider in files {
             ComposerFile.load(from: provider) { file in
-                Task { @MainActor in finishImageDrop(file, in: roomID) }
+                Task { @MainActor in finishFileDrop(file, in: roomID) }
             }
         }
         return true
     }
 
-    private func finishImageDrop(_ file: ComposerFile?, in roomID: UUID) {
+    private func finishFileDrop(_ file: ComposerFile?, in roomID: UUID) {
         guard var draft = attachmentDrafts[roomID], draft.pendingDrops > 0,
               taskChats.rooms.contains(where: { $0.id == roomID }) else { return }
-        if let file, file.isImage { draft.append(file) }
-        else { draft.error = "Couldn’t attach one or more dropped images." }
+        if let file { draft.append(file) }
+        else { draft.error = "Couldn’t attach one or more dropped files." }
         draft.pendingDrops -= 1
         attachmentDrafts[roomID] = draft
         if draft.pendingDrops == 0, taskChats.selectedID == roomID { composerFocused = true }
@@ -725,9 +763,9 @@ struct TaskChatView: View {
                                 suggestions: [TaskChatMember]) -> TaskChatRouting.ComposerAction {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachments = attachmentDrafts[room.id] ?? ComposerAttachmentDraft()
-        let hasImages = !attachments.files.isEmpty
-        let canSend = attachments.pendingDrops == 0 && !room.members.isEmpty && (!text.isEmpty || hasImages)
-            && room.addressedRecipients(in: text, hasAttachments: hasImages, replyingTo: replyTarget(in: room)) != nil
+        let hasAttachments = !attachments.files.isEmpty
+        let canSend = attachments.pendingDrops == 0 && !room.members.isEmpty && (!text.isEmpty || hasAttachments)
+            && room.addressedRecipients(in: text, hasAttachments: hasAttachments, replyingTo: replyTarget(in: room)) != nil
         let unfinishedMention = !suggestions.isEmpty && mentionRange(in: draft).map {
             room.addressedRecipients(in: String(draft[$0]))?.isEmpty != false
         } == true
@@ -818,23 +856,31 @@ private enum TaskChatMessageLayout {
     static let textLeadingInset = avatarSize + avatarSpacing + messageInset
 }
 
-private struct TaskChatMessageRow: View {
+struct TaskChatMessageRow: View {
     @EnvironmentObject private var model: AppModel
     @State private var isHovered = false
     let message: TaskChatMessage
     let mentionRanges: (String) -> [Range<String.Index>]
     let quote: TaskChatMessage?
     let revealOriginal: (UUID) -> Void
-    let reply: () -> Void
+    var attachmentURL: ((Int) -> URL?)? = nil
+    var taskActions: ChatTaskMessageMenu? = nil
+    var reply: (() -> Void)? = nil
 
     var body: some View {
         content
             .contentShape(Rectangle())
             .onHover { isHovered = $0 }
             .contextMenu {
-                Button("Reply to This Message", systemImage: "arrowshape.turn.up.left", action: reply)
+                if let reply {
+                    Button("Reply to This Message", systemImage: "arrowshape.turn.up.left", action: reply)
+                }
+                if let taskActions { taskActions }
             }
-            .accessibilityAction(named: Text("Reply to this message"), reply)
+            .accessibilityActions {
+                if let reply { Button("Reply to this message", action: reply) }
+                if let taskActions { taskActions }
+            }
     }
 
     @ViewBuilder
@@ -882,7 +928,8 @@ private struct TaskChatMessageRow: View {
                         shape.strokeBorder(.white.opacity(0.15)).allowsHitTesting(false)
                     }
                 }
-                ChatMessageAttachments(names: message.attachmentNames ?? [], previews: message.attachmentPreviews)
+                ChatMessageAttachments(names: message.attachmentNames ?? [], previews: message.attachmentPreviews,
+                                       attachmentURL: attachmentURL)
             }
         }
     }
@@ -917,7 +964,12 @@ private struct TaskChatMessageRow: View {
         }
     }
 
+    @ViewBuilder
     private var replyButton: some View {
+        if let reply { replyControl(reply) }
+    }
+
+    private func replyControl(_ reply: @escaping () -> Void) -> some View {
         Button(action: reply) {
             Label("Reply", systemImage: "arrowshape.turn.up.left")
                 .font(.callout)
@@ -1043,7 +1095,7 @@ private struct TaskChatBusyCard: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(verbatim: "\(offer.run.displayName) is busy")
                 .font(.callout.weight(.medium))
-            Text(verbatim: offer.text.isEmpty ? "Image request" : offer.text)
+            Text(verbatim: offer.text.isEmpty ? "Attachment request" : offer.text)
                 .font(.caption).foregroundStyle(.secondary).lineLimit(2)
             HStack {
                 Button("Wait") { choose(.wait) }
