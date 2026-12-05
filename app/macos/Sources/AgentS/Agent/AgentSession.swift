@@ -200,6 +200,7 @@ final class AgentSession: ObservableObject, Identifiable {
     @Published private(set) var isRunning = false
     @Published private(set) var canSteer = false
     @Published private(set) var steeringFollowUpID: UUID?
+    @Published private(set) var pendingPanelSteering: ChatItem?
     @Published private(set) var isStopping = false
     @Published private(set) var forcedFollowUpID: UUID?
     var isSendingSteering: Bool { steeringFollowUpID != nil }
@@ -832,23 +833,28 @@ final class AgentSession: ObservableObject, Identifiable {
         case unconfirmed
     }
 
-    func steerTaskRun(_ text: String, completion: @escaping (TaskSteeringResult) -> Void) -> Bool {
+    func steerTaskRun(_ text: String, fromPanel: Bool = false,
+                      completion: @escaping (TaskSteeringResult) -> Void) -> Bool {
         guard isTaskRun, supportsSteering, !text.isEmpty, let route = activeMemoryRoute else { return false }
-        return steer(QueuedFollowUp(text: text, route: route), taskCompletion: completion)
+        return steer(QueuedFollowUp(text: text, route: route), fromPanel: fromPanel, taskCompletion: completion)
     }
 
     @discardableResult
-    private func steer(_ followUp: QueuedFollowUp, taskCompletion: ((TaskSteeringResult) -> Void)? = nil) -> Bool {
+    private func steer(_ followUp: QueuedFollowUp, fromPanel: Bool = false,
+                       taskCompletion: ((TaskSteeringResult) -> Void)? = nil) -> Bool {
         guard canSteerFollowUp(followUp), let submitSteering else { return false }
         let turnID = turn
         steeringFollowUpID = followUp.id
+        let item = ChatItem(id: followUp.id.uuidString, kind: .user, text: followUp.text, isSteering: true)
+        if fromPanel { pendingPanelSteering = item }
         Task { @MainActor [weak self] in
-            guard let self, self.turn == turnID else {
+            guard let self else {
                 taskCompletion?(.notDelivered)
                 return
             }
             var taskResult = TaskSteeringResult.notDelivered
             defer {
+                if fromPanel { self.pendingPanelSteering = nil }
                 if self.turn == turnID {
                     self.steeringFollowUpID = nil
                     self.tryNextSteering()
@@ -856,12 +862,12 @@ final class AgentSession: ObservableObject, Identifiable {
                 }
                 taskCompletion?(taskResult)
             }
-            guard self.canSteer, !self.isStopping else { return }
+            guard self.turn == turnID, self.canSteer, !self.isStopping else { return }
             do {
                 try await submitSteering(followUp.text)
                 taskResult = .delivered
                 guard self.turn == turnID else { return }
-                self.items.append(ChatItem(id: UUID().uuidString, kind: .user, text: followUp.text, isSteering: true))
+                self.items.append(item)
                 self.queuedFollowUps.removeAll { $0.id == followUp.id }
                 if self.queuedFollowUps.isEmpty { self.resumeQueuedFollowUps() }
                 self.onChange?()

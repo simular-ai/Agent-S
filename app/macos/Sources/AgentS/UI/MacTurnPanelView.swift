@@ -6,12 +6,12 @@ import AgentSCore
 struct MacTurnPanelView: View {
     @ObservedObject var agent: AgentSession
     @Binding var draft: String
+    @Binding var sendError: String?
     let isPanelKey: Bool
     let groupName: String?
     let showConversation: () -> Void
-    let onSubmit: (String) -> Bool
+    let onSubmit: (String, @escaping (AgentSession.TaskSteeringResult) -> Void) -> Bool
     let onStop: () -> Void
-    @State private var sendFailed = false
     @FocusState private var composerFocused: Bool
 
     private enum ScrollTarget: Hashable {
@@ -34,7 +34,6 @@ struct MacTurnPanelView: View {
         .background(Theme.canvas)
         .environmentObject(agent)
         .onChange(of: isEditingDraft) { _, editing in agent.setMacComposerEditing(editing) }
-        .onChange(of: draft) { sendFailed = false }
         .onDisappear { agent.setMacComposerEditing(false) }
     }
 
@@ -80,10 +79,13 @@ struct MacTurnPanelView: View {
     }
 
     private var transcript: some View {
-        let transcript = ChatTranscript(agent.items)
-        // The scheduler builds a user turn from group history and model instructions.
+        let items = agent.pendingPanelSteering.map { agent.items + [$0] } ?? agent.items
+        let transcript = ChatTranscript(items)
+        // Hide the scheduler's prompt while showing user messages sent as steering.
         let rows = transcript.rows.filter {
-            if groupName != nil, case let .message(item) = $0.content, item.kind == .user { return false }
+            if groupName != nil, case let .message(item) = $0.content, item.kind == .user {
+                return item.isSteering == true
+            }
             return true
         }
         let approval = agent.pendingMacApprovals.first
@@ -95,7 +97,10 @@ struct MacTurnPanelView: View {
         }
         let showsWorking = agent.isRunning && !agent.isStopping && !agent.macControlPaused && approval == nil
         let showsWorkingRow = showsWorking && !activityAtEnd
-        let target: ScrollTarget? = if let approval {
+        let target: ScrollTarget? = if groupName != nil, let last = rows.last,
+                                      case let .message(item) = last.content, item.isSteering == true {
+            .row(last.id)
+        } else if let approval {
             .row(approval.id)
         } else if showsWorkingRow {
             .working
@@ -128,7 +133,8 @@ struct MacTurnPanelView: View {
             .task(id: revision) {
                 await Task.yield()
                 guard !Task.isCancelled, let target = revision.target else { return }
-                proxy.scrollTo(target, anchor: approval == nil ? .bottom : .top)
+                let isApproval = approval.map { target == .row($0.id) } ?? false
+                proxy.scrollTo(target, anchor: isApproval ? .top : .bottom)
             }
         }
     }
@@ -137,7 +143,7 @@ struct MacTurnPanelView: View {
         let status = composerStatus
         return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .bottom, spacing: 6) {
-                TextField(groupName == nil ? "Message \(agent.config.name)…" : "Message the group…",
+                TextField(groupName == nil ? "Message \(agent.config.name)…" : "Steer \(agent.config.name)…",
                           text: $draft, axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(.callout)
@@ -153,6 +159,7 @@ struct MacTurnPanelView: View {
                         return .handled
                     }
                     .padding(.vertical, 6)
+                    .disabled(isSendingSteering)
                 Button(action: submit) {
                     Image(systemName: "arrow.up")
                         .font(.callout.weight(.semibold))
@@ -164,7 +171,7 @@ struct MacTurnPanelView: View {
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(!canSend)
                 .accessibilityLabel("Send")
-                .help("Send message")
+                .help(groupName == nil ? "Send message" : "Steer the current turn")
             }
             .padding(.leading, 8).padding(.trailing, 4).padding(.vertical, 4)
             .background(Theme.card, in: RoundedRectangle(cornerRadius: 9))
@@ -174,19 +181,25 @@ struct MacTurnPanelView: View {
                     .allowsHitTesting(false)
             }
             Text(status ?? " ")
-                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 .accessibilityHidden(status == nil)
         }
         .padding(.horizontal, 12).padding(.bottom, 10)
     }
 
     private var trimmedDraft: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var canSend: Bool { !trimmedDraft.isEmpty && !agent.isStopping }
+    private var isSendingSteering: Bool { agent.pendingPanelSteering != nil }
+    private var canSend: Bool { !trimmedDraft.isEmpty && !agent.isStopping && !isSendingSteering }
     private var isEditingDraft: Bool { composerFocused && isPanelKey && agent.isRunning && !agent.isStopping }
 
     private var composerStatus: String? {
-        if sendFailed { return "Couldn’t send the message. Try again." }
+        if let sendError { return sendError }
+        if isSendingSteering { return "Sending steering message…" }
         if agent.isStopping { return "Stopping the current turn…" }
+        if groupName != nil {
+            if !agent.isRunning { return "This turn has ended." }
+            if !agent.supportsSteering { return "This turn doesn’t support steering." }
+        }
         if isEditingDraft {
             return groupName == nil ? "Mac actions pause while you type." : "This agent’s Mac actions pause while you type."
         }
@@ -197,12 +210,20 @@ struct MacTurnPanelView: View {
 
     private func submit() {
         guard canSend else { return }
-        if onSubmit(trimmedDraft) {
-            draft = ""
-            composerFocused = false
-            agent.setMacComposerEditing(false)
-        } else {
-            sendFailed = true
+        sendError = nil
+        guard onSubmit(trimmedDraft, { result in
+            switch result {
+            case .delivered: draft = ""
+            case .notDelivered: sendError = "Couldn’t steer this turn. Your draft is still here."
+            case .unconfirmed: sendError = "Delivery unconfirmed. Check the agent’s reply before retrying."
+            }
+        }) else {
+            sendError = groupName == nil ? "Couldn’t send the message. Try again."
+                : "This turn can’t accept steering right now. Your draft is still here."
+            return
         }
+        if groupName == nil { draft = "" }
+        composerFocused = false
+        agent.setMacComposerEditing(false)
     }
 }

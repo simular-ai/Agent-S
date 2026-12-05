@@ -3016,9 +3016,11 @@ final class AppModel: ObservableObject {
             }
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
-        }, send: { [weak self, weak session] prompt in
+        }, send: { [weak self, weak session] prompt, completion in
             guard let self, let session, session.config.privacy == .thisMac else { return false }
-            if let group { return self.taskChats.send(prompt, to: group.id) }
+            if let group {
+                return self.taskChats.steerFromMacPanel(prompt, in: group.id, session: session, completion: completion)
+            }
             return session.isRunning ? self.queueFollowUp(prompt, for: session) : self.send(prompt, to: session)
         }, stop: { [weak self, weak session] in
             guard let session else { return }
