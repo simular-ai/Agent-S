@@ -74,11 +74,6 @@ struct ChatTasksView: View {
     }
 
     private var taskList: some View {
-        let suggestions = self.messages.reversed().compactMap { message -> (TaskChatMessage, GroupChatTask)? in
-            guard case let .suggested(id) = index.decisions[message.id],
-                  let task = index.tasks.first(where: { $0.id == id }) else { return nil }
-            return (message, task)
-        }
         let tasks = filteredTasks
         return VStack(spacing: 0) {
             HStack {
@@ -104,14 +99,6 @@ struct ChatTasksView: View {
                             ProgressView().controlSize(.small)
                             SwiftUI.Text("Recognizing tasks…").font(.caption).foregroundStyle(.secondary)
                         }
-                    }
-                    if !suggestions.isEmpty, query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                       statusFilter == nil {
-                        SwiftUI.Text("Suggestions").font(.headline)
-                        ForEach(suggestions, id: \.0.id) { message, task in
-                            suggestion(for: message, task: task)
-                        }
-                        Divider()
                     }
                     if tasks.isEmpty {
                         let isFiltered = statusFilter != nil || !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -146,7 +133,11 @@ struct ChatTasksView: View {
         return index.tasks.filter { task in
             (statusFilter == nil || statusFilter == taskStatus(task))
                 && (search.isEmpty || task.title.localizedCaseInsensitiveContains(search) || matches.contains(task.id))
-        }.sorted { latest[$0.id, default: -1] > latest[$1.id, default: -1] }
+        }.sorted {
+            let left = latest[$0.id, default: -1]
+            let right = latest[$1.id, default: -1]
+            return left == right ? $0.id.uuidString < $1.id.uuidString : left > right
+        }
     }
 
     private func taskRow(_ task: GroupChatTask) -> some View {
@@ -169,34 +160,6 @@ struct ChatTasksView: View {
         }
         .buttonStyle(.plain)
         .modifier(ChatButtonHover(shape: AnyShape(shape)))
-    }
-
-    private func suggestion(for message: TaskChatMessage, task: GroupChatTask) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button { revealSource(message.id) } label: {
-                SwiftUI.Text(verbatim: TaskChatReply.preview(of: message, limit: 180)).lineLimit(2)
-            }
-            .buttonStyle(.link)
-            HStack {
-                SwiftUI.Text("Add to \(task.title)?")
-                    .lineLimit(2)
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 8)
-                Button("Add") { moveToTask(task.id, message) }
-                Menu {
-                    Button("Create separate task") { createTask(message) }
-                    Button("Dismiss suggestion") { moveToTask(nil, message) }
-                } label: {
-                    SwiftUI.Image(systemName: "ellipsis.circle").accessibilityLabel("More suggestion actions")
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-            }
-            .font(.callout)
-        }
-        .padding(12)
-        .background(Theme.bubble, in: RoundedRectangle(cornerRadius: 9))
     }
 
     private func detail(_ task: GroupChatTask) -> some View {
@@ -312,9 +275,11 @@ struct ChatTasksView: View {
                 LazyVStack(alignment: .leading, spacing: 16) {
                     taskOverview(taskID, recentMessages: recentMessages)
                     ForEach(messages) { message in
+                        let parentID = TaskChatReply.quotedMessageID(for: message)
+                            ?? (message.author == .user ? index.parentMessageID(for: message.id) : nil)
                         VStack(alignment: .trailing, spacing: 3) {
                             TaskChatMessageRow(message: message, mentionRanges: mentionRanges,
-                                quote: TaskChatReply.quotedMessageID(for: message).flatMap { messagesByID[$0] },
+                                quote: parentID.flatMap { messagesByID[$0] },
                                 revealOriginal: { id in
                                     if taskMessageIDs.contains(id) { proxy.scrollTo(id, anchor: .center) }
                                     else { revealSource(id) }

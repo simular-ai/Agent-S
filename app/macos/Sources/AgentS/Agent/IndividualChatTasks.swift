@@ -40,6 +40,7 @@ struct IndividualTaskTranscript {
                 }
                 message = TaskChatMessage(id: id, author: .user, text: item.text,
                     attachmentNames: item.attachmentNames, attachmentPreviews: item.attachmentPreviews,
+                    replyToMessageID: item.isSteering == true ? requestID : nil,
                     requestMessageID: requestID, attachmentBatchID: item.attachmentBatchID, transcriptOrder: position)
             case .agent where requestID != nil && !item.isBlankAssistantMessage:
                 message = TaskChatMessage(id: id, author: author, text: item.text,
@@ -66,12 +67,12 @@ struct IndividualTaskTranscript {
     }
 }
 
-func recognizeChatTask(for context: GroupChatTaskRecognition.Context,
-                       attachmentOnly: Bool) async -> GroupChatTaskRecognition.Result {
-    if attachmentOnly {
-        return context.quotedTask.map(GroupChatTaskRecognition.Result.link) ?? .conversation
-    }
+@concurrent
+func recognizeChatTask(at position: Int, in messages: [TaskChatMessage],
+                       index: GroupChatTaskIndex) async -> GroupChatTaskRecognition.Result {
+    let context = index.recognitionContext(at: position, in: messages)
     if let immediate = GroupChatTaskRecognition.immediateResult(for: context) { return immediate }
+    if messages[position].text.allSatisfy(\.isWhitespace) { return .conversation }
     let response = try? await HandoffDraftService.draft(instructions: GroupChatTaskRecognition.instructions,
         prompt: GroupChatTaskRecognition.prompt(for: context), using: .onDevice)
     return response.flatMap { GroupChatTaskRecognition.result(from: $0, in: context) }
