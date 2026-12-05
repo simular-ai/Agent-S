@@ -1,4 +1,4 @@
-We support the following APIs for MLLM inference: OpenAI, Anthropic, Gemini, Azure OpenAI, vLLM for local models, and Open Router. To use these APIs, you need to set the corresponding environment variables:
+We support the following APIs for MLLM inference: OpenAI, Anthropic, Gemini, Azure OpenAI, vLLM for local models, Open Router, and AI/ML API. To use these APIs, you need to set the corresponding environment variables:
 
 1. OpenAI
 
@@ -40,6 +40,14 @@ Alternatively you can directly pass the API keys into the engine_params argument
 export OPENROUTER_API_KEY=<YOUR_API_KEY>
 export OPEN_ROUTER_ENDPOINT_URL="https://openrouter.ai/api/v1"
 ```
+
+7. AI/ML API (Agent S3, `engine_type: 'aimlapi'`)
+
+```
+export AIMLAPI_API_KEY=<YOUR_API_KEY>
+```
+
+Requests go to `https://api.aimlapi.com/v1`; the endpoint is fixed and the key is not sent anywhere else. Use a model id with `type` `openai/chat-completions` and vision support from `https://api.aimlapi.com/v1/models?include=all`, for example `openai/gpt-6.1-sol`.
 
 ```python
 from gui_agents.s2_5.agents.agent_s import AgentS2_5
