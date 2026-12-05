@@ -282,7 +282,7 @@ public struct MacClaudeCommand: Equatable, Sendable {
         self.modelLimits = modelLimits
     }
 
-    public func arguments(mcpConfig: String) -> [String] {
+    public func arguments(mcpConfig: String, streamInput: Bool = false) -> [String] {
         let usesAccount = provider == .claudeAccount
         var args = ["-p",
             "--output-format", "stream-json", "--verbose", "--include-partial-messages",
@@ -297,7 +297,7 @@ public struct MacClaudeCommand: Equatable, Sendable {
         ]
         if usesAccount { args += ["--settings", ModelProvider.claudeAccountSettings] }
         if let resume { args += ["--resume", resume] }
-        args += ["--", prompt]
+        args += streamInput ? ["--input-format", "stream-json"] : ["--", prompt]
         return args
     }
 
@@ -315,6 +315,34 @@ public struct MacClaudeCommand: Equatable, Sendable {
         environment.merge(provider.claudeEnvironment(baseURL: baseURL, apiKey: apiKey, model: model,
                                                      modelLimits: modelLimits)) { _, value in value }
         return environment
+    }
+}
+
+/// A single Claude Code user message on stdin, terminated by a newline.
+public struct ClaudePromptImage: Sendable {
+    public let name: String
+    public let mimeType: String
+    public let data: Data
+
+    public init(name: String, mimeType: String, data: Data) {
+        self.name = name
+        self.mimeType = mimeType
+        self.data = data
+    }
+
+    public static func streamMessage(prompt: String, images: [Self]) throws -> Data {
+        var content: [[String: Any]] = [["type": "text", "text": prompt]]
+        for image in images {
+            content.append(["type": "text", "text": "Attached image: \(String(reflecting: image.name))"])
+            content.append(["type": "image", "source": [
+                "type": "base64", "media_type": image.mimeType, "data": image.data.base64EncodedString(),
+            ]])
+        }
+        var message = try JSONSerialization.data(withJSONObject: [
+            "type": "user", "message": ["role": "user", "content": content],
+        ])
+        message.append(0x0A)
+        return message
     }
 }
 

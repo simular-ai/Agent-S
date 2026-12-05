@@ -1122,7 +1122,7 @@ final class AgentSession: ObservableObject, Identifiable {
         runClaudeInApp(prompt, claude: claude, folder: folder, provider: command.provider,
                        accountProfile: usesAccount ? ClaudeAccount.profile(in: dataFolder) : nil,
                        memoryRoute: memoryRoute, legacyResume: legacyResume, verifyRoute: verifyRoute,
-                       resolveModelLimits: resolveModelLimits, prepare: { configDir, promptForModel, resume, limits, boxToken in
+                       resolveModelLimits: resolveModelLimits, prepare: { configDir, promptForModel, resume, limits, boxToken, _ in
             command.prompt = promptForModel
             command.resume = resume
             command.modelLimits = limits
@@ -1153,7 +1153,8 @@ final class AgentSession: ObservableObject, Identifiable {
                        accountProfile: usesAccount ? ClaudeAccount.profile(in: dataFolder) : nil,
                        workingDirectory: usesAccount ? nil : FileManager.default.homeDirectoryForCurrentUser,
                        memoryRoute: memoryRoute, legacyResume: legacyResume, verifyRoute: verifyRoute,
-                       resolveModelLimits: resolveModelLimits, prepare: { configDir, promptForModel, resume, limits, _ in
+                       resolveModelLimits: resolveModelLimits, includeImages: usesAccount,
+                       prepare: { configDir, promptForModel, resume, limits, _, streamInput in
             command.prompt = promptForModel
             command.resume = resume
             command.modelLimits = limits
@@ -1163,7 +1164,7 @@ final class AgentSession: ObservableObject, Identifiable {
             environment["AGENT_S_TURN"] = self.turn
             self.claudeMacTool = HarnessMacCommand()
             let mcpConfig = try ApprovalServer.claudeToolConfig(port: approvalPort)
-            return (command.arguments(mcpConfig: mcpConfig), environment)
+            return (command.arguments(mcpConfig: mcpConfig, streamInput: streamInput), environment)
         }, toolsAllowed: { tools in tools.allSatisfy { $0 == MacAgent.mcpCommandTool || $0 == "EndConversation" } },
            toolsRule: "This Mac agents may only use Agent S's approved tools")
     }
@@ -1407,7 +1408,8 @@ final class AgentSession: ObservableObject, Identifiable {
                                 memoryRoute: AgentMemoryRoute?, legacyResume: String?,
                                 verifyRoute: ((AgentMemoryRoute) async -> AgentMemoryRoute)? = nil,
                                 resolveModelLimits: (() async -> ModelTokenLimits?)? = nil,
-                                prepare: @escaping (URL, String, String?, ModelTokenLimits?, String?) throws -> ([String], [String: String]),
+                                includeImages: Bool = false,
+                                prepare: @escaping (URL, String, String?, ModelTokenLimits?, String?, Bool) throws -> ([String], [String: String]),
                                 toolsAllowed: @escaping @Sendable ([String]) -> Bool, toolsRule: String) {
         let item = beginTurnMessage(prompt, memoryRoute: memoryRoute)
         isRunning = true
@@ -1425,6 +1427,7 @@ final class AgentSession: ObservableObject, Identifiable {
             let resume = resumeOnRoute(activeMemoryRoute, legacy: legacyResume)
             startClaudeInApp(modelPrompt(for: item), resume: resume, claude: claude, folder: folder,
                              accountProfile: accountProfile, workingDirectory: workingDirectory, modelLimits: limits, boxToken: boxToken, prepare: prepare,
+                             images: includeImages ? turnAttachments : nil,
                              toolsAllowed: toolsAllowed, toolsRule: toolsRule, turnID: turnID)
         }
         if box != nil || resolveModelLimits != nil || (verifyRoute != nil && memoryRoute != nil) {
@@ -1463,20 +1466,23 @@ final class AgentSession: ObservableObject, Identifiable {
 
     private func startClaudeInApp(_ prompt: String, resume: String?, claude: URL, folder: URL, accountProfile: URL?,
                                   workingDirectory: URL?, modelLimits: ModelTokenLimits?, boxToken: String?,
-                                  prepare: (URL, String, String?, ModelTokenLimits?, String?) throws -> ([String], [String: String]),
+                                  prepare: (URL, String, String?, ModelTokenLimits?, String?, Bool) throws -> ([String], [String: String]),
+                                  images attachments: ChatAttachments?,
                                   toolsAllowed: @escaping @Sendable ([String]) -> Bool, toolsRule: String, turnID: String) {
         let configDir = accountProfile ?? folder.appendingPathComponent("claude", isDirectory: true)
         let work = folder.appendingPathComponent("work", isDirectory: true)
         do {
             for dir in [configDir, work] { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
-            let (arguments, environment) = try prepare(configDir, prompt, resume, modelLimits, boxToken)
+            let images = try attachments?.claudeImages() ?? []
+            let input = images.isEmpty ? nil : try ClaudePromptImage.streamMessage(prompt: prompt, images: images)
+            let (arguments, environment) = try prepare(configDir, prompt, resume, modelLimits, boxToken, input != nil)
             let process = Process()
             process.executableURL = claude
             process.arguments = arguments
             process.environment = environment
             process.currentDirectoryURL = workingDirectory ?? work
             process.standardInput = FileHandle.nullDevice
-            let output = try TurnProcessOutput(starting: process) { [weak process] line in
+            let output = try TurnProcessOutput(starting: process, input: input) { [weak process] line in
                 // Defense in depth: if Claude Code ever starts with a tool it shouldn't have, stop
                 // before the model can use it.
                 if line.contains("\"subtype\":\"init\""),

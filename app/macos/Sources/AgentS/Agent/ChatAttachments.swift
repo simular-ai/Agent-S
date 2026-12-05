@@ -92,6 +92,26 @@ struct ChatAttachments {
         return CGImageDestinationFinalize(destination) ? data as Data : nil
     }
 
+    func claudeImages() throws -> [ClaudePromptImage] {
+        let formats: [UTType: String] = [.png: "image/png", .jpeg: "image/jpeg", .gif: "image/gif", .webP: "image/webp"]
+        return try files.compactMap { file in
+            guard let source = CGImageSourceCreateWithURL(file as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+                  let identifier = CGImageSourceGetType(source),
+                  let type = UTType(identifier as String), type.conforms(to: .image) else { return nil }
+            let name = file.lastPathComponent
+            let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            // Keep the original bytes when they fit the inline image limit after base64 encoding.
+            if let mimeType = formats[type], let size, size > 0, size <= 3_750_000,
+               CGImageSourceGetStatus(source) == .statusComplete {
+                return ClaudePromptImage(name: name, mimeType: mimeType, data: try Data(contentsOf: file))
+            }
+            guard let jpeg = Self.imagePreview(for: file, maximumPixelSize: 1568) else {
+                throw Failure(message: "Couldn’t read the image \(name).")
+            }
+            return ClaudePromptImage(name: name, mimeType: "image/jpeg", data: jpeg)
+        }
+    }
+
     /// Only staged files in formats accepted by DeepSeek are included in the model's image input.
     func deepSeekImages() throws -> [(index: Int, image: DeepSeekPromptImage)] {
         let formats: [UTType: String] = [
