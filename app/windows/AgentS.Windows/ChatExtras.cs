@@ -94,9 +94,7 @@ public sealed partial class MainWindow
     {
         Controls();
         _ = UpdateScreen();
-        if (turns.Values.Any(t => t.Owner.Target == ConversationTarget.Private)) return;
-        var waiting = followUps.FirstOrDefault(pair => pair.Key.Target == ConversationTarget.Private && conversations.Contains(pair.Key) && pair.Value.Items.Count > 0);
-        if (waiting.Key is { } owner) { waiting.Value.Paused = false; SendNext(owner); }
+        StartWaiting();
     }
 
     // ---- Status banner above the composer ---------------------------------------------------------

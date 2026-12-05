@@ -31,7 +31,7 @@ internal static class HarnessTests
 
         var codex = HarnessCommand.Build(PrivateHarness.Codex, "go", "t-1", "gemma4");
         check(codex.Contains("codex exec --json --oss --local-provider ollama") && codex.Contains("--dangerously-bypass-approvals-and-sandbox") &&
-              codex.Contains("'web_search=\"disabled\"'") && codex.Contains("> AGENTS.md"), "Codex runs --oss on Ollama with web search off");
+              codex.Contains("'web_search=\"disabled\"'") && codex.Contains("developer_instructions=") && !codex.Contains("> AGENTS.md"), "Codex runs --oss on Ollama with web search off");
         check(codex.IndexOf("--skip-git-repo-check", StringComparison.Ordinal) < codex.IndexOf("resume 't-1'", StringComparison.Ordinal),
             "Codex options come before resume");
 
@@ -58,7 +58,9 @@ internal static class HarnessTests
         catch (ArgumentException) { check(true, "Incompatible guest account is refused"); }
 
         var dsh = HarnessCommand.Build(PrivateHarness.DeepSeek, "go", null, "gemma4");
-        check(dsh.Contains("dsh --profile headless") && dsh.Contains("DSH_TELEMETRY_MODE=DISABLED"), "DeepSeek runs headless without telemetry");
+        check(dsh.Contains("dsh --profile headless") && dsh.Contains("DSH_TELEMETRY_MODE=DISABLED") &&
+              dsh.Contains("$AGENT_S_TURN_DIR/deepseek.patch.yml") && dsh.Contains("User task:\ngo"),
+            "DeepSeek runs headless with a per-turn patch and no telemetry");
         var patch = HarnessCommand.DeepSeekPatch("gemma4\"\n- id: evil !!js process.exit()");
         check(!patch.Contains("!!js") && !patch.Contains("\n- id: evil") && patch.Contains("model: \"gemma4-id:eviljsprocess.exit\""),
             "DeepSeek model id can't break out of its YAML scalar");

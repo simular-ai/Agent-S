@@ -1,0 +1,80 @@
+#!/bin/bash
+# Coordinate the shared desktop and Chromium across turns. Shell work never takes this lock.
+set -u
+umask 077
+state="$HOME/.local/state/agent-s/desktop"
+mkdir -p "$state" || exit 1
+turn="${AGENT_S_DESKTOP_TURN:-}"
+tool="${0##*/}"
+case "$tool" in
+  ui|web) set -- "$tool" "$@" ;;
+esac
+if [[ ${1:-} == release ]]; then
+  exec flock --close -w 2 "$state/lock" /usr/local/lib/sai/desktop-lease --locked release
+fi
+if [[ ${1:-} != --locked ]]; then
+  deadline=$((SECONDS + 60))
+  while (( SECONDS < deadline )); do
+    flock --close -w 2 -E 75 "$state/lock" /usr/local/lib/sai/desktop-lease --locked "$@"
+    result=$?
+    if (( result != 75 )); then exit "$result"; fi
+    sleep 0.2
+  done
+  echo "The shared desktop is busy. Try again." >&2
+  exit 1
+fi
+shift
+surface="${1:-}"
+shift
+if [[ $surface == ui && ${1:-} == release ]]; then surface=release; fi
+owner= expires=0 view= focus=
+if [[ -f "$state/reservation" ]]; then
+  read -r owner expires view focus < "$state/reservation" || true
+fi
+if [[ $surface == release ]]; then
+  if [[ -n $turn && $turn == "$owner" ]]; then : > "$state/reservation"; fi
+  exit 0
+fi
+case "$surface" in ui|web) ;; *) exit 2 ;; esac
+verb="${1:-}"
+if [[ -z $verb ]]; then
+  if [[ $surface == ui ]]; then verb=tree; else verb=snapshot; fi
+fi
+read -r now _ < /proc/uptime
+now=${now%%.*}
+if [[ -n $owner ]] && (( now < expires )); then
+  [[ $turn == "$owner" ]] || exit 75
+else
+  view=
+fi
+. /usr/local/lib/sai/agent-s-env.sh
+case "$surface:$verb" in
+  ui:click|ui:type|ui:key)
+    current=$(xdotool getactivewindow 2>/dev/null) || current=
+    if [[ -n $turn && ( $view != ui || -z $focus || $focus != "$current" ) ]]; then
+      echo "Desktop focus has changed or expired. Run ui tree or ui screenshot again." >&2
+      exit 1
+    fi
+    ;;
+  web:click|web:type|web:key|web:back|web:scroll)
+    if [[ -n $turn && $view != web ]]; then
+      echo "Your browser view has expired. Run web snapshot again and verify the page." >&2
+      exit 1
+    fi
+    ;;
+esac
+view= focus=
+/usr/bin/timeout --foreground --kill-after=2s 60s "/usr/local/lib/sai/$surface-action" "$@"
+result=$?
+if [[ -n $turn ]] && (( result == 0 )); then
+  case "$surface:$verb" in
+    ui:tree|ui:screenshot) view=ui; focus=$(xdotool getactivewindow 2>/dev/null) || focus= ;;
+    web:snapshot|web:read) view=web ;;
+  esac
+  read -r now _ < /proc/uptime
+  printf "%s %s %s %s\n" "$turn" "$((${now%%.*} + 20))" "$view" "$focus" > "$state/reservation"
+else
+  : > "$state/reservation"
+fi
+if (( result == 75 )); then exit 1; fi
+exit "$result"

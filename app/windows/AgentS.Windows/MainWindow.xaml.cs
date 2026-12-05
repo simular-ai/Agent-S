@@ -1578,6 +1578,7 @@ public sealed partial class MainWindow : Window
         var pendingPrivateStart = local ? privateScreenStart : null;
         var history = owner.Entries.Where(entry => entry.Role is "You" or "Agent").TakeLast(12)
             .Select(entry => new PrivateMessage(entry.Role == "You" ? "user" : "assistant", entry.Text)).ToArray();
+        if (local && !CanSharePrivateComputer(owner) && takeOver is not null) EndTakeOver();
         var current = new AgentTurn(owner);
         turns[owner] = current; Notice.IsOpen = false;
         var cancellation = current.Cancellation;
@@ -1893,14 +1894,14 @@ public sealed partial class MainWindow : Window
             : $"{harness.DisplayName()} · {(provider == ModelProvider.OpenRouter ? "OpenRouter · " : "")}{model}"; Change(status);
 
         using var screens = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var watching = WatchScreen(computer, screens.Token);
+        var watching = WatchScreen(owner, computer, screens.Token);
         var calls = new Dictionary<string, ChatEntry>();
         var resume = owner.HarnessSession(harness);
         bool started = false, reportedError = false, finished = false;
         var memory = BeginMemory(owner, message, TurnOf(owner)!.UserEntryId); timing.Mark("prompt");
         try
         {
-            await foreach (var raw in HarnessRunner.Run(harness, memory.Prompt, resume, runModel, provider, token))
+            await foreach (var raw in HarnessRunner.Run(harness, memory.Prompt, resume, runModel, provider, TurnId(owner), token))
             foreach (var item in memory.Consume(raw))
             {
                 timing.Observe(item);
@@ -1943,15 +1944,16 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>Refreshes the Private computer's screen while a harness works, so the person can watch.</summary>
-    private async Task WatchScreen(PrivateComputer computer, CancellationToken token)
+    private async Task WatchScreen(Conversation owner, PrivateComputer computer, CancellationToken token)
     {
         while (!token.IsCancellationRequested)
         {
             try
             {
                 await Task.Delay(2500, token);
+                if (selected != owner || !panelOpen || takeOver is not null) continue;
                 var png = await computer.Capture(token);
-                if (IsPrivate) await ShowPrivateScreen(png);
+                if (selected == owner && panelOpen) await ShowPrivateScreen(png);
             }
             catch (OperationCanceledException) { return; }
             catch (Exception) { /* A missed frame is fine; the next one follows. */ }
