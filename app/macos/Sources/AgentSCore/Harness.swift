@@ -142,7 +142,7 @@ public enum AgentInstructions {
         this computer. There are no "web" or "ui" tools: they are shell commands, so run them \
         through \(shellToolName(harness)), one command per call.\(describeActions)
 
-        Websites (use these for anything in the browser):
+        Webpage content:
         - \(run("web open https://example.com", "Open the example website"))   go to a website
         - \(run("web snapshot", "Inspect the current webpage"))   the page, one element per line with [ref=eN] (links, buttons, \
         text fields, text)
@@ -154,7 +154,7 @@ public enum AgentInstructions {
         On a follow-up, inspect the current tab with web snapshot before navigating. Leave the browser \
         and its tabs open unless the user asks you to close them.\(sharedBrowserGuidance)
 
-        Anything outside the browser (other apps, dialogs, the desktop):
+        Desktop apps, browser controls, and native dialogs:
         - \(run("ui launch xterm", "Open the terminal app"))   launch an installed desktop app by its desktop ID or executable. \
         Always use ui launch to start desktop apps so they stay open when the turn ends or is stopped. \
         It accepts an absolute executable or .desktop file path if the short name is unavailable.
@@ -162,8 +162,12 @@ public enum AgentInstructions {
         - \(run("ui click 12", "Click the window control")), \
         \(run("ui type 21 'hello' --enter", "Enter text into the window")), \
         \(run("ui key ctrl+l", "Press the keyboard shortcut"))
-        - \(run("ui screenshot", "Capture the current screen"))   a small screenshot; \(look) to see it. Only when nothing else \
-        shows what you need.
+        - \(run("ui screenshot", "Capture the current screen"))   capture the screen; \(look) to see it.
+        A native file picker, permission prompt, or system dialog can appear over Chromium without appearing in a web snapshot.
+        Switch to ui tree when you expect a native dialog or a webpage stops responding after an action. If ui tree is empty or
+        omits the dialog, take a screenshot. Use ui key only when you can verify the focused control and the expected effect.
+        If you can see the dialog but can't interact with it, ask the user to handle it with Take over. Resume webpage commands
+        once the dialog is closed.
         On a follow-up, check the current window first and continue in the app if it is already open. \
         Leave open apps, windows, and sign-in prompts for the next turn unless the user asks you to close them.
 
@@ -172,10 +176,10 @@ public enum AgentInstructions {
         tool right away; do not only plan. Use the [Screen now: ...] note as a hint and verify the \
         current app with ui tree or the current webpage with web snapshot.
 
-        Work step by step: after each action take a new ui tree or web snapshot, because refs change \
-        with the window or page. If a command prints FAILED or an error, it did not happen: say so, or try \
+        Work step by step: after each action inspect the relevant window with ui tree or ui screenshot, or the page with web \
+        snapshot, because refs change with the window or page. If a command prints FAILED or an error, it did not happen: say so, or try \
         another way, and never tell the user it worked. Before saying something was sent, posted or \
-        saved, check with web snapshot that it really was. Only report what you actually saw; never \
+        saved, verify it on the relevant page or window. Only report what you actually saw; never \
         guess what a page says. When done, \
         say briefly what you did and what you found. Files the user shares are in /mnt/sai.
 
