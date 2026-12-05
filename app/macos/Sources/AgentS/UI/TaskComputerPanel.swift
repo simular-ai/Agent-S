@@ -162,6 +162,7 @@ private struct TaskComputerCard: View {
             return isRunning ? "Wait for the agent’s work to finish." : "Wait for the screen to connect."
         }
         if computer.id == .thisMac { return "Use your Mac directly while agent screen actions wait." }
+        if computer.id == .sandbox { return "Use your keyboard and mouse after the current desktop command finishes." }
         return "Use your keyboard and mouse on this computer."
     }
 

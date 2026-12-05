@@ -801,6 +801,8 @@ final class AppModel: ObservableObject {
         let roomID: UUID
         var phase: Phase
         var macLock: FileHandle?
+        var sandboxInput: FileHandle?
+        var resumesWorkOnRelease = true
     }
 
     func hasActiveComputerTurn(_ computer: TaskComputerID) -> Bool {
@@ -832,13 +834,13 @@ final class AppModel: ObservableObject {
         guard groupComputerControl == nil, taskChats.selectedID == roomID,
               taskChats.rooms.first(where: { $0.id == roomID })?.computers.contains(where: { $0.id == computer.id }) == true
         else { return false }
-        if computer.id != .thisMac, hasActiveComputerTurn(computer.id) { return false }
         switch computer.id {
         case .thisMac: return true
-        case .sandbox: return phase == .ready && vm.machine != nil && !isSavingSandbox
+        case .sandbox: return phase == .ready && vm.machine != nil && guestIP != nil && !isSavingSandbox
         case let .sai(endpoint, machine):
-            return hasSaiKey(for: endpoint) && !machine.isEmpty && machine != SaiAPI.localMachine
-        case .box: return hasBoxKey(for: computer.config)
+            return !hasActiveComputerTurn(computer.id) && hasSaiKey(for: endpoint)
+                && !machine.isEmpty && machine != SaiAPI.localMachine
+        case .box: return !hasActiveComputerTurn(computer.id) && hasBoxKey(for: computer.config)
         }
     }
 
@@ -850,22 +852,39 @@ final class AppModel: ObservableObject {
         guard canTakeOverGroupComputer(computer, in: roomID) else { return }
         groupControlFailure = nil
         let mac = computer.id == .thisMac
-        let control = GroupComputerControl(computer: computer.id, roomID: roomID, phase: mac ? .waiting : .active)
+        let sandbox = computer.id == .sandbox
+        let control = GroupComputerControl(computer: computer.id, roomID: roomID, phase: mac || sandbox ? .waiting : .active)
         groupComputerControl = control
         if mac {
             for session in macSessions { session.setGroupMacTakeover(true) }
             groupMacControlRequest = Task { @MainActor [weak self] in await self?.takeMacScreen(control.id) }
+        } else if sandbox, let ip = guestIP {
+            Task { @MainActor [weak self] in await self?.takeSandboxScreen(control.id, on: ip) }
         }
         taskChats.advance()
     }
 
     func releaseGroupComputerControl(in roomID: UUID? = nil, resumeWork: Bool = true) {
-        guard let control = groupComputerControl, roomID == nil || roomID == control.roomID else { return }
+        guard var control = groupComputerControl, roomID == nil || roomID == control.roomID else { return }
+        if control.computer == .sandbox, control.sandboxInput != nil || control.phase == .releasing {
+            // Revoke user input now and keep agent dispatch gated until SSH confirms release.
+            let input = control.sandboxInput
+            control.phase = .releasing
+            control.resumesWorkOnRelease = control.resumesWorkOnRelease && resumeWork
+            control.sandboxInput = nil
+            groupComputerControl = control
+            try? input?.close()
+            return
+        }
         if groupBoxInputInFlight == control.id {
             // Reject any queued key or pointer events, then let the dispatched input settle.
             groupComputerControl?.phase = .releasing
             return
         }
+        finishGroupComputerControl(control, resumeWork: resumeWork)
+    }
+
+    private func finishGroupComputerControl(_ control: GroupComputerControl, resumeWork: Bool) {
         groupMacControlRequest?.cancel()
         groupMacControlRequest = nil
         try? control.macLock?.close()
@@ -902,6 +921,33 @@ final class AppModel: ObservableObject {
 
     private var macSessions: [AgentSession] {
         agents.filter { $0.config.privacy == .thisMac } + taskChats.activeSessions(using: .thisMac)
+    }
+
+    private func takeSandboxScreen(_ controlID: UUID, on ip: String) async {
+        guard groupComputerControl?.id == controlID else { return }
+        let input = Pipe()
+        do {
+            let (process, output) = try shell.stream(GuestTools.desktopTakeoverCommand, on: ip, standardInput: input)
+            groupComputerControl?.sandboxInput = input.fileHandleForWriting
+            for await line in output.lines {
+                if case .output(GuestTools.desktopTakeoverReady) = line,
+                   groupComputerControl?.id == controlID, groupComputerControl?.phase == .waiting {
+                    groupComputerControl?.phase = .active
+                }
+            }
+            _ = await output.completion()
+            withExtendedLifetime(process) {}
+        } catch {
+            NSLog("Agent S: sandbox takeover could not start: %@", error.localizedDescription)
+        }
+        guard let control = groupComputerControl, control.id == controlID else { return }
+        if control.phase == .waiting {
+            groupControlFailure = (control.roomID, "Couldn’t take over the sandbox. Try again.")
+        } else if control.phase == .active {
+            groupControlFailure = (control.roomID, "Sandbox control disconnected. Try taking over again.")
+        }
+        try? control.sandboxInput?.close()
+        finishGroupComputerControl(control, resumeWork: control.resumesWorkOnRelease)
     }
 
     private func takeMacScreen(_ controlID: UUID) async {
@@ -1457,6 +1503,7 @@ final class AppModel: ObservableObject {
         }
 
         isSavingSandbox = true
+        if groupComputerControl?.computer == .sandbox { releaseGroupComputerControl(resumeWork: false) }
         for (route, task) in accountSignIns where route.inSandbox { task.cancel() }
         taskChats.stopSandboxRuns()
         agents.filter { $0.config.usesLocalComputer }.forEach { $0.stop() }
@@ -1465,7 +1512,7 @@ final class AppModel: ObservableObject {
             // Let setup and active guest work finish before pausing the VM.
             let clock = ContinuousClock()
             let deadline = clock.now.advanced(by: .seconds(5))
-            while sandboxIsBusyForSave {
+            while sandboxIsBusyForSave || groupComputerControl?.computer == .sandbox {
                 guard clock.now < deadline else { throw SandboxSaveFailure.stillBusy }
                 try await Task.sleep(for: .milliseconds(100))
             }
@@ -3148,6 +3195,7 @@ final class AppModel: ObservableObject {
             if vm.machine == nil { sandboxTurns.removeAll() }
             phase = .failed(message)
         }
+        if groupComputerControl?.computer == .sandbox { releaseGroupComputerControl() }
         cancelSandboxStartup()
         sandboxCanCheckpoint = false
         sandboxNeedsFullToolInstall = false

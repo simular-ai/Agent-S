@@ -10,6 +10,8 @@ public enum GuestTools {
     public static let uiScriptPath = "/usr/local/lib/sai/ui.ts"
     static let desktopLeasePath = "/usr/local/lib/sai/desktop-lease"
     static let desktopLauncherPath = "/usr/local/lib/sai/launch-desktop-app"
+    public static let desktopTakeoverCommand = "\(desktopLeasePath) --takeover"
+    public static let desktopTakeoverReady = "AGENT_S_DESKTOP_TAKEOVER_READY"
 
     /// `/usr/local/bin/ui`: sets up the display and accessibility bus, then runs a verb.
     public static let ui = #"""
@@ -84,12 +86,42 @@ umask 077
 state="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/agent-s-desktop"
 mkdir -p "$state" || exit 1
 turn="${AGENT_S_DESKTOP_TURN:-}"
+if [[ ${1:-} == --takeover ]]; then
+  exec flock --close -w 1 "$state/takeover" "$0" --wait-for-desktop
+fi
+if [[ ${1:-} == --wait-for-desktop ]]; then
+  # Reserve the next handoff and let any command already on the desktop finish.
+  deadline=$((SECONDS + 50))
+  while (( SECONDS < deadline )); do
+    # Readability here means the host released or disconnected before we got the screen.
+    if read -r -t 0; then exit 0; fi
+    flock --close -w 0.1 -E 75 "$state/lock" "$0" --locked takeover-ready
+    result=$?
+    if (( result == 0 )); then
+      printf '%s\n' '\#(desktopTakeoverReady)'
+      # The SSH connection owns the takeover. Closing stdin releases it without a cleanup file.
+      read -r _ || :
+      exit 0
+    fi
+    if (( result != 75 )); then exit "$result"; fi
+  done
+  exit 1
+fi
+
+check_takeover() {
+  if ! flock -s -n "$state/takeover" true; then
+    echo 'The user is taking over the sandbox desktop. Wait for them to release control, then inspect it again.' >&2
+    exit 1
+  fi
+}
+
 if [[ ${1:-} == release ]]; then
   exec flock --close -w 2 "$state/lock" "$0" --locked release
 fi
 if [[ ${1:-} != --locked ]]; then
   deadline=$((SECONDS + 45))
   while (( SECONDS < deadline )); do
+    check_takeover
     flock --close -w 5 -E 75 "$state/lock" "$0" --locked "$@"
     result=$?
     if (( result != 75 )); then exit "$result"; fi
@@ -101,11 +133,17 @@ fi
 shift
 verb="${1:-tree}"
 
+if [[ $verb == takeover-ready ]]; then
+  # Refs and focus captured before user input can't authorize a later command.
+  : > "$state/lease"
+  exit $?
+fi
 read -r owner expires window 2>/dev/null < "$state/lease" || :
 if [[ $verb == release ]]; then
   if [[ -n $turn && $turn == "$owner" ]]; then : > "$state/lease"; fi
   exit 0
 fi
+check_takeover
 
 # Use monotonic time so a clock change cannot extend a desktop reservation.
 read -r now _ < /proc/uptime
