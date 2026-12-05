@@ -233,7 +233,7 @@ private struct ConversationWorkspace: View {
                                     createTask: { newGroupTask = $0 })
                                     .id(room.id)
                             } else {
-                                IndividualChatTasksSidebar(selectedTask: $selectedIndividualTask,
+                                IndividualChatTasksSidebar(agentID: model.agent.id, selectedTask: $selectedIndividualTask,
                                     createTask: { newIndividualTask = $0 })
                                     .id(model.agent.handoffConversationID)
                             }

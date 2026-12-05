@@ -4,14 +4,22 @@ import SwiftUI
 struct IndividualChatTasksSidebar: View {
     @EnvironmentObject private var agent: AgentSession
     @EnvironmentObject private var taskChats: TaskChats
+    @AppStorage private var readReceipts: ChatTaskReadReceipts
     @Binding var selectedTask: UUID?
     let createTask: (TaskChatMessage) -> Void
+
+    init(agentID: UUID, selectedTask: Binding<UUID?>, createTask: @escaping (TaskChatMessage) -> Void) {
+        _selectedTask = selectedTask
+        self.createTask = createTask
+        _readReceipts = AppStorage(wrappedValue: ChatTaskReadReceipts(), "individualTaskReadReplies.\(agentID)")
+    }
 
     var body: some View {
         let transcript = IndividualTaskTranscript(agent)
         let index = agent.individualTaskIndex
         let activeTask = transcript.activeRequestID.flatMap(index.taskID(forRequest:))
         ChatTasksView(messages: transcript.messages, index: index, selectedTask: $selectedTask,
+            readReceipts: $readReceipts,
             isRecognizing: agent.isRecognizingIndividualTasks,
             revealSource: { id in
                 if let source = transcript.sourceIDs[id] { agent.revealChatItem(source) }
