@@ -5,8 +5,8 @@ namespace AgentS.Windows;
 public sealed partial class MainWindow
 {
     /// <summary>
-    /// One agent's running turn. Agents work at the same time. This PC agents run in parallel, each asking before
-    /// every action; a Private computer, Box or Sai session runs one turn at a time, and a message for it waits in its queue.
+    /// One agent's running turn. Private WSL harnesses and This PC agents can run alongside other agents.
+    /// A legacy Private turn needs the whole computer, and each Box or Sai computer runs one turn at a time.
     /// </summary>
     private sealed class AgentTurn(Conversation owner)
     {
@@ -35,17 +35,30 @@ public sealed partial class MainWindow
     /// <summary>Prefixes the running turn's streamed entries for <paramref name="owner"/>.</summary>
     private string TurnId(Conversation owner) => TurnOf(owner)?.Id ?? "";
 
-    /// <summary>Which lane an agent works in: turns in the same lane take turns. Each This PC agent has its own lane.</summary>
+    private static bool CanSharePrivateComputer(Conversation owner) =>
+        HarnessRunner.Supported && owner.Harness is { } harness && harness.RunsInComputer();
+
+    /// <summary>Which remote computer or local agent owns the turn.</summary>
     private static string ComputerKey(Conversation owner) => owner.Target switch
     {
-        ConversationTarget.Private => "private",
+        ConversationTarget.Private => "private:" + owner.Id,
         ConversationTarget.ThisPc => "pc:" + owner.Id,
         ConversationTarget.Box => "box:" + (owner.BoxName ?? "").Trim().ToLowerInvariant(),
         _ => "sai:" + owner.ComputerId,
     };
 
     /// <summary>The turn using <paramref name="owner"/>'s computer (its own or another agent's), if any.</summary>
-    private AgentTurn? Blocking(Conversation owner) => turns.Values.FirstOrDefault(t => ComputerKey(t.Owner) == ComputerKey(owner));
+    private AgentTurn? Blocking(Conversation owner)
+    {
+        if (TurnOf(owner) is { } current) return current;
+        if (owner.Target == ConversationTarget.Private)
+        {
+            bool canShare = CanSharePrivateComputer(owner);
+            return turns.Values.FirstOrDefault(t => t.Owner.Target == ConversationTarget.Private &&
+                (!canShare || !CanSharePrivateComputer(t.Owner)));
+        }
+        return turns.Values.FirstOrDefault(t => ComputerKey(t.Owner) == ComputerKey(owner));
+    }
 
     /// <summary>The running This PC turn of the agent with <paramref name="agentId"/>, if any.</summary>
     private AgentTurn? PcTurnOf(string agentId) => turns.Values.FirstOrDefault(t => t.Owner.Target == ConversationTarget.ThisPc && t.Owner.Id == agentId);

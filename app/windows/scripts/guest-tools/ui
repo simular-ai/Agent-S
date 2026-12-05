@@ -16,15 +16,16 @@ dbus-send --session --dest=org.a11y.Bus /org/a11y/bus org.freedesktop.DBus.Prope
 case "$1" in
   open)
     shift
-    exec web open "$@"
+    exec /usr/local/lib/sai/web-action open "$@"
     ;;
   key)
     shift
     xdotool key "$@" && echo "Pressed $*."
     ;;
   screenshot)
-    mkdir -p "$HOME/work"
-    scrot -o -t 50 "$HOME/work/screen.png" && echo "$HOME/work/screen-thumb.png"
+    capture="${AGENT_S_TURN_DIR:-$HOME/work}"
+    mkdir -p "$capture" || exit 1
+    scrot -o -t 50 "$capture/screen.png" && echo "$capture/screen-thumb.png"
     ;;
   *)
     # `simulang run` would take --flags as its own; hand them to the script as plain words.
