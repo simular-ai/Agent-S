@@ -7,24 +7,52 @@ import protocol Markdown.Markup
 import SwiftMarkdownView
 import SwiftUI
 
+struct ChatMentionFormatting: Equatable {
+    let members: [TaskChatMember]
+    let reservedHandles: Set<String>
+
+    func ranges(in text: String) -> [Range<String.Index>] {
+        TaskChatRouting.mentionRanges(in: text, members: members, reservedHandles: reservedHandles)
+    }
+}
+
 struct ChatMarkdown: View {
     let markdown: String
-    var mentionRanges: ((String) -> [Range<String.Index>])? = nil
+    var mentionFormatting: ChatMentionFormatting? = nil
 
     var body: some View {
-        let blocks = MarkdownContent(parsing: markdown).blocks.map { $0.forChat(mentionRanges: mentionRanges) }
-        if Self.containsRawHTML(markdown) || (blocks.isEmpty && !markdown.isEmpty) {
-            Text(fallbackText).textSelection(.enabled)
+        let content = preparedContent()
+        if let fallback = content.fallback {
+            Text(fallback).textSelection(.enabled)
         } else {
-            formattedReply(blocks)
+            formattedReply(content)
         }
+    }
+
+    private func preparedContent() -> PreparedContent {
+        let key = markdown as NSString
+        if let cached = Self.cache.object(forKey: key), cached.mentionFormatting == mentionFormatting {
+            return cached
+        }
+
+        let content: PreparedContent
+        // SwiftMarkdownView omits raw HTML nodes, which can include reply text in a block.
+        let blocks = Self.containsRawHTML(markdown) ? [] : MarkdownContent(parsing: markdown).blocks
+        if blocks.isEmpty && !markdown.isEmpty {
+            content = PreparedContent(mentionFormatting: mentionFormatting, fallback: fallbackText)
+        } else {
+            let formatted = blocks.map { $0.forChat(mentionRanges: mentionFormatting?.ranges(in:)) }
+            content = PreparedContent(mentionFormatting: mentionFormatting, blocks: formatted)
+        }
+        Self.cache.setObject(content, forKey: key, cost: markdown.utf8.count)
+        return content
     }
 
     private var fallbackText: AttributedString {
         var content = (try? AttributedString(markdown: markdown,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(markdown)
-        if let mentionRanges {
-            for mention in mentionRanges(String(content.characters)) {
+        if let mentionFormatting {
+            for mention in mentionFormatting.ranges(in: String(content.characters)) {
                 guard let range = Range(mention, in: content) else { continue }
                 for run in Array(content[range].runs) where run.link == nil && run.inlinePresentationIntent?.contains(.code) != true {
                     var style = run.inlinePresentationIntent ?? []
@@ -37,12 +65,14 @@ struct ChatMarkdown: View {
         return ChatURLDetector.normalizingFileLinks(in: linked)
     }
 
-    private func formattedReply(_ blocks: [MarkdownBlock]) -> some View {
-        let codeBlocks = blocks.flatMap(\.codeBlocks)
+    private func formattedReply(_ content: PreparedContent) -> some View {
+        let codeBlocks = content.codeBlocks
 
         return VStack(alignment: .leading, spacing: 4) {
-            MarkdownSelectableText(MarkdownContent(blocks: blocks), theme: Self.theme)
-                .markdownImagePolicy(.bundleOnly)
+            ReplyLayout(content: content) {
+                MarkdownSelectableText(content.markdown, theme: Self.theme)
+                    .markdownImagePolicy(.bundleOnly)
+            }
 
             if !codeBlocks.isEmpty {
                 HStack {
@@ -85,6 +115,54 @@ struct ChatMarkdown: View {
     private func copy(_ code: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(code, forType: .string)
+    }
+
+    private static let cache: NSCache<NSString, PreparedContent> = {
+        let cache = NSCache<NSString, PreparedContent>()
+        cache.countLimit = 128
+        cache.totalCostLimit = 2 * 1024 * 1024
+        return cache
+    }()
+
+    private final class PreparedContent {
+        let mentionFormatting: ChatMentionFormatting?
+        let fallback: AttributedString?
+        let markdown: MarkdownContent
+        let codeBlocks: [(language: String?, code: String)]
+        // A reply can be shown at different widths in the transcript and the task sidebar.
+        var heights: [(width: CGFloat, height: CGFloat)] = []
+
+        init(mentionFormatting: ChatMentionFormatting?, fallback: AttributedString? = nil, blocks: [MarkdownBlock] = []) {
+            self.mentionFormatting = mentionFormatting
+            self.fallback = fallback
+            markdown = MarkdownContent(blocks: blocks)
+            codeBlocks = blocks.flatMap(\.codeBlocks)
+        }
+    }
+
+    // The selectable renderer measures the full document on each width change. Its height only
+    // depends on the formatted content and width because chat has no asynchronously loaded media.
+    private struct ReplyLayout: Layout {
+        let content: PreparedContent
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            guard let reply = subviews.first else { return .zero }
+            guard let width = proposal.width, width.isFinite, width > 0 else {
+                return reply.sizeThatFits(proposal)
+            }
+            if let cached = content.heights.first(where: { $0.width == width }) {
+                return CGSize(width: width, height: cached.height)
+            }
+            let size = reply.sizeThatFits(ProposedViewSize(width: width, height: nil))
+            if content.heights.count == 4 { content.heights.removeFirst() }
+            content.heights.append((width, size.height))
+            return size
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            subviews.first?.place(at: bounds.origin, anchor: .topLeading,
+                                  proposal: ProposedViewSize(width: bounds.width, height: nil))
+        }
     }
 
     private static let theme = MarkdownTextTheme(
