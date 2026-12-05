@@ -37,8 +37,8 @@ def run_agent_s(task, max_steps=15, enable_reflection=True, enable_local_env=Fal
             "error": "agent_s executable not found"
         }
 
-    # Main model (claude-sonnet-4-5 was retired on 2026-11-30)
-    model = os.environ.get("AGENT_S_MODEL", "claude-sonnet-5-5")
+    # Main model; override with AGENT_S_MODEL
+    model = os.environ.get("AGENT_S_MODEL", "claude-sonnet-4-6")
 
     # Build base command
     cmd = [

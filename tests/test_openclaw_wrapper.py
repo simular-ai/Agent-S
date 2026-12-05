@@ -30,7 +30,7 @@ class TestOpenClawWrapper(unittest.TestCase):
 
     def test_default_model_is_not_retired(self):
         # claude-sonnet-4-5 was retired on 2026-11-30.
-        self.assertEqual(self._run_and_get_model({}), "claude-sonnet-5-5")
+        self.assertEqual(self._run_and_get_model({}), "claude-sonnet-4-6")
 
     def test_model_can_be_overridden_from_env(self):
         model = self._run_and_get_model({"AGENT_S_MODEL": "claude-haiku-4-5"})
