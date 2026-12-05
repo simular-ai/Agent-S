@@ -6,6 +6,28 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Agent S</title>
         <item>
+            <title>0.3.15</title>
+            <pubDate>Sat, 05 Dec 2026 14:31:17 -0800</pubDate>
+            <sparkle:version>13</sparkle:version>
+            <sparkle:shortVersionString>0.3.15</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[## macOS
+
+- Take over the private sandbox during an active group chat run. Release control to let the agent resume using the desktop.
+- Claude on This Mac can inspect attached images directly, and automatically selected responders launch correctly in group chats.
+- Steer an active group agent from the floating panel and see whether the message was delivered. Retry steering messages that were not confirmed.
+- See unread replies in the Tasks sidebar. Long chats render faster, and task suggestions are generated in the background.
+- Use the shared Chromium sign-in from sandbox browser tasks. The agent switches to desktop controls for native browser popups.
+
+## Windows
+
+- Run multiple turns concurrently on the Private sandbox.
+- Chat scrolls to new messages more reliably.
+]]></description>
+            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.15/Agent-S-macOS-0.3.15-arm64.dmg" length="188189988" type="application/octet-stream" sparkle:edSignature="sG0laDIR6rcmmvzqPyJc/1oJZQBk45IENEUVOQ7/mAFYbEjLl5/C1quXUqg1KfS0ropOIP7elYIhD6Fj23/QDg=="/>
+        </item>
+        <item>
             <title>0.3.14</title>
             <pubDate>Fri, 04 Dec 2026 00:14:08 -0800</pubDate>
             <sparkle:version>12</sparkle:version>
@@ -61,6 +83,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: lkVQgqnooMNOzdUpJrrQfn9vLTTZrMz+YMxdmNw+oKcjWns9JoAYXk4KlRq3Y5MCVVCLIDuPNOlqvnzkN20aCw==
-length: 4623
+edSignature: 81kPufIv/F24GK/lTeLo4ZJHLIDlg1W4FKlHAc7vbBWKdvJGCcZ5im3uJqYO4o6Z+1Dt9V4i+yLjTRKvhzGNDg==
+length: 6178
 -->
