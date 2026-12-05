@@ -8,6 +8,28 @@ import FoundationModels
 private typealias Recognition = GroupChatTaskRecognition
 
 struct GroupChatTasksTests {
+    @Test func tracksCompletedRepliesIndividuallyAcrossReloads() {
+        let author = TaskChatMessage.Author.bot(id: UUID(), name: "Codex", avatarColor: nil, avatarImage: nil)
+        let request = TaskChatMessage(author: .user, text: "Check the release")
+        let notice = TaskChatMessage(author: .notice, text: "Agent stopped")
+        let reply = TaskChatMessage(author: author, text: "Build passed", transcriptOrder: 2)
+        let lateReply = TaskChatMessage(author: author, text: "Review passed", transcriptOrder: 1)
+        let partial = TaskChatMessage(id: lateReply.id, author: author, text: "Reviewing", isPartialReply: true)
+        var receipts = ChatTaskReadReceipts()
+        #expect(receipts.isUnread(reply))
+        #expect(!receipts.isUnread(request))
+        #expect(!receipts.isUnread(notice))
+        #expect(!receipts.isUnread(partial))
+        receipts.markRead([reply.id])
+
+        var reloaded = ChatTaskReadReceipts(rawValue: receipts.rawValue)
+        #expect(!reloaded.isUnread(reply))
+        #expect(reloaded.isUnread(lateReply))
+        reloaded.markRead([lateReply.id])
+        #expect(!reloaded.isUnread(lateReply))
+        #expect(!reloaded.isUnread(reply))
+    }
+
     @Test func decodesEarlierMessagesAndKeepsRepliesWithTheirRequest() throws {
         let original = TaskChatMessage(author: .user, text: "Fix the clipboard")
         let other = TaskChatMessage(author: .user, text: "Benchmark routing")

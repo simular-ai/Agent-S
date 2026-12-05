@@ -16,6 +16,31 @@ public struct GroupChatTask: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+public struct ChatTaskReadReceipts: RawRepresentable {
+    // Group replies can arrive out of order and be inserted earlier in the transcript.
+    private var replyIDs: Set<UUID>
+
+    public init() {
+        replyIDs = []
+    }
+
+    public init(rawValue: String) {
+        replyIDs = Set(rawValue.split(separator: ",").compactMap { UUID(uuidString: String($0)) })
+    }
+
+    public var rawValue: String {
+        replyIDs.map(\.uuidString).sorted().joined(separator: ",")
+    }
+
+    public func isUnread(_ message: TaskChatMessage) -> Bool {
+        message.agentAuthorID != nil && message.isPartialReply != true && !replyIDs.contains(message.id)
+    }
+
+    public mutating func markRead(_ ids: Set<UUID>) {
+        replyIDs.formUnion(ids)
+    }
+}
+
 public struct GroupChatTaskIndex: Codable, Sendable {
     public struct Parent: Codable, Equatable, Sendable {
         public let messageID: UUID

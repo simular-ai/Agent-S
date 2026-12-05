@@ -5,14 +5,24 @@ import SwiftUI
 
 struct GroupChatTasksSidebar: View {
     @EnvironmentObject private var taskChats: TaskChats
+    @AppStorage private var readReceipts: ChatTaskReadReceipts
     let room: TaskChatRoom
     @Binding var selectedTask: UUID?
     let revealSource: (UUID) -> Void
     let createTask: (TaskChatMessage) -> Void
 
+    init(room: TaskChatRoom, selectedTask: Binding<UUID?>,
+         revealSource: @escaping (UUID) -> Void, createTask: @escaping (TaskChatMessage) -> Void) {
+        self.room = room
+        _selectedTask = selectedTask
+        self.revealSource = revealSource
+        self.createTask = createTask
+        _readReceipts = AppStorage(wrappedValue: ChatTaskReadReceipts(), "groupTaskReadReplies.\(room.id)")
+    }
+
     var body: some View {
         ChatTasksView(messages: room.messages, index: room.taskIndex ?? GroupChatTaskIndex(),
-            selectedTask: $selectedTask,
+            selectedTask: $selectedTask, readReceipts: $readReceipts,
             isRecognizing: taskChats.recognizingTasksIn.contains(room.id), error: taskChats.error, showsGroupError: true,
             revealSource: revealSource, createTask: createTask,
             moveToTask: { taskChats.moveToTask($0, message: $1, in: room.id) },
@@ -27,9 +37,11 @@ struct GroupChatTasksSidebar: View {
 }
 
 struct ChatTasksView: View {
+    @Environment(\.scenePhase) private var scenePhase
     let messages: [TaskChatMessage]
     let index: GroupChatTaskIndex
     @Binding var selectedTask: UUID?
+    @Binding var readReceipts: ChatTaskReadReceipts
     let isRecognizing: Bool
     var error: String? = nil
     var showsGroupError = false
@@ -74,7 +86,7 @@ struct ChatTasksView: View {
     }
 
     private var taskList: some View {
-        let tasks = filteredTasks
+        let (tasks, unreadTasks) = taskListContents
         return VStack(spacing: 0) {
             HStack {
                 TextField("Search tasks", text: $query)
@@ -108,7 +120,7 @@ struct ChatTasksView: View {
                             .frame(maxWidth: .infinity)
                     }
                     ForEach(tasks) { task in
-                        taskRow(task)
+                        taskRow(task, isUnread: unreadTasks.contains(task.id))
                     }
                 }
                 .padding(20)
@@ -118,19 +130,21 @@ struct ChatTasksView: View {
         }
     }
 
-    private var filteredTasks: [GroupChatTask] {
+    private var taskListContents: (tasks: [GroupChatTask], unread: Set<UUID>) {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
         var latest: [UUID: Int] = [:]
         var matches = Set<UUID>()
+        var unread = Set<UUID>()
         for (position, message) in self.messages.enumerated() {
             guard let taskID = index.taskID(for: message) else { continue }
             latest[taskID] = position
+            if readReceipts.isUnread(message) { unread.insert(taskID) }
             if !search.isEmpty, message.text.localizedCaseInsensitiveContains(search)
                 || (message.attachmentNames ?? []).contains(where: { $0.localizedCaseInsensitiveContains(search) }) {
                 matches.insert(taskID)
             }
         }
-        return index.tasks.filter { task in
+        let tasks = index.tasks.filter { task in
             (statusFilter == nil || statusFilter == taskStatus(task))
                 && (search.isEmpty || task.title.localizedCaseInsensitiveContains(search) || matches.contains(task.id))
         }.sorted {
@@ -138,9 +152,10 @@ struct ChatTasksView: View {
             let right = latest[$1.id, default: -1]
             return left == right ? $0.id.uuidString < $1.id.uuidString : left > right
         }
+        return (tasks, unread)
     }
 
-    private func taskRow(_ task: GroupChatTask) -> some View {
+    private func taskRow(_ task: GroupChatTask, isUnread: Bool) -> some View {
         let status = taskStatus(task)
         let shape = RoundedRectangle(cornerRadius: 9)
         return Button {
@@ -148,7 +163,9 @@ struct ChatTasksView: View {
         } label: {
             HStack(spacing: 10) {
                 SwiftUI.Image(systemName: status.symbol).foregroundStyle(status == .done ? Color.green : Color.accentColor)
-                SwiftUI.Text(verbatim: task.title).font(.callout.weight(.semibold))
+                Circle().fill(isUnread ? Color.accentColor : Color.clear).frame(width: 6, height: 6)
+                    .accessibilityHidden(true)
+                SwiftUI.Text(verbatim: task.title).font(.callout.weight(isUnread ? .bold : .semibold))
                     .frame(maxWidth: .infinity, alignment: .leading)
                 SwiftUI.Text(status.label).font(.caption).foregroundStyle(.secondary)
                 SwiftUI.Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
@@ -159,6 +176,7 @@ struct ChatTasksView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityValue(isUnread ? SwiftUI.Text("Unread") : SwiftUI.Text(""))
         .modifier(ChatButtonHover(shape: AnyShape(shape)))
     }
 
@@ -270,6 +288,7 @@ struct ChatTasksView: View {
     private func conversation(_ messages: [TaskChatMessage], taskID: UUID, recentMessages: [TaskChatMessage]) -> some View {
         let messagesByID = Dictionary(self.messages.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let taskMessageIDs = Set(messages.map(\.id))
+        let unreadReplyIDs = scenePhase == .active ? Set(messages.lazy.filter(readReceipts.isUnread).map(\.id)) : []
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
@@ -319,6 +338,10 @@ struct ChatTasksView: View {
                 proxy.scrollTo(id, anchor: .top)
                 outputToReveal = nil
             }
+        }
+        .onChange(of: unreadReplyIDs, initial: true) { _, ids in
+            guard !ids.isEmpty else { return }
+            readReceipts.markRead(ids)
         }
     }
 
