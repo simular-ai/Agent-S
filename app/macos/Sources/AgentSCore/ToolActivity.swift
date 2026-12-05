@@ -311,7 +311,7 @@ public enum ToolActivity {
     }
 
     private static func browserTargetActivity(_ words: [String]) -> String? {
-        guard words.count >= 3 else { return nil }
+        guard words.count >= 3, !usesSharedBrowser(words) else { return nil }
         if let verb = browserVerb(words), ["open", "read"].contains(verb),
            let host = webHost(words[2]) {
             return verb == "open" ? "Open \(host)" : "Read \(host)"
@@ -388,7 +388,9 @@ public enum ToolActivity {
                 }
             }
         }
-        if let browser = browserVerb(words) { return computerTitle("browser_\(browser)") }
+        if let browser = browserVerb(words), let title = computerTitle("browser_\(browser)") {
+            return usesSharedBrowser(words) ? title + " · Shared browser" : title
+        }
         switch executable {
         case "cat", "/bin/cat":
             return words.dropFirst().contains { !$0.hasPrefix("-") && !$0.isEmpty } ? "Read a file" : nil
@@ -398,10 +400,19 @@ public enum ToolActivity {
         }
     }
 
+    private static func usesSharedBrowser(_ words: [String]) -> Bool {
+        (words.first == "web" || words.first == GuestTools.webPath) && words.dropFirst().first == "--visible"
+    }
+
     private static func browserVerb(_ words: [String]) -> String? {
-        guard words.count >= 2, words[0] == "web" || words[0] == GuestTools.webPath else { return nil }
-        switch words[1] {
-        case "open", "snapshot", "read", "click", "type", "key", "back", "scroll", "tabs": return words[1]
+        guard words.first == "web" || words.first == GuestTools.webPath else { return nil }
+        var arguments = words.dropFirst()
+        if usesSharedBrowser(words) {
+            arguments = arguments.dropFirst()
+            if arguments.first == "--tab" { arguments = arguments.dropFirst(2) }
+        }
+        switch arguments.first {
+        case "open", "snapshot", "read", "click", "type", "key", "back", "scroll", "tabs": return arguments.first
         default: return nil
         }
     }
@@ -410,6 +421,7 @@ public enum ToolActivity {
     private static func browserSequenceTitle(_ tokens: [ShellToken]) -> String? {
         let commands = tokens.split(omittingEmptySubsequences: false) { $0 == .then || $0 == .sequence }
         var actions: [String] = []
+        var shared = false
         for command in commands {
             if !actions.isEmpty, command.count == 2, command.first?.value == "sleep",
                let duration = command.last?.value.flatMap(Double.init), duration.isFinite, duration >= 0 {
@@ -424,9 +436,13 @@ public enum ToolActivity {
             let words = browser.compactMap(\.value)
             guard words.count == browser.count, let action = browserVerb(words) else { return nil }
             actions.append(action)
+            shared = shared || usesSharedBrowser(words)
         }
 
         guard let first = actions.first, let title = computerTitle("browser_\(first)") else { return nil }
+        if shared {
+            return (actions.count == 1 ? title : "Use the browser") + " · Shared browser"
+        }
         if actions.count == 1 { return title }
         switch actions {
         case ["click", "snapshot"]: return "Click and inspect the webpage"

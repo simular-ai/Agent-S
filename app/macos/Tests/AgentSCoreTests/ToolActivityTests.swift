@@ -37,6 +37,16 @@ struct ToolActivityTests {
         #expect(ToolActivity.title(tool: "Shell", summary: "ui launch --help") == "Run a terminal command")
     }
 
+    @Test func identifiesActionsInTheSharedBrowser() {
+        #expect(ToolActivity.activityTitle(tool: "Shell", summary: "Inspect",
+                                          detail: "web --visible --tab TAB_ID snapshot") ==
+                "Inspect the webpage · Shared browser")
+        #expect(ToolActivity.title(tool: "Bash", summary: "web --visible tabs https://example.com") ==
+                "List browser tabs · Shared browser")
+        #expect(ToolActivity.title(tool: "Bash", summary: "web --visible --tab TAB_ID read | head") ==
+                "Read a webpage · Shared browser")
+    }
+
     @Test func describesBrowserActionsThroughWaitsAndOutputFilters() {
         #expect(ToolActivity.title(tool: "bash", summary: "Inspect",
                                    detail: "web snapshot | grep -n -E 'heading|button' | head -80") == "Inspect the webpage")

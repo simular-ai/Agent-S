@@ -108,10 +108,30 @@ public enum AgentInstructions {
         let describeActions = harness == .deepSeek || harness == .claudeCode
             ? "\n\nWhen a tool accepts a description, include one. \(actionDescription)"
             : ""
+        let sharedBrowserGuidance = sharedSandbox ? """
+
+        The web command normally uses your own background browser. When the user refers to an
+        open tab or an existing sign-in, use the shared visible Chromium browser. If the background
+        browser hits a sign-in wall during a task that calls for the user's account, automatically
+        try the shared browser before asking the user to sign in. Use the original site's URL for
+        this switch, even if the background browser redirected to a separate sign-in domain.
+        - \(run("web --visible tabs https://example.com", "Find the site's tabs in the shared browser"))
+        - \(run("web --visible open https://example.com", "Open the site in the shared browser"))
+        - \(run("web --visible --tab TAB_ID snapshot", "Inspect the selected shared browser tab"))
+        For "this tab" without a site, run web --visible tabs to find the open tabs. Use the tab
+        ID returned by the command in place of TAB_ID. Reuse a matching tab when it clearly fits
+        the request. If there is no matching tab and the task calls for the user's account, open a
+        new tab in the shared browser. When multiple tabs or accounts could fit, ask the user to
+        choose. Before acting for a named account, verify that the selected tab is using it.
+        Use the same --visible --tab TAB_ID prefix for read, click, type, key, back, and scroll,
+        including on follow-ups in that tab. Take a fresh snapshot on that tab before using refs.
+        Tell the user when you switch to their shared browser. If the desktop stays busy, say so.
+        If web can't connect to an already-open Chromium window, try the ui commands on the
+        shared desktop. If the shared browser also needs a login, offer Take over on the visible
+        sign-in page. Run ui release when finished or before waiting for the user.
+        """ : ""
         let desktopGuidance = sharedSandbox ? """
 
-        The web command uses your own background browser. For websites that need the user's
-        interaction on the visible desktop, run ui open <url> and continue with the ui commands.
         The desktop is shared. Start with ui tree or ui screenshot before clicking, typing, or
         pressing keys. If control expired, inspect again. Run ui release when finished with the
         desktop, before returning to background work, or before asking the user to take over.
@@ -132,7 +152,7 @@ public enum AgentInstructions {
         - \(run("web read", "Read the visible page text"))   the page's visible text, to read or summarize it
         - \(run("web scroll down", "Scroll down the webpage"))   see more of the page; also web back, web key Enter, web tabs
         On a follow-up, inspect the current tab with web snapshot before navigating. Leave the browser \
-        and its tabs open unless the user asks you to close them.
+        and its tabs open unless the user asks you to close them.\(sharedBrowserGuidance)
 
         Anything outside the browser (other apps, dialogs, the desktop):
         - \(run("ui launch xterm", "Open the terminal app"))   launch an installed desktop app by its desktop ID or executable. \
@@ -159,9 +179,10 @@ public enum AgentInstructions {
         guess what a page says. When done, \
         say briefly what you did and what you found. Files the user shares are in /mnt/sai.
 
-        Never ask the user to type a password or username in the chat. When a sign-in form needs \
-        credentials, click into its first field, then tell the user: "Use Take over to sign in. The \
-        Passwords menu in the Computer panel can help you find the login. Tell me when I can continue." and stop.\(desktopGuidance)
+        Never ask the user to type a password or username in the chat. If the task needs a fresh \
+        sign-in, leave the form open on the visible desktop and tell the user: "Use Take over to \
+        sign in. The Passwords menu in the Computer panel can help you find the login. Tell me \
+        when I can continue."\(desktopGuidance)
         """
     }
 }

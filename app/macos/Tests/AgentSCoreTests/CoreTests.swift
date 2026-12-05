@@ -378,6 +378,13 @@ struct GuestToolsTests {
         #expect(GuestTools.uiScript.contains("AccessibilitySnapshot.fromWindow"))
     }
 
+    @Test func sharedBrowserUsesTheDesktopLeaseAndExistingProfile() {
+        #expect(GuestTools.web.contains(#"exec /usr/local/lib/sai/desktop-lease browser "$@""#))
+        #expect(GuestTools.uiAction.contains(#"AGENT_S_BROWSER_AGENT= AGENT_S_BROWSER_VISIBLE=1 exec web "$@""#))
+        #expect(AgentInstructions.text(for: .codex).contains("web --visible --tab TAB_ID snapshot"))
+        #expect(!AgentInstructions.baseText(for: .codex, sharedSandbox: false).contains("web --visible"))
+    }
+
     @Test func webWaitsForTheBrowserWithoutKillingOrRestartingIt() {
         #expect(GuestTools.web.contains(#"systemctl --user start "$service""#))
         #expect(GuestTools.web.contains("if ! wait_for_browser"))

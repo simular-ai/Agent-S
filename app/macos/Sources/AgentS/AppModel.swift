@@ -3114,7 +3114,7 @@ final class AppModel: ObservableObject {
         return customModelProxy.token(for: clientID, baseURL: config.baseURL, model: config.model, apiKey: key)
     }
 
-    /// A hint about the shared desktop. Browser state belongs to the agent’s browser.
+    /// A hint about the app focused on the shared desktop.
     static func screenNow(shell: GuestShell, ip: String) async -> String? {
         let command = #"""
         pid=$(DISPLAY=:0 xdotool getactivewindow getwindowpid 2>/dev/null)
