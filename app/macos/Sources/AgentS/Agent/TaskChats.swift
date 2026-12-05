@@ -557,6 +557,33 @@ final class TaskChats: ObservableObject {
         advance()
     }
 
+    func steerFromMacPanel(_ text: String, in roomID: UUID, session: AgentSession,
+                           completion: @escaping (AgentSession.TaskSteeringResult) -> Void) -> Bool {
+        guard let current = currentRun(for: session), !current.stopRequested, current.run.taskID == roomID,
+              rooms.contains(where: { $0.id == roomID }) else { return false }
+        let parent = current.request.rootID
+        let isClone = current.run.cloneNumber != nil
+        let order = nextTranscriptOrder()
+        let sentAt = Date()
+        return session.steerTaskRun(text, fromPanel: true) { [weak self, weak session] result in
+            if result == .delivered, let self, let index = self.rooms.firstIndex(where: { $0.id == roomID }) {
+                var updated = self.rooms
+                let message = TaskChatMessage(author: .user, text: text, transcriptOrder: order,
+                                              isSteering: true, sentAt: sentAt)
+                updated[index].messages.insertInTranscript(message)
+                var taskIndex = updated[index].taskIndex ?? GroupChatTaskIndex()
+                taskIndex.recordFollowUp(to: .init(messageID: parent, requestID: parent), for: message.id)
+                updated[index].taskIndex = taskIndex
+                self.persistResult(updated)
+            }
+            completion(result)
+            if result == .delivered, isClone, let self, let session,
+               self.currentRun(for: session) == nil {
+                self.model?.finishTaskClone(session, in: roomID)
+            }
+        }
+    }
+
     private func finishSteering(_ requestID: UUID, parent: UUID, result: AgentSession.TaskSteeringResult) {
         guard let index = queue.firstIndex(where: { $0.id == requestID && $0.steering == .sending }) else { return }
         let request = queue[index]
@@ -931,7 +958,9 @@ final class TaskChats: ObservableObject {
         let request = current.request
         let active = current.run
         let canceled = current.stopRequested
-        if active.cloneNumber != nil { model?.finishTaskClone(session, in: request.taskID) }
+        if active.cloneNumber != nil, session.pendingPanelSteering == nil {
+            model?.finishTaskClone(session, in: request.taskID)
+        }
         model?.releaseTaskRunResources(session)
         running.removeAll { $0.run.session === session }
         if let index = rooms.firstIndex(where: { $0.id == request.taskID }) {

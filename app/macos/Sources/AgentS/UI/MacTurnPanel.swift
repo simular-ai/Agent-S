@@ -14,7 +14,7 @@ final class MacTurnPanelController: NSObject, NSWindowDelegate {
         let session: AgentSession
         let groupName: String?
         let open: () -> Void
-        let send: (String) -> Bool
+        let send: (String, @escaping (AgentSession.TaskSteeringResult) -> Void) -> Bool
         let stop: () -> Void
 
         var id: UUID { session.id }
@@ -49,8 +49,10 @@ final class MacTurnPanelController: NSObject, NSWindowDelegate {
                     guard let entry = self.state.entries.first(where: { $0.id == id }) else { return }
                     let isGroup = entry.groupName != nil
                     let hasDraft = self.state.drafts[id]?.isEmpty == false
-                    if self.state.selectedID == id, hasDraft || (self.state.isKey && !isGroup) {
-                        self.manualSessionID = id
+                    let isSelected = self.state.selectedID == id
+                    let keepsDraft = hasDraft && (isSelected || isGroup)
+                    if keepsDraft || (isSelected && self.state.isKey && !isGroup) {
+                        if isSelected { self.manualSessionID = id }
                         return
                     }
                     let wasVisible = self.panel?.isVisible == true
@@ -90,6 +92,7 @@ final class MacTurnPanelController: NSObject, NSWindowDelegate {
         if manualSessionID == id { manualSessionID = nil }
         state.entries.removeAll { $0.id == id }
         state.approvals[id] = nil
+        state.sendErrors[id] = nil
         if discardDraft { state.drafts[id] = nil }
         if state.selectedID == id { state.selectedID = state.entries.last?.id }
         if state.entries.isEmpty { panel?.orderOut(nil) }
@@ -167,6 +170,7 @@ private final class MacTurnPanelState: ObservableObject {
     @Published var approvals: [UUID: Set<String>] = [:]
     @Published var isKey = false
     @Published var drafts: [UUID: String] = [:]
+    @Published var sendErrors: [UUID: String] = [:]
 }
 
 private struct MacTurnPanelContent: View {
@@ -190,7 +194,13 @@ private struct MacTurnPanelContent: View {
             if let entry = state.entries.first(where: { $0.id == state.selectedID }) {
                 MacTurnPanelView(agent: entry.session, draft: Binding(
                     get: { state.drafts[entry.id, default: ""] },
-                    set: { state.drafts[entry.id] = $0.isEmpty ? nil : $0 }
+                    set: {
+                        state.drafts[entry.id] = $0.isEmpty ? nil : $0
+                        state.sendErrors[entry.id] = nil
+                    }
+                ), sendError: Binding(
+                    get: { state.sendErrors[entry.id] },
+                    set: { state.sendErrors[entry.id] = $0 }
                 ), isPanelKey: state.isKey, groupName: entry.groupName, showConversation: entry.open,
                                  onSubmit: entry.send, onStop: entry.stop)
                 .id(entry.id)
