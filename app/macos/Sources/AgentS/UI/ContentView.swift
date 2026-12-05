@@ -106,9 +106,7 @@ private struct ConversationWorkspace: View {
     }
 
     private func sidebarControls(_ selection: ChatSidebarTab?, group: Bool) -> ChatSidebarControls {
-        ChatSidebarControls(selection: selection, group: group, suggestions: group
-            ? groupRoom?.taskIndex?.suggestionCount ?? 0
-            : model.agent.individualTaskIndex.suggestionCount,
+        ChatSidebarControls(selection: selection, group: group,
             select: { tab in
                 if group { selectGroupTab(tab) }
                 else { selectAgentTab(tab) }
@@ -390,7 +388,6 @@ struct ChatSidebarControls: View {
     @EnvironmentObject private var model: AppModel
     let selection: ChatSidebarTab?
     let group: Bool
-    let suggestions: Int
     let select: (ChatSidebarTab) -> Void
 
     var body: some View {
@@ -405,8 +402,6 @@ struct ChatSidebarControls: View {
                         .overlay(alignment: .topTrailing) {
                             if tab == .computer && !group {
                                 statusDot(dot)
-                            } else if tab == .tasks && suggestions > 0 {
-                                statusDot(.accentColor)
                             }
                         }
                         .contentShape(Circle())
@@ -414,7 +409,6 @@ struct ChatSidebarControls: View {
                 .buttonStyle(.plain)
                 .modifier(ChatButtonHover())
                 .accessibilityLabel(tab.rawValue)
-                .accessibilityValue(tab == .tasks && suggestions > 0 ? "\(suggestions) pending suggestions" : "")
                 .accessibilityAddTraits(selection == tab ? .isSelected : [])
                 .help(tab == .computer && !group ? "Computer · \(label)" : tab.rawValue)
             }

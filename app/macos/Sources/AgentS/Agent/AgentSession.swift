@@ -197,7 +197,6 @@ final class AgentSession: ObservableObject, Identifiable {
     @Published private(set) var items: [ChatItem] = []
     @Published private(set) var individualTaskIndex = GroupChatTaskIndex()
     @Published private(set) var isRecognizingIndividualTasks = false
-    private var pendingIndividualTaskRequests: Set<UUID> = []
     @Published private(set) var isRunning = false
     @Published private(set) var canSteer = false
     @Published private(set) var steeringFollowUpID: UUID?
@@ -612,7 +611,7 @@ final class AgentSession: ObservableObject, Identifiable {
         displayed.attachmentPreviews = turnAttachments?.imagePreviews()
         displayed.attachmentBatchID = turnAttachments.flatMap { UUID(uuidString: $0.folder.lastPathComponent) }
         items.append(displayed)
-        if !isTaskRun { enqueueIndividualTaskRecognition([IndividualTaskTranscript.messageID(for: item.id)]) }
+        if !isTaskRun { recognizeIndividualTaskHistory() }
         memoryTurn = nil
         activeMemoryRoute = memoryRoute
         activeMemorySessionInvalidated = false
@@ -1961,7 +1960,6 @@ final class AgentSession: ObservableObject, Identifiable {
         chatItemRequest = nil
         items = []
         individualTaskIndex = GroupChatTaskIndex()
-        pendingIndividualTaskRequests.removeAll()
         sessions = [:]
         sandboxSessions = [:]
         accountSessions = [:]
@@ -2110,42 +2108,25 @@ extension AgentSession {
     var activeIndividualTaskRequestID: String? { activeTurnItemID }
 
     func recognizeIndividualTaskHistory() {
-        let requests = items.filter { $0.kind == .user && $0.isSteering != true }
-        enqueueIndividualTaskRecognition(requests.map { IndividualTaskTranscript.messageID(for: $0.id) })
-    }
-
-    private func enqueueIndividualTaskRecognition(_ requests: [UUID]) {
-        pendingIndividualTaskRequests.formUnion(requests.filter { individualTaskIndex.decisions[$0] == nil })
-        guard !pendingIndividualTaskRequests.isEmpty, !isRecognizingIndividualTasks else { return }
+        guard !isRecognizingIndividualTasks else { return }
         isRecognizingIndividualTasks = true
-        Task { [weak self] in await self?.recognizeIndividualTasks() }
+        Task(priority: .utility) { [weak self] in await self?.recognizeIndividualTasks() }
     }
 
     private func recognizeIndividualTasks() async {
         defer { isRecognizingIndividualTasks = false }
-        while !pendingIndividualTaskRequests.isEmpty {
-            let transcript = IndividualTaskTranscript(self).messages
-            guard let position = transcript.firstIndex(where: { pendingIndividualTaskRequests.contains($0.id) }) else {
-                pendingIndividualTaskRequests.removeAll()
-                break
-            }
-            let message = transcript[position]
-            pendingIndividualTaskRequests.remove(message.id)
-            guard individualTaskIndex.decisions[message.id] == nil else { continue }
+        while let item = items.first(where: {
+            $0.kind == .user && $0.isSteering != true
+                && individualTaskIndex.decisions[IndividualTaskTranscript.messageID(for: $0.id)] == nil
+        }) {
             let conversation = handoffConversationID
-            let context = individualTaskIndex.recognitionContext(at: position, in: transcript)
-            let result = await recognizeChatTask(for: context, attachmentOnly: message.text.allSatisfy(\.isWhitespace))
+            let requestID = IndividualTaskTranscript.messageID(for: item.id)
+            let transcript = IndividualTaskTranscript(self).messages
+            guard let position = transcript.firstIndex(where: { $0.id == requestID }) else { return }
+            let result = await recognizeChatTask(at: position, in: transcript, index: individualTaskIndex)
             // A reset or a manual task assignment can happen while recognition is running.
-            guard conversation == handoffConversationID else { continue }
-            pendingIndividualTaskRequests.remove(message.id)
-            guard individualTaskIndex.decisions[message.id] == nil else { continue }
-            switch result {
-            case let .link(id), let .suggest(id):
-                guard individualTaskIndex.tasks.contains(where: { $0.id == id }) else { continue }
-            default:
-                break
-            }
-            individualTaskIndex.record(result, for: message.id)
+            guard conversation == handoffConversationID, individualTaskIndex.decisions[requestID] == nil else { continue }
+            individualTaskIndex.record(result, for: requestID)
             onChange?()
             await Task.yield()
         }
@@ -2163,8 +2144,7 @@ extension AgentSession {
     func moveIndividualMessage(to taskID: UUID?, message: TaskChatMessage) {
         guard taskID == nil || individualTaskIndex.tasks.contains(where: { $0.id == taskID }) else { return }
         let requestID = individualTaskIndex.requestID(for: message)
-        individualTaskIndex.setDecision(taskID.map(GroupChatTaskIndex.Decision.linked) ?? .conversation,
-                                        for: requestID)
+        individualTaskIndex.assign(to: taskID, requestID: requestID)
         onChange?()
     }
 

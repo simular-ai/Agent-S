@@ -26,11 +26,11 @@ struct GroupChatTasksTests {
         var index = GroupChatTaskIndex()
         let clipboard = index.create(title: "Clipboard", for: original.id)
         let benchmark = index.create(title: "Benchmark", for: other.id)
-        index.setDecision(.linked(clipboard), for: resumed.id)
+        index.record(.followUp(index.parent(for: legacy)), for: resumed.id)
         #expect(index.messages(for: clipboard, in: messages) == [original, legacy, resumed, continued, notice])
 
         // Moving a reply moves its actual dispatch, including sibling replies and notices.
-        index.setDecision(.linked(benchmark), for: index.requestID(for: continued))
+        index.assign(to: benchmark, requestID: index.requestID(for: continued))
         #expect(index.messages(for: clipboard, in: messages) == [original, legacy])
         #expect(index.messages(for: benchmark, in: messages) == [other, resumed, continued, notice])
         let stored = try JSONDecoder().decode(GroupChatTaskIndex.self, from: JSONEncoder().encode(index))
@@ -38,42 +38,140 @@ struct GroupChatTasksTests {
         #expect(TaskChatReply.quotedMessageID(for: continued) == original.id)
     }
 
-    @Test func suggestionsStayOutOfTaskUntilConfirmedAndCanBeDismissed() {
+    @Test func linksDirectlyToATaskAndPreservesExplicitRepliesAcrossReloads() throws {
+        let start = TaskChatMessage(author: .user, text: "Draft the release notes")
+        let author = TaskChatMessage.Author.bot(id: UUID(), name: "Codex", avatarColor: nil, avatarImage: nil)
+        let draft = TaskChatMessage(author: author, text: "Here are the release notes", requestMessageID: start.id)
+        let unrelated = TaskChatMessage(author: .user, text: "Review clipboard behavior")
+        let review = TaskChatMessage(author: author, text: "Clipboard review", requestMessageID: unrelated.id)
+        let edit = TaskChatMessage(author: .user, text: "Make the release notes shorter")
+        let revised = TaskChatMessage(author: author, text: "Shorter draft", requestMessageID: edit.id)
+        let quoted = TaskChatMessage(author: .user, text: "Use this", replyToMessageID: revised.id)
+        let transcript = [start, draft, unrelated, review, edit, revised, quoted]
         var index = GroupChatTaskIndex()
-        let seed = TaskChatMessage(author: .user, text: "Fix the clipboard")
-        let reply = TaskChatMessage(author: .user, text: "Merge it")
-        let task = index.create(title: "Clipboard", for: seed.id)
-        index.setDecision(.suggested(task), for: reply.id)
-        #expect(index.taskID(for: reply) == nil)
-        index.setDecision(.linked(task), for: reply.id)
-        #expect(index.taskID(for: reply) == task)
-        index.setDecision(.conversation, for: reply.id)
-        index.setDecision(.conversation, for: seed.id)
-        #expect(index.tasks.isEmpty)
-        #expect(index.decisions[reply.id] == .conversation)
+        index.record(.new("Release notes"), for: start.id)
+        index.record(.new("Clipboard"), for: unrelated.id)
+        let context = index.recognitionContext(at: 4, in: transcript)
+        let draftNumber = try #require(context.candidates.firstIndex { $0.taskID == start.id }) + 1
+        let result = try #require(Recognition.result(from: #"{"action":"link","task":\#(draftNumber)}"#, in: context))
+        index.record(result, for: edit.id)
+        let explicit = try #require(Recognition.immediateResult(for: index.recognitionContext(at: 6, in: transcript)))
+        index.record(explicit, for: quoted.id)
+        let reloaded = try JSONDecoder().decode(GroupChatTaskIndex.self, from: JSONEncoder().encode(index))
+        #expect(reloaded.decisions[edit.id] == .linked(start.id))
+        #expect(reloaded.parentMessageID(for: edit.id) == nil)
+        #expect(reloaded.parentMessageID(for: quoted.id) == revised.id)
+        #expect(reloaded.taskID(forRequest: quoted.id) == start.id)
+        #expect(reloaded.messages(for: start.id, in: transcript) == [start, draft, edit, revised, quoted])
+
+        var moved = reloaded
+        moved.assign(to: unrelated.id, requestID: start.id)
+        #expect(moved.taskID(for: edit) == start.id)
+        #expect(moved.taskID(for: quoted) == start.id)
     }
 
-    @Test func validatesSuggestionsAndGuardsAmbiguousShortReplies() {
-        let context = Recognition.Context(message: "merge it", candidates: [clipboard, routing], recentTask: clipboard.id)
-        #expect(Recognition.immediateResult(for: context) == .suggest(clipboard.id))
-        #expect(Recognition.result(from: #"{"action":"link","task":10}"#, in: context) == nil)
-        #expect(Recognition.result(from: #"{"action":"link","task":1}"#, in: context) == .suggest(clipboard.id))
-        #expect(Recognition.result(from: #"""
-            ```json
-            {"action":"suggest","task":1}
-            ```
-            """#, in: context) == .suggest(clipboard.id))
+    @Test func followsAnUnclassifiedParentAndHonorsManualMoves() {
+        let root = TaskChatMessage(author: .user, text: "Draft the release notes")
+        let child = TaskChatMessage(author: .user, text: "Keep it short")
+        var index = GroupChatTaskIndex()
+        index.record(.followUp(index.parent(for: root)), for: child.id)
+        #expect(index.taskID(for: child) == nil)
+        index.record(.new("Release notes"), for: root.id)
+        #expect(index.taskID(for: child) == root.id)
+
+        index.recordFollowUp(to: index.parent(for: child), for: root.id)
+        #expect(index.taskID(for: child) == root.id)
+        index.assign(to: nil, requestID: child.id)
+        index.recordFollowUp(to: index.parent(for: root), for: child.id)
+        index.record(.new("Late classification"), for: child.id)
+        #expect(index.taskID(for: child) == nil)
+        #expect(index.tasks.count == 1)
+    }
+
+    @Test func legacySuggestionsDecodeAsConversationMembership() throws {
+        let request = UUID()
+        let task = UUID()
+        let saved = Data(#"{"tasks":[],"decisions":["\#(request)",{"suggested":{"_0":"\#(task)"}}]}"#.utf8)
+        let index = try JSONDecoder().decode(GroupChatTaskIndex.self, from: saved)
+        #expect(index.taskID(forRequest: request) == nil)
+        #expect(index.decisions[request] == .suggested(task))
+    }
+
+    @Test func excludesRepliesDeliveredAfterTheMessageWasSent() {
+        let request = TaskChatMessage(author: .user, text: "Make a plan", sentAt: Date(timeIntervalSince1970: 1))
+        let author = TaskChatMessage.Author.bot(id: UUID(), name: "Codex", avatarColor: nil, avatarImage: nil)
+        let laterReply = TaskChatMessage(author: author, text: "The plan", requestMessageID: request.id,
+                                       sentAt: Date(timeIntervalSince1970: 3))
+        let next = TaskChatMessage(author: .user, text: "One more constraint", sentAt: Date(timeIntervalSince1970: 2))
+        var index = GroupChatTaskIndex()
+        index.record(.new("Planning"), for: request.id)
+        // Group transcripts insert late replies alongside the original dispatch.
+        let context = index.recognitionContext(at: 2, in: [request, laterReply, next])
+        #expect(context.candidates.map(\.taskID) == [request.id])
+        #expect(!Recognition.prompt(for: context).contains("The plan"))
+    }
+
+    @Test func usesDetailsNearTheEndOfLongRepliesAndRanksEachTaskOnce() throws {
+        let root = TaskChatMessage(author: .user, text: "Benchmark classifier")
+        let other = TaskChatMessage(author: .user, text: "Test keyboard routing")
+        let author = TaskChatMessage.Author.bot(id: UUID(), name: "Codex", avatarColor: nil, avatarImage: nil)
+        let opening = String(repeating: "We checked the setup and ran several experiments. ", count: 30)
+        let replies = (0..<10).map { _ in
+            TaskChatMessage(author: author, text: opening + " The hybrid benchmark uses Apple Intelligence.",
+                            requestMessageID: root.id)
+        }
+        let followUp = TaskChatMessage(author: .user, text: "Which model did the hybrid benchmark use?")
+        let transcript = [root] + replies + [other, followUp]
+        var index = GroupChatTaskIndex()
+        let taskID = index.create(title: "Compare classification approaches", for: root.id)
+        index.record(.new("Keyboard routing"), for: other.id)
+        let context = index.recognitionContext(at: transcript.count - 1, in: transcript)
+        #expect(context.candidates.map(\.taskID) == [taskID, other.id])
+        let candidate = try #require(context.candidates.first)
+        #expect(candidate.title == "Compare classification approaches")
+        #expect(candidate.request == root.text)
+        #expect(candidate.excerpt.contains("Apple Intelligence"))
+        #expect(candidate.excerpt.count <= 200)
+        #expect(Recognition.fallback(for: context) == .link(taskID))
+        #expect(Recognition.immediateResult(for: context) == .link(taskID))
+        let result = try #require(Recognition.result(from: #"{"action":"link","task":1}"#, in: context))
+        index.record(result, for: followUp.id)
+        #expect(index.taskID(for: followUp) == taskID)
+        #expect(index.parentMessageID(for: followUp.id) == nil)
+    }
+
+    @Test func leavesTiedTasksInConversation() {
+        let first = candidate("Clipboard copy on Mac", "")
+        let second = candidate("Clipboard copy on Windows", "")
+        let context = Recognition.Context(message: "Verify clipboard copy", candidates: [first, second],
+                                          recentTaskID: second.taskID)
+        #expect(Recognition.fallback(for: context) == .conversation)
+        #expect(Recognition.result(from: #"{"action":"link","task":2}"#, in: context) == .conversation)
+    }
+
+    @Test func validatesTaskNumbersAndLeavesAmbiguousShorthandInChat() {
+        let context = Recognition.Context(message: "merge it", candidates: [clipboard, routing],
+                                          recentTaskID: clipboard.taskID)
+        #expect(Recognition.immediateResult(for: context) == .conversation)
+        #expect(Recognition.fallback(for: context) == .conversation)
+        let specific = Recognition.Context(message: "What about the clipboard?", candidates: [clipboard])
+        #expect(Recognition.result(from: #"{"action":"link","task":10}"#, in: specific) == nil)
+        #expect(Recognition.result(from: #"{"action":"new","title":"Merge it"}"#, in: context) == .conversation)
+        let parent = GroupChatTaskIndex.Parent(messageID: UUID(), requestID: clipboard.taskID)
         let quoted = Recognition.Context(message: "merge it", candidates: [clipboard, routing],
-                                         quotedTask: clipboard.id, recentTask: routing.id)
-        #expect(Recognition.immediateResult(for: quoted) == .link(clipboard.id))
+                                         quotedParent: parent, recentTaskID: routing.taskID)
+        #expect(Recognition.immediateResult(for: quoted) == .followUp(parent))
     }
 
-    @Test func explicitNewWorkStaysSeparateFromTheActiveTopic() {
-        let context = Recognition.Context(message: "Prepare a routing benchmark for Apple Intelligence task assignment.",
-            history: ["User: Fix the clipboard regression in the local VM.",
-                      "Fixture Agent: The clipboard now works in both directions."],
-            candidates: [clipboard], recentTask: clipboard.id)
-        #expect(Recognition.immediateResult(for: context).map(kind) == .create)
+    @Test func discardsAnAssignmentWhenTheTaskWasRemovedDuringInference() {
+        var index = GroupChatTaskIndex()
+        let root = UUID()
+        let followUp = UUID()
+        index.record(.new("Release notes"), for: root)
+        index.assign(to: nil, requestID: root)
+        index.record(.link(root), for: followUp)
+        #expect(index.decisions[followUp] == .conversation)
+        #expect(index.tasks.isEmpty)
     }
 
     @Test(arguments: cases.filter { $0.fallbackExpected != nil })
@@ -131,19 +229,19 @@ private struct BenchmarkCase: Sendable, CustomTestStringConvertible {
 }
 
 private enum Outcome: Equatable, Sendable, CustomStringConvertible {
-    case create, link(UUID), suggest(UUID), conversation
+    case create, link(UUID), reply(UUID), conversation
 
     var description: String {
         switch self {
         case .create: "new"
         case .conversation: "conversation"
         case let .link(id): "link \(Self.title(of: id))"
-        case let .suggest(id): "suggest \(Self.title(of: id))"
+        case let .reply(id): "reply to \(id)"
         }
     }
 
     private static func title(of id: UUID) -> String {
-        [clipboard, routing, viewer].first { $0.id == id }?.title ?? id.uuidString
+        [clipboard, routing, viewer].first { $0.taskID == id }?.title ?? id.uuidString
     }
 }
 
@@ -151,17 +249,20 @@ private func kind(_ result: Recognition.Result) -> Outcome {
     switch result {
     case .new: .create
     case let .link(id): .link(id)
-    case let .suggest(id): .suggest(id)
+    case let .followUp(parent): .reply(parent.messageID)
     case .conversation: .conversation
     }
 }
 
-private let clipboard = Recognition.Candidate(id: UUID(), title: "Fix local VM clipboard",
-                                            excerpt: "Copy paste stopped working in local VM.")
-private let routing = Recognition.Candidate(id: UUID(), title: "Benchmark Apple Intelligence routing",
-                                          excerpt: "Prepare a benchmark and iterate the task assignment prompt.")
-private let viewer = Recognition.Candidate(id: UUID(), title: "Improve local VM viewer",
-                                         excerpt: "Bring the Box layout and controls to the local viewer.")
+private func candidate(_ title: String, _ excerpt: String) -> Recognition.Candidate {
+    .init(taskID: UUID(), title: title, excerpt: excerpt)
+}
+
+private let clipboard = candidate("Fix local VM clipboard", "Copy paste stopped working in local VM.")
+private let routing = candidate("Benchmark Apple Intelligence routing", "Prepare a benchmark and iterate the task assignment prompt.")
+private let viewer = candidate("Improve local VM viewer", "Bring the Box layout and controls to the local viewer.")
+
+private let quotedClipboard = GroupChatTaskIndex.Parent(messageID: UUID(), requestID: clipboard.taskID)
 
 private let cases: [BenchmarkCase] = [
     .init("explicit bug fix", .init(message: "@codex-full-2 fix the clipboard regression"), .create, fallback: .create),
@@ -169,36 +270,37 @@ private let cases: [BenchmarkCase] = [
     .init("independent parallel task", .init(message: "Prepare a benchmark for Apple Intelligence task assignment",
                                           history: ["User: Fix the clipboard regression in the local VM.",
                                                     "Agent: The clipboard now works in both directions."],
-                                          candidates: [clipboard], recentTask: clipboard.id), .create, fallback: .create),
+                                          candidates: [clipboard], recentTaskID: clipboard.taskID), .create, fallback: .create),
     .init("specific follow-up after topic switch",
           .init(message: "Submit the clipboard fix to PR and force merge it", candidates: [routing, clipboard],
-                recentTask: routing.id), .link(clipboard.id), fallback: .link(clipboard.id)),
+                recentTaskID: routing.taskID), .link(clipboard.taskID), fallback: .link(clipboard.taskID)),
     .init("explicit quote overrides recency",
-          .init(message: "merge it", candidates: [routing, clipboard], quotedTask: clipboard.id, recentTask: routing.id),
-          .link(clipboard.id), fallback: .link(clipboard.id)),
-    .init("ambiguous pronoun", .init(message: "merge it", candidates: [routing, clipboard], recentTask: routing.id),
-          .suggest(routing.id), fallback: .suggest(routing.id)),
-    .init("unambiguous adjacent follow-up", .init(message: "continue", candidates: [routing], recentTask: routing.id),
-          .link(routing.id), fallback: .link(routing.id)),
+          .init(message: "merge it", candidates: [routing, clipboard], quotedParent: quotedClipboard, recentTaskID: routing.taskID),
+          .reply(quotedClipboard.messageID), fallback: .reply(quotedClipboard.messageID)),
+    .init("ambiguous pronoun", .init(message: "merge it", candidates: [routing, clipboard], recentTaskID: routing.taskID),
+          .conversation, fallback: .conversation),
+    .init("unambiguous adjacent follow-up", .init(message: "continue", candidates: [routing], recentTaskID: routing.taskID),
+          .link(routing.taskID), fallback: .link(routing.taskID)),
     .init("approval of untracked proposal", .init(message: "ok build it",
           history: ["User: How can we recognize tasks in group chat?",
                     "Assistant: Add a Tasks tab with related conversations and assets."],
-          candidates: [routing, clipboard]), .create, fallback: .conversation),
+          candidates: [routing, clipboard], hasUntrackedProposal: true),
+          .create, fallback: .conversation),
     .init("subject-specific follow-up with a similar task",
           .init(message: "Verify clipboard copy and paste works in both directions.",
-                candidates: [viewer, clipboard], recentTask: viewer.id), .link(clipboard.id), fallback: .link(clipboard.id)),
-    .init("ordinary acknowledgment", .init(message: "Thanks, looks good", candidates: [routing], recentTask: routing.id),
+                candidates: [viewer, clipboard], recentTaskID: viewer.taskID), .link(clipboard.taskID), fallback: .link(clipboard.taskID)),
+    .init("ordinary acknowledgment", .init(message: "Thanks, looks good", candidates: [routing], recentTaskID: routing.taskID),
           .conversation, fallback: .conversation),
     .init("brainstorming", .init(message: "What could a task tab look like someday?", candidates: [routing]),
           .conversation, fallback: .conversation),
     .init("pasted example", .init(message: "> Please merge it\nThat is an example of an ambiguous message.",
           candidates: [clipboard]), .conversation, fallback: .conversation),
     .init("link to older benchmark", .init(message: "Add three multilingual cases to the routing benchmark",
-          candidates: [viewer, clipboard, routing], recentTask: viewer.id), .link(routing.id), fallback: .link(routing.id)),
+          candidates: [viewer, clipboard, routing], recentTaskID: viewer.taskID), .link(routing.taskID), fallback: .link(routing.taskID)),
     .init("separate tasks on a shared system", .init(message: "Fix local VM DNS resolution on the VPN",
-          candidates: [viewer, clipboard], recentTask: clipboard.id), .create, fallback: .create),
+          candidates: [viewer, clipboard], recentTaskID: clipboard.taskID), .create, fallback: .create),
     .init("references to previous task and unrelated new request",
           .init(message: "Thanks for the clipboard fix. Draft the holiday release notes.",
-                candidates: [viewer, clipboard], recentTask: clipboard.id), .create),
+                candidates: [viewer, clipboard], recentTaskID: clipboard.taskID), .create),
     .init("no target for short message", .init(message: "merge it"), .conversation, fallback: .conversation),
 ]

@@ -256,7 +256,6 @@ final class TaskChats: ObservableObject {
     private var nextCloneNumber: [UUID: Int] = [:]
     private var transcriptOrder = 0
     @Published private(set) var recognizingTasksIn: Set<UUID> = []
-    private var taskRecognitionQueue: [UUID: Set<UUID>] = [:]
 
     init(files: GuestFiles) {
         self.files = files
@@ -444,9 +443,15 @@ final class TaskChats: ObservableObject {
                                   attachmentBatchID: attachments.flatMap { UUID(uuidString: $0.folder.lastPathComponent) })
         var updated = rooms
         updated[index].messages.append(message)
-        if let resumedID = offers.first?.reply.originalUserMessageID,
-           case let .linked(taskID) = room.taskIndex?.decisions[resumedID] {
-            updated[index].taskIndex?.setDecision(.linked(taskID), for: message.id)
+        let resumedRequests = Set(offers.map(\.reply.originalUserMessageID))
+        let resumedTriggers = Set(offers.flatMap(\.reply.triggerIDs))
+        let resumed = resumedRequests.count == 1
+            ? room.messages.first { $0.id == (resumedTriggers.count == 1 ? resumedTriggers.first : resumedRequests.first) }
+            : nil
+        if let parent = target ?? resumed, parent.author != .notice {
+            var taskIndex = room.taskIndex ?? GroupChatTaskIndex()
+            taskIndex.recordFollowUp(to: taskIndex.parent(for: parent), for: message.id)
+            updated[index].taskIndex = taskIndex
         }
         updated[index].unfinishedRuns += max(1, recipients.count)
         updated[index].pausedReplies = nil
@@ -470,7 +475,7 @@ final class TaskChats: ObservableObject {
             }
         }
         advance()
-        enqueueTaskRecognition([message.id], in: id)
+        recognizeTaskHistory(in: id)
         return true
     }
 
@@ -539,20 +544,20 @@ final class TaskChats: ObservableObject {
             nextCloneNumber[request.taskID] = number + 1
             queue[index].cloneNumber = number
         case .steer:
-            guard offer.canSteer else { return }
+            guard offer.canSteer, let parent = currentRun(for: offer.run.session)?.request.rootID else { return }
             queue[index].steering = .sending
             let sent = offer.run.session.steerTaskRun(offer.text) { [weak self] result in
-                self?.finishSteering(requestID, result: result)
+                self?.finishSteering(requestID, parent: parent, result: result)
             }
             guard sent else {
-                finishSteering(requestID, result: .notDelivered)
+                finishSteering(requestID, parent: parent, result: .notDelivered)
                 return
             }
         }
         advance()
     }
 
-    private func finishSteering(_ requestID: UUID, result: AgentSession.TaskSteeringResult) {
+    private func finishSteering(_ requestID: UUID, parent: UUID, result: AgentSession.TaskSteeringResult) {
         guard let index = queue.firstIndex(where: { $0.id == requestID && $0.steering == .sending }) else { return }
         let request = queue[index]
         switch result {
@@ -561,6 +566,9 @@ final class TaskChats: ObservableObject {
             if let roomIndex = rooms.firstIndex(where: { $0.id == request.taskID }) {
                 var updated = rooms
                 updated[roomIndex].unfinishedRuns = max(0, updated[roomIndex].unfinishedRuns - 1)
+                var taskIndex = updated[roomIndex].taskIndex ?? GroupChatTaskIndex()
+                taskIndex.recordFollowUp(to: .init(messageID: parent, requestID: parent), for: request.rootID)
+                updated[roomIndex].taskIndex = taskIndex
                 if let messageIndex = updated[roomIndex].messages.firstIndex(where: { $0.id == request.rootID }) {
                     updated[roomIndex].messages[messageIndex].isSteering = true
                 }
@@ -1156,45 +1164,25 @@ final class TaskChats: ObservableObject {
 }
 
 extension TaskChats {
-    /// First opening Tasks can index earlier messages. Sending a message only schedules that message.
+    /// Process older requests first so follow-ups can inherit a task from any earlier turn.
     func recognizeTaskHistory(in roomID: UUID) {
-        guard let room = rooms.first(where: { $0.id == roomID }) else { return }
-        enqueueTaskRecognition(room.messages.filter { $0.author == .user }.map(\.id), in: roomID)
-    }
-
-    private func enqueueTaskRecognition(_ messageIDs: [UUID], in roomID: UUID) {
-        guard let room = rooms.first(where: { $0.id == roomID }) else { return }
-        let pending = messageIDs.filter { room.taskIndex?.decisions[$0] == nil }
-        guard !pending.isEmpty else { return }
-        taskRecognitionQueue[roomID, default: []].formUnion(pending)
         guard recognizingTasksIn.insert(roomID).inserted else { return }
-        Task { [weak self] in await self?.recognizeTasks(in: roomID) }
+        Task(priority: .utility) { [weak self] in await self?.recognizeTasks(in: roomID) }
     }
 
     private func recognizeTasks(in roomID: UUID) async {
-        defer {
-            taskRecognitionQueue[roomID] = nil
-            recognizingTasksIn.remove(roomID)
-        }
-        while let pending = taskRecognitionQueue[roomID], !pending.isEmpty,
-              let room = rooms.first(where: { $0.id == roomID }),
-              let position = room.messages.firstIndex(where: { pending.contains($0.id) }) {
-            let message = room.messages[position]
-            taskRecognitionQueue[roomID]?.remove(message.id)
-            if room.taskIndex?.decisions[message.id] != nil { continue }
+        defer { recognizingTasksIn.remove(roomID) }
+        while let room = rooms.first(where: { $0.id == roomID }),
+              let position = room.messages.firstIndex(where: { $0.author == .user && room.taskIndex?.decisions[$0.id] == nil }) {
+            let requestID = room.messages[position].id
+            let result = await recognizeChatTask(at: position, in: room.messages,
+                                                 index: room.taskIndex ?? GroupChatTaskIndex())
 
-            let context = (room.taskIndex ?? GroupChatTaskIndex())
-                .recognitionContext(at: position, in: room.messages)
-            let result = await recognizeChatTask(for: context, attachmentOnly: message.text.allSatisfy(\.isWhitespace))
-
-            // Re-read after the model returns. The user may already have moved this request.
+            // Re-read after inference. A manual assignment or confirmed steering takes precedence.
             guard let latest = rooms.first(where: { $0.id == roomID }) else { return }
-            taskRecognitionQueue[roomID]?.remove(message.id)
-            if latest.taskIndex?.decisions[message.id] != nil { continue }
-            if case let .link(id) = result, latest.taskIndex?.tasks.contains(where: { $0.id == id }) != true { continue }
-            if case let .suggest(id) = result, latest.taskIndex?.tasks.contains(where: { $0.id == id }) != true { continue }
+            if latest.taskIndex?.decisions[requestID] != nil { continue }
             if !editTaskIndex(in: roomID, { index in
-                index.record(result, for: message.id)
+                index.record(result, for: requestID)
             }) { return }
             await Task.yield()
         }
@@ -1203,9 +1191,9 @@ extension TaskChats {
     func taskStatus(_ task: GroupChatTask, in room: TaskChatRoom) -> GroupChatTask.Status {
         guard task.status == .open, let index = room.taskIndex else { return task.status }
         let working = queue.contains {
-            $0.taskID == room.id && $0.steering != .unconfirmed && index.decisions[$0.rootID] == .linked(task.id)
+            $0.taskID == room.id && $0.steering != .unconfirmed && index.taskID(forRequest: $0.rootID) == task.id
         }
-            || running.contains { $0.request.taskID == room.id && index.decisions[$0.request.rootID] == .linked(task.id) }
+            || running.contains { $0.request.taskID == room.id && index.taskID(forRequest: $0.request.rootID) == task.id }
         return working ? .inProgress : .open
     }
 
@@ -1222,8 +1210,8 @@ extension TaskChats {
     func moveToTask(_ taskID: UUID?, message: TaskChatMessage, in roomID: UUID) {
         _ = editTaskIndex(in: roomID) { index in
             guard taskID == nil || index.tasks.contains(where: { $0.id == taskID }) else { return }
-            index.setDecision(taskID.map(GroupChatTaskIndex.Decision.linked) ?? .conversation,
-                              for: index.requestID(for: message))
+            let requestID = index.requestID(for: message)
+            index.assign(to: taskID, requestID: requestID)
         }
     }
 
@@ -1250,7 +1238,7 @@ extension TaskChats {
     func activeTaskMembers(_ taskID: UUID, in room: TaskChatRoom) -> [String] {
         guard let index = room.taskIndex else { return [] }
         return Set(running.compactMap { current in
-            current.request.taskID == room.id && index.decisions[current.request.rootID] == .linked(taskID)
+            current.request.taskID == room.id && index.taskID(forRequest: current.request.rootID) == taskID
                 ? current.run.displayName : nil
         }).sorted()
     }

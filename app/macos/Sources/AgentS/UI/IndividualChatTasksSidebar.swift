@@ -10,10 +10,7 @@ struct IndividualChatTasksSidebar: View {
     var body: some View {
         let transcript = IndividualTaskTranscript(agent)
         let index = agent.individualTaskIndex
-        let activeTask = transcript.activeRequestID.flatMap { id -> UUID? in
-            guard case let .linked(task) = index.decisions[id] else { return nil }
-            return task
-        }
+        let activeTask = transcript.activeRequestID.flatMap(index.taskID(forRequest:))
         ChatTasksView(messages: transcript.messages, index: index, selectedTask: $selectedTask,
             isRecognizing: agent.isRecognizingIndividualTasks,
             revealSource: { id in
