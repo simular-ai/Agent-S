@@ -26,6 +26,28 @@ struct TaskChatTests {
         #expect(restored.last?.originalUserMessageID != later.id)
     }
 
+    @Test func steeringDeliverySurvivesSaveAndReload() throws {
+        let original = TaskChatMessage(author: .user, text: "Start here", transcriptOrder: 1)
+        let pending = TaskChatMessage(author: .user, text: "Try this next", replyToMessageID: original.id,
+                                      transcriptOrder: 2)
+        var delivered = pending
+        delivered.isSteering = true
+
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+        let legacyJSON = try encoder.encode(pending)
+        let legacyFields = try #require(JSONSerialization.jsonObject(with: legacyJSON) as? [String: Any])
+        #expect(legacyFields["isSteering"] == nil)
+        #expect(try decoder.decode(TaskChatMessage.self, from: legacyJSON) == pending)
+
+        let restored = try decoder.decode(TaskChatMessage.self, from: encoder.encode(delivered))
+        #expect(restored == delivered)
+        #expect(restored.isSteering == true)
+        #expect(restored.id == pending.id)
+        #expect(restored.replyToMessageID == original.id)
+        #expect(restored.orderInTranscript == pending.orderInTranscript)
+    }
+
     @Test func openRouterKeyRecoverySurvivesSaveAndReload() throws {
         let notices = [
             TaskChatMessage(author: .notice, text: "Old notice"),
