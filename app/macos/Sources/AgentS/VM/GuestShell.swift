@@ -286,7 +286,8 @@ struct TurnProcessOutput {
     private let errors: AsyncStream<Data>
     private let statuses: AsyncStream<Int32>
 
-    init(starting process: Process, inspect: @escaping @Sendable (String) -> Line = { .output($0) }) throws {
+    init(starting process: Process, input: Data? = nil,
+         inspect: @escaping @Sendable (String) -> Line = { .output($0) }) throws {
         let (lines, stdout) = AsyncStream<Line>.makeStream()
         let (errors, stderr) = AsyncStream<Data>.makeStream()
         let (statuses, exit) = AsyncStream<Int32>.makeStream()
@@ -294,6 +295,14 @@ struct TurnProcessOutput {
         self.errors = errors
         self.statuses = statuses
 
+        let stdin = input.map { _ in Pipe() }
+        if let stdin {
+            // A stopped child can close stdin while an attachment is still being written.
+            guard fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            process.standardInput = stdin
+        }
         let out = Pipe()
         let err = Pipe()
         process.standardOutput = out
@@ -328,6 +337,12 @@ struct TurnProcessOutput {
             out.fileHandleForReading.readabilityHandler = nil
             err.fileHandleForReading.readabilityHandler = nil
             throw error
+        }
+        if let input, let writer = stdin?.fileHandleForWriting {
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer { try? writer.close() }
+                try? writer.write(contentsOf: input)
+            }
         }
     }
 
