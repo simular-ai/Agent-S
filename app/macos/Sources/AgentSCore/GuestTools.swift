@@ -55,6 +55,10 @@ case "$1" in
     shift
     AGENT_S_BROWSER_AGENT= AGENT_S_BROWSER_FOREGROUND=1 exec web open "$@"
     ;;
+  browser)
+    shift
+    AGENT_S_BROWSER_AGENT= AGENT_S_BROWSER_VISIBLE=1 exec web "$@"
+    ;;
   key)
     shift
     xdotool key "$@" && echo "Pressed $*."
@@ -378,6 +382,13 @@ exec /usr/bin/chromium --headless --no-first-run --user-data-dir="$profile" \
 #   web type <ref> <text> [--enter]  fill a text field, optionally press Enter
 #   web read                         the page's visible text
 #   web key <key> | web back | web scroll [down|up] | web tabs
+#   web --visible tabs [url]           list tabs in the shared browser, optionally by origin
+#   web --visible open <url>           open a new tab in the shared browser
+#   web --visible --tab <id> snapshot  use a specific shared tab (also read, click, type, etc.)
+if [[ ${1:-} == --visible && ${AGENT_S_BROWSER_VISIBLE:-} != 1 ]]; then
+  shift
+  exec \#(desktopLeasePath) browser "$@"
+fi
 service='\#(browserServiceName)'
 port_file=
 if [[ -n ${AGENT_S_BROWSER_AGENT:-} ]]; then
@@ -424,7 +435,11 @@ if ! browser_ready; then
       exit 1
     fi
   elif ! systemctl --user is-active --quiet "$service"; then
-    echo "The browser is not open. Run web open <url> first (for example: web open https://example.com)." >&2
+    if [[ ${AGENT_S_BROWSER_VISIBLE:-} == 1 ]]; then
+      echo "The shared browser is closed. Run web --visible open <url> to open it with its existing profile." >&2
+    else
+      echo "The browser is not open. Run web open <url> first (for example: web open https://example.com)." >&2
+    fi
     exit 1
   fi
   if ! wait_for_browser; then
@@ -453,7 +468,11 @@ exec node /usr/local/lib/sai/web.mjs "${args[@]}"
 import { chromium } from '/usr/local/lib/sai/node_modules/playwright-core/index.mjs'
 
 const CDP = process.env.AGENT_S_BROWSER_URL ?? 'http://127.0.0.1:9222'
-const [command = 'snapshot', ...args] = process.argv.slice(2)
+const visible = process.env.AGENT_S_BROWSER_VISIBLE === '1'
+const input = process.argv.slice(2)
+const tab = visible && input[0] === '--tab' ? input.splice(0, 2)[1] ?? '' : undefined
+const [command = 'snapshot', ...args] = input
+const webCommand = visible ? `web --visible --tab ${tab}` : 'web'
 const flag = (name) => args.includes('+' + name)
 const words = args.filter((a) => !a.startsWith('+'))
 
@@ -466,14 +485,67 @@ async function connect() {
   try {
     return await chromium.connectOverCDP(CDP, { timeout: 5000 })
   } catch {
-    fail('The browser is not open. Run web open <url> first (for example: web open https://example.com).')
+    fail(visible
+      ? 'Could not connect to the shared Chromium browser. Use ui tree to check the window.'
+      : 'The browser is not open. Run web open <url> first (for example: web open https://example.com).')
   }
 }
 
-// The last working tab in the selected browser.
+function pages(browser) {
+  return browser.contexts().flatMap((context) => context.pages())
+}
+
+// The last working tab in an agent's own browser.
 function currentPage(browser) {
-  const pages = browser.contexts().flatMap((c) => c.pages()).filter((p) => !p.url().startsWith('devtools://'))
-  return pages.at(-1)
+  return pages(browser).filter((page) => !page.url().startsWith('devtools://')).at(-1)
+}
+
+function webURL(value) {
+  const url = URL.parse(value)
+  return url && ['http:', 'https:'].includes(url.protocol) ? url : null
+}
+
+function withScheme(value) {
+  return /^[a-z]+:\/\//i.test(value) ? value : 'https://' + value
+}
+
+// Chromium target IDs survive navigation and tab reordering. A closed tab's ID cannot
+// silently select a different page, even if someone else opens a tab between commands.
+async function tabID(page) {
+  const session = await page.context().newCDPSession(page)
+  try {
+    const { targetInfo } = await session.send('Target.getTargetInfo')
+    return targetInfo.targetId
+  } finally {
+    await session.detach().catch(() => {})
+  }
+}
+
+async function sharedTabs(browser, origin) {
+  const tabs = pages(browser).filter((page) => {
+    const url = webURL(page.url())
+    return url && (!origin || url.origin === origin)
+  })
+  const entries = await Promise.all(tabs.map(async (page) => {
+    try {
+      return { id: await tabID(page), page }
+    } catch (error) {
+      if (!page.isClosed()) throw error
+      return null
+    }
+  }))
+  return entries.filter(Boolean)
+}
+
+async function listSharedTabs(browser) {
+  const origin = words[0] ? webURL(withScheme(words[0]))?.origin : undefined
+  if (words[0] && !origin) fail('Usage: web --visible tabs [http(s) URL]', 2)
+  const tabs = await sharedTabs(browser, origin)
+  if (!tabs.length) console.log('No matching tabs in the shared browser.')
+  for (const { id, page } of tabs) {
+    const title = (await page.title().catch(() => '')).replace(/\s+/g, ' ').trim()
+    console.log(`Shared tab ${id}: ${title} (${webURL(page.url())?.origin ?? 'page changed'})`)
+  }
 }
 
 async function settle(page) {
@@ -504,44 +576,67 @@ async function scope(page) {
 
 async function snapshot(page, all) {
   const { target, dialog } = await scope(page)
-  const text = (dialog ? 'A dialog is open; only it is shown (web key Escape closes it).\n' : '')
+  const text = (dialog ? `A dialog is open; only it is shown (${webCommand} key Escape closes it).\n` : '')
     + (await target.ariaSnapshot({ mode: 'ai' }))
   let lines = text.split('\n').map((l) => l.replace(/ \[cursor=pointer\]/g, ''))
   if (!all) lines = lines.filter((l) => !noise.test(l))
   if (lines.length > MAX_LINES) {
     const more = lines.length - MAX_LINES
     lines = lines.slice(0, MAX_LINES)
-    lines.push(`… ${more} more lines. Use web scroll down and web snapshot again, or web read for the text.`)
+    lines.push(`… ${more} more lines. Use ${webCommand} scroll down and ${webCommand} snapshot again, or ${webCommand} read.`)
   }
   return lines.join('\n')
 }
 
 // Refs live in the page; a fresh snapshot (same page, same order) makes them resolvable here.
 async function element(page, ref) {
-  if (!/^e\d+$/.test(ref ?? '')) fail(`Expected a ref like e12 from web snapshot, got "${ref ?? ''}"`, 2)
+  if (!/^e\d+$/.test(ref ?? '')) fail(`Expected a ref like e12 from ${webCommand} snapshot, got "${ref ?? ''}"`, 2)
   await (await scope(page)).target.ariaSnapshot({ mode: 'ai' })
   const locator = page.locator(`aria-ref=${ref}`)
-  if ((await locator.count()) === 0) fail(`No element ${ref} on the page now. Run web snapshot to get fresh refs.`)
+  if ((await locator.count()) === 0) fail(`No element ${ref} on the page now. Run ${webCommand} snapshot to get fresh refs.`)
   return locator
 }
 
 async function main() {
+  if (visible) {
+    if (command === 'open' || command === 'tabs') {
+      if (tab !== undefined) fail('Use web --visible open <url> or web --visible tabs [url] without --tab.', 2)
+    } else if (!tab) {
+      fail('Choose a tab with web --visible tabs [url], then run web --visible --tab <id> <command>.', 2)
+    }
+  }
   if (command === 'open') {
-    let url = words[0]
-    if (!url) fail('Usage: web open <url>', 2)
-    if (!/^[a-z]+:\/\//i.test(url)) url = 'https://' + url
+    if (!words[0]) fail('Usage: web open <url>', 2)
+    const url = withScheme(words[0])
+    if (visible && !webURL(url)) fail('Use an HTTP or HTTPS URL in the shared browser.', 2)
     const browser = await connect()
-    const page = currentPage(browser) ?? (await browser.contexts()[0].newPage())
+    const page = (visible ? undefined : currentPage(browser)) ?? (await browser.contexts()[0].newPage())
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch((e) => fail(`Could not open ${url}: ${e.message}`))
-    if (process.env.AGENT_S_BROWSER_FOREGROUND === '1') await page.bringToFront()
+    if (visible || process.env.AGENT_S_BROWSER_FOREGROUND === '1') await page.bringToFront()
     await settle(page)
-    console.log(`${await where(page)}. ${process.env.AGENT_S_BROWSER_FOREGROUND === '1' ? 'Run ui tree to inspect the window.' : 'Run web snapshot to see the page.'}`)
+    if (visible) {
+      const id = await tabID(page)
+      console.log(`Opened shared tab ${id}. ${await where(page)}. Run web --visible --tab ${id} snapshot to inspect it.`)
+    } else {
+      console.log(`${await where(page)}. ${process.env.AGENT_S_BROWSER_FOREGROUND === '1' ? 'Run ui tree to inspect the window.' : 'Run web snapshot to see the page.'}`)
+    }
     return
   }
 
   const browser = await connect()
-  const page = currentPage(browser)
-  if (!page) fail('No page is open. Run web open <url> first.')
+  if (visible && command === 'tabs') return listSharedTabs(browser)
+  const page = visible
+    ? (await sharedTabs(browser)).find(({ id }) => id === tab)?.page
+    : currentPage(browser)
+  if (!page) {
+    fail(visible
+      ? 'That shared tab is unavailable. Run web --visible tabs [url] to find it again.'
+      : 'No page is open. Run web open <url> first.')
+  }
+  if (visible) {
+    await page.bringToFront()
+    console.log(`Using shared browser tab ${tab}.`)
+  }
 
   switch (command) {
     case 'snapshot':
@@ -550,7 +645,7 @@ async function main() {
       break
     case 'read': {
       const text = await page.evaluate(() => document.body?.innerText ?? '')
-      const clipped = text.length > 8000 ? text.slice(0, 8000) + '\n… (more below; web scroll down then web read)' : text
+      const clipped = text.length > 8000 ? text.slice(0, 8000) + `\n… (more below; ${webCommand} scroll down then ${webCommand} read)` : text
       console.log(`${await where(page)}\n\n${clipped}`)
       break
     }
@@ -558,10 +653,10 @@ async function main() {
       const target = await element(page, words[0])
       await target.click({ timeout: 8000 }).catch((e) => {
         const covered = /intercepts pointer events|not visible|outside of the viewport/.test(e.message)
-        fail(`FAILED: could not click ${words[0]}${covered ? ' because something covers it (often an open dialog)' : ''}. Nothing was clicked. Run web snapshot and pick a ref from what it shows.`)
+        fail(`FAILED: could not click ${words[0]}${covered ? ' because something covers it (often an open dialog)' : ''}. Nothing was clicked. Run ${webCommand} snapshot and pick a ref from what it shows.`)
       })
       await settle(page)
-      console.log(`Clicked ${words[0]}. ${await where(page)}. Run web snapshot to see the result.`)
+      console.log(`Clicked ${words[0]}. ${await where(page)}. Run ${webCommand} snapshot to see the result.`)
       break
     }
     case 'type': {
@@ -592,11 +687,10 @@ async function main() {
     case 'scroll':
       await page.mouse.wheel(0, words[0] === 'up' ? -700 : 700)
       await page.waitForTimeout(600)
-      console.log(`Scrolled ${words[0] === 'up' ? 'up' : 'down'}. Run web snapshot to see what is visible.`)
+      console.log(`Scrolled ${words[0] === 'up' ? 'up' : 'down'}. Run ${webCommand} snapshot to see what is visible.`)
       break
     case 'tabs': {
-      const pages = browser.contexts().flatMap((c) => c.pages())
-      for (const [i, p] of pages.entries()) console.log(`${i + 1}. ${await p.title()} (${p.url()})`)
+      for (const [i, p] of pages(browser).entries()) console.log(`${i + 1}. ${await p.title()} (${p.url()})`)
       break
     }
     default:
