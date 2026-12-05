@@ -373,7 +373,7 @@ struct TaskChatView: View {
                     ForEach(rows) { row in
                         switch row {
                         case let .message(message):
-                            TaskChatMessageRow(message: message, mentionRanges: room.mentionRanges(in:),
+                            TaskChatMessageRow(message: message, mentionFormatting: room.mentionFormatting,
                                                quote: TaskChatReply.quotedMessageID(for: message).flatMap { messagesByID[$0] },
                                                revealOriginal: revealOriginal,
                                                attachmentURL: { taskChats.savedAttachment(for: message, at: $0, in: room.id) },
@@ -387,7 +387,7 @@ struct TaskChatView: View {
                                 .id(row.id)
                         case let .activity(active):
                             TaskChatLiveRun(name: active.displayName, session: active.session,
-                                            mentionRanges: room.mentionRanges(in:),
+                                            mentionFormatting: room.mentionFormatting,
                                             quote: messagesByID[active.originalUserMessageID],
                                             revealOriginal: revealOriginal,
                                             stop: { taskChats.stopRun(active.session) },
@@ -890,7 +890,7 @@ struct TaskChatMessageRow: View {
     @EnvironmentObject private var model: AppModel
     @State private var isHovered = false
     let message: TaskChatMessage
-    let mentionRanges: (String) -> [Range<String.Index>]
+    let mentionFormatting: ChatMentionFormatting?
     let quote: TaskChatMessage?
     let revealOriginal: (UUID) -> Void
     var attachmentURL: ((Int) -> URL?)? = nil
@@ -948,7 +948,7 @@ struct TaskChatMessageRow: View {
                             TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal, onBlack: true)
                         }
                         if !message.text.isEmpty {
-                            UserPromptBubble(prompt: message.text, mentionRanges: mentionRanges, embedded: true)
+                            UserPromptBubble(prompt: message.text, mentionRanges: mentionFormatting?.ranges(in:), embedded: true)
                         }
                     }
                     .multilineTextAlignment(.leading)
@@ -990,7 +990,7 @@ struct TaskChatMessageRow: View {
                 if let quote {
                     TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal)
                 }
-                ChatMarkdown(markdown: message.text, mentionRanges: mentionRanges)
+                ChatMarkdown(markdown: message.text, mentionFormatting: mentionFormatting)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, TaskChatMessageLayout.messageInset).padding(.vertical, 8)
@@ -1104,7 +1104,7 @@ private struct TaskChatQuoteExcerpt: View {
 
 private struct TaskChatAgentReply: View {
     let text: String
-    let mentionRanges: (String) -> [Range<String.Index>]
+    let mentionFormatting: ChatMentionFormatting?
     let quote: TaskChatMessage?
     let revealOriginal: (UUID) -> Void
 
@@ -1113,7 +1113,7 @@ private struct TaskChatAgentReply: View {
             if let quote {
                 TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal)
             }
-            ChatMarkdown(markdown: text, mentionRanges: mentionRanges)
+            ChatMarkdown(markdown: text, mentionFormatting: mentionFormatting)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -1154,7 +1154,7 @@ private struct TaskChatLiveRun: View {
     @EnvironmentObject private var model: AppModel
     let name: String
     @ObservedObject var session: AgentSession
-    let mentionRanges: (String) -> [Range<String.Index>]
+    let mentionFormatting: ChatMentionFormatting?
     let quote: TaskChatMessage?
     let revealOriginal: (UUID) -> Void
     let stop: () -> Void
@@ -1234,7 +1234,7 @@ private struct TaskChatLiveRun: View {
                 case let .message(item):
                     // The .user row contains the generated group prompt.
                     if item.kind == .agent {
-                        TaskChatAgentReply(text: item.text, mentionRanges: mentionRanges,
+                        TaskChatAgentReply(text: item.text, mentionFormatting: mentionFormatting,
                                            quote: item.id == replies.first?.id ? quote : nil,
                                            revealOriginal: revealOriginal)
                             .padding(.leading, TaskChatMessageLayout.textLeadingInset)

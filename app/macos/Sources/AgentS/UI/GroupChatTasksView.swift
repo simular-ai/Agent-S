@@ -29,7 +29,7 @@ struct GroupChatTasksSidebar: View {
             updateTask: { taskChats.updateTask($0, in: room.id, title: $1, status: $2) },
             taskStatus: { taskChats.taskStatus($0, in: room) },
             activeMembers: { taskChats.activeTaskMembers($0, in: room) },
-            mentionRanges: room.mentionRanges(in:),
+            mentionFormatting: room.mentionFormatting,
             attachmentURL: { taskChats.savedAttachment(for: $0, at: $1, in: room.id) },
             fileURL: { taskChats.taskFileURL($0, from: $1, in: room) })
             .task(id: room.id) { taskChats.recognizeTaskHistory(in: room.id) }
@@ -51,7 +51,7 @@ struct ChatTasksView: View {
     let updateTask: (UUID, String?, GroupChatTask.Status?) -> Bool
     let taskStatus: (GroupChatTask) -> GroupChatTask.Status
     let activeMembers: (UUID) -> [String]
-    let mentionRanges: (String) -> [Range<String.Index>]
+    let mentionFormatting: ChatMentionFormatting?
     let attachmentURL: (TaskChatMessage, Int) -> URL?
     let fileURL: (URL, TaskChatMessage) -> URL?
     @State private var query = ""
@@ -188,7 +188,6 @@ struct ChatTasksView: View {
             let right = rhs.element.sentAt ?? .distantPast
             return left == right ? lhs.offset > rhs.offset : left > right
         }.map(\.element)
-        let assets = GroupChatTaskAsset.collect(from: recentMessages)
         let status = taskStatus(task)
         return GeometryReader { geometry in
             let showsAssetsInline = geometry.size.width >= 600
@@ -204,7 +203,7 @@ struct ChatTasksView: View {
                                 if showsAssets {
                                     Label("Conversation", systemImage: "bubble.left")
                                 } else {
-                                    Label("Assets (\(assets.count))", systemImage: "paperclip")
+                                    Label("Assets", systemImage: "paperclip")
                                 }
                             }
                             .fixedSize()
@@ -233,14 +232,14 @@ struct ChatTasksView: View {
                 .padding(.horizontal, 20).padding(.vertical, 12)
                 Divider()
                 if !showsAssetsInline && showsAssets {
-                    assetPanel(assets)
+                    assetPanel(GroupChatTaskAsset.collect(from: recentMessages))
                 } else {
                     HStack(spacing: 0) {
                         conversation(messages, taskID: task.id, recentMessages: recentMessages)
                             .frame(maxWidth: .infinity)
                         if showsAssetsInline {
                             Divider()
-                            assetPanel(assets).frame(width: 210)
+                            assetPanel(GroupChatTaskAsset.collect(from: recentMessages)).frame(width: 210)
                         }
                     }
                 }
@@ -297,7 +296,7 @@ struct ChatTasksView: View {
                         let parentID = TaskChatReply.quotedMessageID(for: message)
                             ?? (message.author == .user ? index.parentMessageID(for: message.id) : nil)
                         VStack(alignment: .trailing, spacing: 3) {
-                            TaskChatMessageRow(message: message, mentionRanges: mentionRanges,
+                            TaskChatMessageRow(message: message, mentionFormatting: mentionFormatting,
                                 quote: parentID.flatMap { messagesByID[$0] },
                                 revealOriginal: { id in
                                     if taskMessageIDs.contains(id) { proxy.scrollTo(id, anchor: .center) }
@@ -491,7 +490,7 @@ private struct GroupChatTaskAsset: Identifiable {
             let attachments = (message.attachmentNames ?? []).enumerated().map { index, name in
                 Self(id: "\(message.id)-\(index)", title: name, message: message, kind: .attachment(index))
             }
-            let links = links(in: Document(parsing: message.text)).compactMap { label, url -> Self? in
+            let links = links(in: message.text).compactMap { label, url -> Self? in
                 let id = url.isFileURL
                     ? "\(message.agentAuthorID?.uuidString ?? "user")/\(url.absoluteString)" : url.absoluteString
                 guard seen.insert(id).inserted else { return nil }
@@ -499,6 +498,27 @@ private struct GroupChatTaskAsset: Identifiable {
             }
             return attachments + links
         }
+    }
+
+    private final class LinkList {
+        let links: [(String, URL)]
+
+        init(_ links: [(String, URL)]) { self.links = links }
+    }
+
+    private static let linkCache: NSCache<NSString, LinkList> = {
+        let cache = NSCache<NSString, LinkList>()
+        cache.countLimit = 256
+        cache.totalCostLimit = 2 * 1024 * 1024
+        return cache
+    }()
+
+    private static func links(in text: String) -> [(String, URL)] {
+        let key = text as NSString
+        if let cached = linkCache.object(forKey: key) { return cached.links }
+        let links = links(in: Document(parsing: text))
+        linkCache.setObject(LinkList(links), forKey: key, cost: text.utf8.count)
+        return links
     }
 
     private static func links(in node: any Markup) -> [(String, URL)] {

@@ -130,8 +130,8 @@ struct TaskChatRoom: Identifiable, Codable {
         }
     }
 
-    func mentionRanges(in text: String) -> [Range<String.Index>] {
-        TaskChatRouting.mentionRanges(in: text, members: members, reservedHandles: reservedHandles)
+    var mentionFormatting: ChatMentionFormatting {
+        ChatMentionFormatting(members: members, reservedHandles: reservedHandles)
     }
 
     var computers: [TaskComputer] {

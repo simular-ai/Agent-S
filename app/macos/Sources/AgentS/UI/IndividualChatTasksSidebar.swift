@@ -29,7 +29,7 @@ struct IndividualChatTasksSidebar: View {
             updateTask: agent.updateIndividualTask,
             taskStatus: { $0.status == .open && $0.id == activeTask ? .inProgress : $0.status },
             activeMembers: { $0 == activeTask ? [agent.config.name] : [] },
-            mentionRanges: { _ in [] },
+            mentionFormatting: nil,
             attachmentURL: { taskChats.savedAttachment(for: $0, at: $1, in: agent.id) },
             fileURL: { url, message in
                 let location = transcript.locations[message.id] ?? .thisMac
