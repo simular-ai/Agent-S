@@ -235,6 +235,11 @@ final class TaskChats: ObservableObject {
     }
 
     private struct ResponderSelection {
+        enum Completion {
+            case decision(UUID?)
+            case deadline
+        }
+
         let groupDescription: String?
         let decision: Task<Void, Never>
         let deadline: Task<Void, Never>
@@ -907,19 +912,28 @@ final class TaskChats: ObservableObject {
                                                                prompt: TaskChatResponder.prompt(for: context), using: .onDevice)
             guard !Task.isCancelled else { return }
             let selected = response.flatMap { TaskChatResponder.selection(from: $0, candidates: context.candidates) }
-            self?.finishResponderSelection(requestID: request.id, selected: selected)
+            self?.finishResponderSelection(requestID: request.id, completion: .decision(selected))
         }
         let deadline = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .seconds(4)) } catch { return }
-            self?.finishResponderSelection(requestID: request.id, selected: nil)
+            self?.finishResponderSelection(requestID: request.id, completion: .deadline)
         }
         responderSelections[request.id] = ResponderSelection(groupDescription: context.groupDescription,
                                                            decision: decision, deadline: deadline)
     }
 
-    private func finishResponderSelection(requestID: UUID, selected: UUID?) {
+    private func finishResponderSelection(requestID: UUID, completion: ResponderSelection.Completion) {
         guard let selection = responderSelections.removeValue(forKey: requestID) else { return }
-        selection.cancel()
+        // Launching a reply can check the current task's cancellation state.
+        let selected: UUID?
+        switch completion {
+        case let .decision(responder):
+            selection.deadline.cancel()
+            selected = responder
+        case .deadline:
+            selection.decision.cancel()
+            selected = nil
+        }
         defer { advance() }
         guard var request = queue.first(where: { $0.id == requestID }),
               let room = rooms.first(where: { $0.id == request.taskID }),
