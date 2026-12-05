@@ -340,10 +340,10 @@ struct TaskChatView: View {
         let target: ScrollAnchor?
         if !continuations.isEmpty {
             target = .continuation
-        } else if let offer = busyOffers.last {
-            target = .busy(offer.id)
         } else if let status = steeringStatuses.last {
             target = .steering(status.id)
+        } else if let offer = busyOffers.last {
+            target = .busy(offer.id)
         } else if showsQueue {
             target = .queued
         } else {
@@ -479,7 +479,7 @@ struct TaskChatView: View {
     private func steeringCard(_ status: TaskChatSteeringStatus) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(verbatim: status.needsReview ? "Couldn’t confirm steering for \(status.memberName)"
-                 : "Waiting for \(status.memberName) to take the steering message…")
+                 : "Steering \(status.memberName)’s current work…")
                 .font(.callout.weight(.medium))
             Text(verbatim: status.text)
                 .font(.caption).foregroundStyle(.secondary).lineLimit(2)
@@ -938,6 +938,9 @@ struct TaskChatMessageRow: View {
             Spacer(minLength: 24)
             replyButton.padding(.top, hasBubble ? 5 : 0)
             VStack(alignment: .trailing, spacing: 4) {
+                if message.isSteering == true {
+                    Text("Steering · Sent to current turn").font(.caption).foregroundStyle(.secondary)
+                }
                 if hasBubble {
                     let shape = RoundedRectangle(cornerRadius: 20)
                     VStack(alignment: .leading, spacing: 4) {

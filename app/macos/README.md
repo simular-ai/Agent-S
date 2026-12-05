@@ -186,12 +186,16 @@ the same version.
 
 - Choose **Ollama** and a local model for on-device inference. This works with
   **Sandbox on This Mac** and with **This Mac** when the harness is **Claude Code** or **DeepSeek**.
-- **Sandbox on This Mac** agents share the guest, browser, and files. The guest can reach the internet,
+- **Sandbox on This Mac** agents share the guest desktop and files. The guest can reach the internet,
   shares the clipboard, and can read and write the app's shared folder at
   `~/Library/Application Support/Agent S/share` (`/mnt/sai` in the VM).
   Sending a message starts the task in the VM by default. Choose **Ask for approval**
   in the chat header to confirm future sandbox runs before they start. Sandbox CLI
   sign-ins live in the guest and are accessible to other agents using that sandbox.
+  Each agent has a background browser. For tasks that use an open tab or an existing
+  account, agents can use the visible Chromium browser and its current sign-ins.
+  You can ask an agent to use your open browser. It can also switch there when its
+  background browser needs a login for an account you asked it to use.
 - **This Mac** uses the Mac's apps, Terminal, and files with approvals for actions.
 - Hosted providers receive prompts and tool results sent to the model, which can include
   web pages, file contents, and screenshots. Agent S stores the OpenRouter key in the

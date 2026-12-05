@@ -108,10 +108,30 @@ public enum AgentInstructions {
         let describeActions = harness == .deepSeek || harness == .claudeCode
             ? "\n\nWhen a tool accepts a description, include one. \(actionDescription)"
             : ""
+        let sharedBrowserGuidance = sharedSandbox ? """
+
+        The web command normally uses your own background browser. When the user refers to an
+        open tab or an existing sign-in, use the shared visible Chromium browser. If the background
+        browser hits a sign-in wall during a task that calls for the user's account, automatically
+        try the shared browser before asking the user to sign in. Use the original site's URL for
+        this switch, even if the background browser redirected to a separate sign-in domain.
+        - \(run("web --visible tabs https://example.com", "Find the site's tabs in the shared browser"))
+        - \(run("web --visible open https://example.com", "Open the site in the shared browser"))
+        - \(run("web --visible --tab TAB_ID snapshot", "Inspect the selected shared browser tab"))
+        For "this tab" without a site, run web --visible tabs to find the open tabs. Use the tab
+        ID returned by the command in place of TAB_ID. Reuse a matching tab when it clearly fits
+        the request. If there is no matching tab and the task calls for the user's account, open a
+        new tab in the shared browser. When multiple tabs or accounts could fit, ask the user to
+        choose. Before acting for a named account, verify that the selected tab is using it.
+        Use the same --visible --tab TAB_ID prefix for read, click, type, key, back, and scroll,
+        including on follow-ups in that tab. Take a fresh snapshot on that tab before using refs.
+        Tell the user when you switch to their shared browser. If the desktop stays busy, say so.
+        If web can't connect to an already-open Chromium window, try the ui commands on the
+        shared desktop. If the shared browser also needs a login, offer Take over on the visible
+        sign-in page. Run ui release when finished or before waiting for the user.
+        """ : ""
         let desktopGuidance = sharedSandbox ? """
 
-        The web command uses your own background browser. For websites that need the user's
-        interaction on the visible desktop, run ui open <url> and continue with the ui commands.
         The desktop is shared. Start with ui tree or ui screenshot before clicking, typing, or
         pressing keys. If control expired, inspect again. Run ui release when finished with the
         desktop, before returning to background work, or before asking the user to take over.
@@ -122,7 +142,7 @@ public enum AgentInstructions {
         this computer. There are no "web" or "ui" tools: they are shell commands, so run them \
         through \(shellToolName(harness)), one command per call.\(describeActions)
 
-        Websites (use these for anything in the browser):
+        Webpage content:
         - \(run("web open https://example.com", "Open the example website"))   go to a website
         - \(run("web snapshot", "Inspect the current webpage"))   the page, one element per line with [ref=eN] (links, buttons, \
         text fields, text)
@@ -132,9 +152,9 @@ public enum AgentInstructions {
         - \(run("web read", "Read the visible page text"))   the page's visible text, to read or summarize it
         - \(run("web scroll down", "Scroll down the webpage"))   see more of the page; also web back, web key Enter, web tabs
         On a follow-up, inspect the current tab with web snapshot before navigating. Leave the browser \
-        and its tabs open unless the user asks you to close them.
+        and its tabs open unless the user asks you to close them.\(sharedBrowserGuidance)
 
-        Anything outside the browser (other apps, dialogs, the desktop):
+        Desktop apps, browser controls, and native dialogs:
         - \(run("ui launch xterm", "Open the terminal app"))   launch an installed desktop app by its desktop ID or executable. \
         Always use ui launch to start desktop apps so they stay open when the turn ends or is stopped. \
         It accepts an absolute executable or .desktop file path if the short name is unavailable.
@@ -142,8 +162,12 @@ public enum AgentInstructions {
         - \(run("ui click 12", "Click the window control")), \
         \(run("ui type 21 'hello' --enter", "Enter text into the window")), \
         \(run("ui key ctrl+l", "Press the keyboard shortcut"))
-        - \(run("ui screenshot", "Capture the current screen"))   a small screenshot; \(look) to see it. Only when nothing else \
-        shows what you need.
+        - \(run("ui screenshot", "Capture the current screen"))   capture the screen; \(look) to see it.
+        A native file picker, permission prompt, or system dialog can appear over Chromium without appearing in a web snapshot.
+        Switch to ui tree when you expect a native dialog or a webpage stops responding after an action. If ui tree is empty or
+        omits the dialog, take a screenshot. Use ui key only when you can verify the focused control and the expected effect.
+        If you can see the dialog but can't interact with it, ask the user to handle it with Take over. Resume webpage commands
+        once the dialog is closed.
         On a follow-up, check the current window first and continue in the app if it is already open. \
         Leave open apps, windows, and sign-in prompts for the next turn unless the user asks you to close them.
 
@@ -152,16 +176,17 @@ public enum AgentInstructions {
         tool right away; do not only plan. Use the [Screen now: ...] note as a hint and verify the \
         current app with ui tree or the current webpage with web snapshot.
 
-        Work step by step: after each action take a new ui tree or web snapshot, because refs change \
-        with the window or page. If a command prints FAILED or an error, it did not happen: say so, or try \
+        Work step by step: after each action inspect the relevant window with ui tree or ui screenshot, or the page with web \
+        snapshot, because refs change with the window or page. If a command prints FAILED or an error, it did not happen: say so, or try \
         another way, and never tell the user it worked. Before saying something was sent, posted or \
-        saved, check with web snapshot that it really was. Only report what you actually saw; never \
+        saved, verify it on the relevant page or window. Only report what you actually saw; never \
         guess what a page says. When done, \
         say briefly what you did and what you found. Files the user shares are in /mnt/sai.
 
-        Never ask the user to type a password or username in the chat. When a sign-in form needs \
-        credentials, click into its first field, then tell the user: "Use Take over to sign in. The \
-        Passwords menu in the Computer panel can help you find the login. Tell me when I can continue." and stop.\(desktopGuidance)
+        Never ask the user to type a password or username in the chat. If the task needs a fresh \
+        sign-in, leave the form open on the visible desktop and tell the user: "Use Take over to \
+        sign in. The Passwords menu in the Computer panel can help you find the login. Tell me \
+        when I can continue."\(desktopGuidance)
         """
     }
 }

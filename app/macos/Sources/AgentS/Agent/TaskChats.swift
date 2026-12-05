@@ -540,17 +540,20 @@ final class TaskChats: ObservableObject {
             queue[index].cloneNumber = number
         case .steer:
             guard offer.canSteer else { return }
+            queue[index].steering = .sending
             let sent = offer.run.session.steerTaskRun(offer.text) { [weak self] result in
                 self?.finishSteering(requestID, result: result)
             }
-            guard sent else { return }
-            queue[index].steering = .sending
+            guard sent else {
+                finishSteering(requestID, result: .notDelivered)
+                return
+            }
         }
         advance()
     }
 
     private func finishSteering(_ requestID: UUID, result: AgentSession.TaskSteeringResult) {
-        guard let index = queue.firstIndex(where: { $0.id == requestID }) else { return }
+        guard let index = queue.firstIndex(where: { $0.id == requestID && $0.steering == .sending }) else { return }
         let request = queue[index]
         switch result {
         case .delivered:
@@ -558,12 +561,23 @@ final class TaskChats: ObservableObject {
             if let roomIndex = rooms.firstIndex(where: { $0.id == request.taskID }) {
                 var updated = rooms
                 updated[roomIndex].unfinishedRuns = max(0, updated[roomIndex].unfinishedRuns - 1)
+                if let messageIndex = updated[roomIndex].messages.firstIndex(where: { $0.id == request.rootID }) {
+                    updated[roomIndex].messages[messageIndex].isSteering = true
+                }
                 persistResult(updated)
             }
             closeRoundIfFinished(request.rootID)
         case .notDelivered:
             queue[index].steering = nil
             queue[index].choseToWait = true
+            if let roomIndex = rooms.firstIndex(where: { $0.id == request.taskID }) {
+                var updated = rooms
+                let memberName = updated[roomIndex].members.first { $0.id == request.botID }?.name
+                let target = memberName.map { "\($0)’s current turn" } ?? "the current turn"
+                updated[roomIndex].messages.append(makeMessage(author: .notice,
+                    text: "Couldn’t send to \(target). Queued as a new request.", requestMessageID: request.rootID))
+                persistResult(updated)
+            }
         case .unconfirmed:
             queue[index].steering = .unconfirmed
         }
