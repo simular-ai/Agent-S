@@ -626,6 +626,10 @@ struct TaskChatView: View {
         } else if let error = attachments.error {
             Text(verbatim: error).font(.caption).foregroundStyle(.red)
                 .padding(.horizontal, 14)
+        } else if attachments.hasOversizedFiles {
+            Text("Files over 25 MB are shared by path with This Mac agents. Keep them in place until the reply finishes.")
+                .font(.caption).foregroundStyle(.secondary)
+                .padding(.horizontal, 14)
         }
     }
 

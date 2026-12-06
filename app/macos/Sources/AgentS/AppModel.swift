@@ -2780,6 +2780,10 @@ final class AppModel: ObservableObject {
         config.usesLocalComputer || config.privacy == .thisMac || config.harness == .sai
     }
 
+    static func canReceiveLocalFileReferences(_ config: AgentConfig) -> Bool {
+        config.privacy == .thisMac && config.harness != .sai
+    }
+
     private func removeChatAttachments(for session: AgentSession) {
         let folder = ChatAttachments.folder(in: files.root, agentID: session.id)
         try? FileManager.default.removeItem(at: folder)
@@ -2807,7 +2811,8 @@ final class AppModel: ObservableObject {
             return false
         }
         do {
-            let attachments = try ChatAttachments.stage(attachmentURLs, in: files.root, agentID: session.id)
+            let attachments = try ChatAttachments.stage(attachmentURLs, in: files.root, agentID: session.id,
+                                                        allowLocalReferences: Self.canReceiveLocalFileReferences(config))
             let sent = session.withChatAttachments(attachments, send: dispatch)
             if !sent { attachments.discard() }
             return sent
@@ -2817,7 +2822,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func launchTaskRun(_ prompt: String, session: AgentSession, attachmentURLs: [URL] = []) -> TaskChatLaunchResult {
+    func launchTaskRun(_ prompt: String, session: AgentSession, attachments: ChatAttachments?) -> TaskChatLaunchResult {
         guard taskChats.activeSession(id: session.id) === session, !session.isRunning, !session.isSendingSteering else {
             return .unavailable("This group chat reply is no longer ready to start.")
         }
@@ -2867,17 +2872,18 @@ final class AppModel: ObservableObject {
             self.dispatchChatTurn(prompt, to: session, route: route, verifyRoute: verifyRoute,
                                   includesScreenContext: false)
         }
-        if attachmentURLs.isEmpty {
-            if dispatch() { return .started }
-        } else {
+        if let attachments {
             guard Self.canAttachFiles(to: config) else { return .unavailable("This agent can’t receive attachments.") }
             do {
-                let attachments = try ChatAttachments.stage(attachmentURLs, in: files.root, agentID: session.id)
-                if session.withChatAttachments(attachments, send: dispatch) { return .started }
-                attachments.discard()
+                let turnAttachments = try attachments.stageForTurn(in: files.root, agentID: session.id,
+                                                                   allowLocalReferences: Self.canReceiveLocalFileReferences(config))
+                if session.withChatAttachments(turnAttachments, send: dispatch) { return .started }
+                turnAttachments.discard()
             } catch {
                 return .unavailable("Couldn’t prepare the attachments. \(error.localizedDescription)")
             }
+        } else if dispatch() {
+            return .started
         }
         if let notice = session.items.last, case .notice(isError: true) = notice.kind {
             return .unavailable(notice.text)
