@@ -44,7 +44,7 @@ public enum Harness: String, CaseIterable, Identifiable, Codable, Sendable {
         return switch self {
         case .claudeCode:
             ClaudeCommand(prompt: prompt, resume: resume, model: model, ollamaURL: ollamaURL, provider: provider,
-                          apiKey: apiKey, modelLimits: modelLimits).remoteShell
+                          apiKey: apiKey, modelLimits: modelLimits).remoteShell(streamInput: allowsSteering)
         case .codex:
             CodexCommand(prompt: prompt, resume: resume, model: model, provider: provider,
                          apiKey: apiKey, guestPort: guestPort, modelLimits: modelLimits).remoteShell

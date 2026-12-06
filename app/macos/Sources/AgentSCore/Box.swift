@@ -144,9 +144,9 @@ public struct BoxClaudeCommand: Equatable, Sendable {
         self.modelLimits = modelLimits
     }
 
-    public func arguments(mcpConfigPath: String) -> [String] {
+    public func arguments(mcpConfigPath: String, streamInput: Bool = false) -> [String] {
         let usesAccount = provider == .claudeAccount
-        var args = usesAccount ? ["-p"] : ["-p", prompt]
+        var args = usesAccount || streamInput ? ["-p"] : ["-p", prompt]
         args += [
             "--output-format", "stream-json", "--verbose", "--include-partial-messages",
             // No shell, files or web tools on the Mac: only box's MCP tools.
@@ -163,7 +163,8 @@ public struct BoxClaudeCommand: Equatable, Sendable {
                      "--allowedTools", Box.accountToolRule]
         }
         if let resume { args += ["--resume", resume] }
-        if usesAccount { args += ["--", prompt] }
+        if streamInput { args += ClaudePromptImage.streamingInputArguments }
+        else if usesAccount { args += ["--", prompt] }
         return args
     }
 

@@ -9,6 +9,8 @@ public enum ClaudeEvent: Equatable, Sendable {
     case steeringUnconfirmed(id: String)
     /// The harness consumed user input within the turn.
     case userInputReceived
+    /// Claude aborted a streaming response before processing a new instruction.
+    case interrupted
     /// Words for the user.
     case text(String)
     case textDelta(id: String, text: String)
@@ -112,6 +114,9 @@ public struct ClaudeStream {
             return events
 
         case "user":
+            if object["isReplay"] as? Bool == true, let id = object["uuid"] as? String {
+                return [.steeringResult(id: id.lowercased(), accepted: true)]
+            }
             let blocks = (object["message"] as? [String: Any])?["content"] as? [[String: Any]] ?? []
             return blocks.compactMap { block in
                 guard block["type"] as? String == "tool_result" else { return nil }
@@ -121,6 +126,7 @@ public struct ClaudeStream {
             }
 
         case "result":
+            if object["terminal_reason"] as? String == "aborted_streaming" { return [.interrupted] }
             return [ClaudeEvent.usage(from: object["usage"]),
                     .finished(result: object["result"] as? String,
                               isError: object["is_error"] as? Bool ?? false,

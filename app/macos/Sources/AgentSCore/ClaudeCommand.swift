@@ -42,7 +42,9 @@ public struct ClaudeCommand: Equatable, Sendable {
     public static let tools = "Bash,Read,Write,Edit"
 
     /// The remote shell line, every value single-quoted for the guest's shell.
-    public var remoteShell: String {
+    public var remoteShell: String { remoteShell(streamInput: false) }
+
+    func remoteShell(streamInput: Bool) -> String {
         guard provider != .codexAccount, provider != .openAICompatible else { return "" }
         let usesAccount = provider == .claudeAccount
         var env = ["DISPLAY=:0"]
@@ -63,7 +65,7 @@ public struct ClaudeCommand: Equatable, Sendable {
                 "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1",
             ]
         }
-        var args = usesAccount ? ["claude", "-p"] : ["claude", "-p", quote(prompt)]
+        var args = usesAccount || streamInput ? ["claude", "-p"] : ["claude", "-p", quote(prompt)]
         args += [
             "--output-format", "stream-json", "--verbose", "--include-partial-messages",
             "--permission-mode", "bypassPermissions",
@@ -79,7 +81,8 @@ public struct ClaudeCommand: Equatable, Sendable {
             args += ["--no-chrome", "--setting-sources", quote(""), "--settings", quote(ModelProvider.claudeAccountSettings)]
         }
         if let resume { args += ["--resume", quote(resume)] }
-        if usesAccount { args += ["--", quote(prompt)] }
+        if streamInput { args += ClaudePromptImage.streamingInputArguments }
+        else if usesAccount { args += ["--", quote(prompt)] }
         return "cd ~/work && " + SandboxAccount.profileEnvironment(for: provider)
             + (env + args).joined(separator: " ")
     }

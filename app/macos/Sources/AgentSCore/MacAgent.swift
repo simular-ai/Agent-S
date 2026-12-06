@@ -297,7 +297,7 @@ public struct MacClaudeCommand: Equatable, Sendable {
         ]
         if usesAccount { args += ["--settings", ModelProvider.claudeAccountSettings] }
         if let resume { args += ["--resume", resume] }
-        args += streamInput ? ["--input-format", "stream-json"] : ["--", prompt]
+        args += streamInput ? ClaudePromptImage.streamingInputArguments : ["--", prompt]
         return args
     }
 
@@ -330,7 +330,9 @@ public struct ClaudePromptImage: Sendable {
         self.data = data
     }
 
-    public static func streamMessage(prompt: String, images: [Self]) throws -> Data {
+    static let streamingInputArguments = ["--input-format", "stream-json", "--replay-user-messages"]
+
+    public static func streamMessage(prompt: String, images: [Self], id: String? = nil, interrupt: Bool = false) throws -> Data {
         var content: [[String: Any]] = [["type": "text", "text": prompt]]
         for image in images {
             content.append(["type": "text", "text": "Attached image: \(String(reflecting: image.name))"])
@@ -338,9 +340,13 @@ public struct ClaudePromptImage: Sendable {
                 "type": "base64", "media_type": image.mimeType, "data": image.data.base64EncodedString(),
             ]])
         }
-        var message = try JSONSerialization.data(withJSONObject: [
+        var object: [String: Any] = [
             "type": "user", "message": ["role": "user", "content": content],
-        ])
+            "session_id": "", "parent_tool_use_id": NSNull(),
+        ]
+        if let id { object["uuid"] = id }
+        if interrupt { object["priority"] = "now" }
+        var message = try JSONSerialization.data(withJSONObject: object)
         message.append(0x0A)
         return message
     }

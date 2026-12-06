@@ -367,7 +367,7 @@ final class AgentSession: ObservableObject, Identifiable {
     private var process: Process?
     private var activeAccountProvider: ModelProvider?
     private var submitSteering: ((String) async throws -> Void)?
-    private var sandboxSteering: SandboxSteering?
+    private var steeringInput: TurnSteeringInput?
     private var memoryStore: AgentMemoryStore?
     private var memoryLoaded = false
     private var memoryTurn: MemoryTurn?
@@ -402,7 +402,7 @@ final class AgentSession: ObservableObject, Identifiable {
 
     var supportsSteering: Bool {
         // Keep unrelated follow-ups queued while a reply is being prepared for another agent.
-        activeHandoffTurn == nil && (config.harness == .deepSeek || config.harness == .codex)
+        activeHandoffTurn == nil && config.harness != .sai
     }
 
     struct ChatItemRequest: Equatable {
@@ -881,7 +881,7 @@ final class AgentSession: ObservableObject, Identifiable {
                 guard self.turn == turnID else { return }
                 // An unacknowledged message might have arrived. Keep it queued for an explicit retry.
                 self.pauseQueuedFollowUps()
-                if self.sandboxSteering?.isClosed == true { self.setSteeringReady(false) }
+                if self.steeringInput?.isClosed == true { self.setSteeringReady(false) }
                 if !(error is CancellationError) {
                     self.notice("Couldn’t confirm steering. \(error.localizedDescription)", isError: true)
                     self.onChange?()
@@ -896,12 +896,24 @@ final class AgentSession: ObservableObject, Identifiable {
         if canSteer { tryNextSteering() }
     }
 
+    private func installSteeringInput(_ input: TurnSteeringInput?) {
+        steeringInput = input
+        submitSteering = input.map { input in
+            { [weak self] prompt in
+                guard let self else { throw SteeringDeliveryError.notDelivered }
+                // Let an in-flight tool or approval finish before redirecting Claude.
+                let interrupt = self.harness == .claudeCode && !self.claudeMacToolBusy && !self.hasUnfinishedToolSteps
+                try await input.send(prompt, interrupt: interrupt)
+            }
+        }
+    }
+
     private func endSteering() {
         setSteeringReady(false)
         // The steering task still owns acknowledgement even after the transport closes.
         submitSteering = nil
-        sandboxSteering?.close()
-        sandboxSteering = nil
+        steeringInput?.close()
+        steeringInput = nil
     }
 
     private struct BoxApprovalTarget: Equatable {
@@ -1001,7 +1013,7 @@ final class AgentSession: ObservableObject, Identifiable {
                        acceptsImages: Bool, guestImages: [DeepSeekGuestImage]) {
         guard isRunning else { return } // stopped while the screen was being read
         let sessionKey = SandboxSessions.key(harness: harness, provider: provider)
-        let steering = harness == .deepSeek || harness == .codex ? SandboxSteering() : nil
+        let steering = harness == .sai ? nil : TurnSteeringInput(harness: harness)
         let resume = resumeOnRoute(activeMemoryRoute, legacy: sandboxSessions[sessionKey])
         let guestTurn = SandboxCodexTurn(agentID: config.id, harness: harness)
         let command = harness.remoteShell(prompt: prompt, resume: resume, model: model, ollamaURL: ollamaURL,
@@ -1019,10 +1031,11 @@ final class AgentSession: ObservableObject, Identifiable {
             (try? await shell.run(guestTurn.stopCommand, on: ip, timeout: 35)) != nil
         }
         do {
+            let initialInput = harness == .claudeCode ? try ClaudePromptImage.streamMessage(prompt: prompt, images: []) : nil
             let (process, output) = try shell.stream(launch, on: ip, tunnel: tunnel, standardInput: steering?.input)
             self.process = process
-            sandboxSteering = steering
-            submitSteering = steering.map { $0.send }
+            if let initialInput { steering?.writeInitial(initialInput) }
+            installSteeringInput(steering)
             read(output, harness: harness, turnID: turn, inApp: false, sandboxSessionKey: sessionKey,
                  stopSandboxTurn: stopGuestTurn)
         } catch {
@@ -1122,13 +1135,12 @@ final class AgentSession: ObservableObject, Identifiable {
         runClaudeInApp(prompt, claude: claude, folder: folder, provider: command.provider,
                        accountProfile: usesAccount ? ClaudeAccount.profile(in: dataFolder) : nil,
                        memoryRoute: memoryRoute, legacyResume: legacyResume, verifyRoute: verifyRoute,
-                       resolveModelLimits: resolveModelLimits, prepare: { configDir, promptForModel, resume, limits, boxToken, _ in
-            command.prompt = promptForModel
+                       resolveModelLimits: resolveModelLimits, prepare: { configDir, resume, limits, boxToken in
             command.resume = resume
             command.modelLimits = limits
             guard let boxToken else { throw BoxAccount.connectionRequired }
             try Data(Box.mcpConfig(endpoint: command.boxEndpoint).utf8).write(to: mcp, options: .atomic)
-            return (command.arguments(mcpConfigPath: mcp.path),
+            return (command.arguments(mcpConfigPath: mcp.path, streamInput: true),
                     command.environment(home: FileManager.default.homeDirectoryForCurrentUser.path,
                                         configDir: configDir.path, boxToken: boxToken))
         }, toolsAllowed: { tools in
@@ -1154,8 +1166,7 @@ final class AgentSession: ObservableObject, Identifiable {
                        workingDirectory: usesAccount ? nil : FileManager.default.homeDirectoryForCurrentUser,
                        memoryRoute: memoryRoute, legacyResume: legacyResume, verifyRoute: verifyRoute,
                        resolveModelLimits: resolveModelLimits, includeImages: usesAccount,
-                       prepare: { configDir, promptForModel, resume, limits, _, streamInput in
-            command.prompt = promptForModel
+                       prepare: { configDir, resume, limits, _ in
             command.resume = resume
             command.modelLimits = limits
             var environment = command.environment(home: FileManager.default.homeDirectoryForCurrentUser.path,
@@ -1164,7 +1175,7 @@ final class AgentSession: ObservableObject, Identifiable {
             environment["AGENT_S_TURN"] = self.turn
             self.claudeMacTool = HarnessMacCommand()
             let mcpConfig = try ApprovalServer.claudeToolConfig(port: approvalPort)
-            return (command.arguments(mcpConfig: mcpConfig, streamInput: streamInput), environment)
+            return (command.arguments(mcpConfig: mcpConfig, streamInput: true), environment)
         }, toolsAllowed: { tools in tools.allSatisfy { $0 == MacAgent.mcpCommandTool || $0 == "EndConversation" } },
            toolsRule: "This Mac agents may only use Agent S's approved tools")
     }
@@ -1409,7 +1420,7 @@ final class AgentSession: ObservableObject, Identifiable {
                                 verifyRoute: ((AgentMemoryRoute) async -> AgentMemoryRoute)? = nil,
                                 resolveModelLimits: (() async -> ModelTokenLimits?)? = nil,
                                 includeImages: Bool = false,
-                                prepare: @escaping (URL, String, String?, ModelTokenLimits?, String?, Bool) throws -> ([String], [String: String]),
+                                prepare: @escaping (URL, String?, ModelTokenLimits?, String?) throws -> ([String], [String: String]),
                                 toolsAllowed: @escaping @Sendable ([String]) -> Bool, toolsRule: String) {
         let item = beginTurnMessage(prompt, memoryRoute: memoryRoute)
         isRunning = true
@@ -1466,7 +1477,7 @@ final class AgentSession: ObservableObject, Identifiable {
 
     private func startClaudeInApp(_ prompt: String, resume: String?, claude: URL, folder: URL, accountProfile: URL?,
                                   workingDirectory: URL?, modelLimits: ModelTokenLimits?, boxToken: String?,
-                                  prepare: (URL, String, String?, ModelTokenLimits?, String?, Bool) throws -> ([String], [String: String]),
+                                  prepare: (URL, String?, ModelTokenLimits?, String?) throws -> ([String], [String: String]),
                                   images attachments: ChatAttachments?,
                                   toolsAllowed: @escaping @Sendable ([String]) -> Bool, toolsRule: String, turnID: String) {
         let configDir = accountProfile ?? folder.appendingPathComponent("claude", isDirectory: true)
@@ -1474,15 +1485,16 @@ final class AgentSession: ObservableObject, Identifiable {
         do {
             for dir in [configDir, work] { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
             let images = try attachments?.claudeImages() ?? []
-            let input = images.isEmpty ? nil : try ClaudePromptImage.streamMessage(prompt: prompt, images: images)
-            let (arguments, environment) = try prepare(configDir, prompt, resume, modelLimits, boxToken, input != nil)
+            let input = try ClaudePromptImage.streamMessage(prompt: prompt, images: images)
+            let steering = TurnSteeringInput(harness: .claudeCode)
+            let (arguments, environment) = try prepare(configDir, resume, modelLimits, boxToken)
             let process = Process()
             process.executableURL = claude
             process.arguments = arguments
             process.environment = environment
             process.currentDirectoryURL = workingDirectory ?? work
-            process.standardInput = FileHandle.nullDevice
-            let output = try TurnProcessOutput(starting: process, input: input) { [weak process] line in
+            process.standardInput = steering.input
+            let output = try TurnProcessOutput(starting: process) { [weak process] line in
                 // Defense in depth: if Claude Code ever starts with a tool it shouldn't have, stop
                 // before the model can use it.
                 if line.contains("\"subtype\":\"init\""),
@@ -1495,6 +1507,8 @@ final class AgentSession: ObservableObject, Identifiable {
                 return .output(line)
             }
             appProcess = process
+            steering.writeInitial(input)
+            installSteeringInput(steering)
             read(output, harness: .claudeCode, turnID: turnID, inApp: true)
         } catch {
             closeClaudeMacTool()
@@ -1522,6 +1536,7 @@ final class AgentSession: ObservableObject, Identifiable {
                     default: harness.parse(line: line)
                     }
                     for event in events {
+                        if harness == .claudeCode, self.handleClaudeSteering(event) { continue }
                         if isSandboxCodex, case let .finished(diagnostic?, true, _) = event,
                            let message = SandboxTurnFailure.codexWriterMessage(for: diagnostic) {
                             writerConflict = message
@@ -1572,6 +1587,31 @@ final class AgentSession: ObservableObject, Identifiable {
             self.finish(status: status, stderr: error, sandboxTurn: !inApp,
                         writerConflict: writerConflict, stoppedSafely: stoppedSafely)
         }
+    }
+
+    /// A single Claude process may yield several results when redirected. Close stdin after
+    /// the last result so the CLI exits and the ordinary turn cleanup can run.
+    private func handleClaudeSteering(_ event: ClaudeEvent) -> Bool {
+        switch event {
+        case .started:
+            setSteeringReady(steeringInput?.isClosed == false && supportsSteering)
+        case let .steeringResult(id, accepted):
+            if steeringInput?.acknowledge(id: id, accepted: accepted) == true {
+                apply([.userInputReceived])
+            }
+            return true
+        case .interrupted:
+            if !isStopping, steeringInput?.awaitClaudeInputAfterResult() == true { return true }
+            steeringInput?.close()
+            noteTurnResult(success: false)
+            memoryTurn?.canCommit = false
+        case let .finished(_, isError, _):
+            if !isError, !isStopping, steeringInput?.awaitClaudeInputAfterResult() == true { return true }
+            steeringInput?.close()
+        default:
+            break
+        }
+        return false
     }
 
     // MARK: App-managed harness turns
@@ -2004,10 +2044,10 @@ final class AgentSession: ObservableObject, Identifiable {
         case .steeringReady:
             setSteeringReady(true)
         case let .steeringResult(id, accepted):
-            sandboxSteering?.acknowledge(id: id, accepted: accepted)
+            _ = steeringInput?.acknowledge(id: id, accepted: accepted)
         case let .steeringUnconfirmed(id):
-            sandboxSteering?.markUnconfirmed(id: id)
-        case .userInputReceived, .weeklySubscriptionLimit:
+            steeringInput?.markUnconfirmed(id: id)
+        case .userInputReceived, .weeklySubscriptionLimit, .interrupted:
             break
         case let .started(id, _):
             guard !recordRouteSession(id) else { return }

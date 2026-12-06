@@ -50,7 +50,7 @@ struct ClaudeAccountTests {
         let command = MacClaudeCommand(prompt: "Compare these.\nWhich is lighter?", resume: "session", model: "claude",
                                        provider: .claudeAccount, apiKey: "", baseURL: "", macToolPath: "/mac")
         let args = command.arguments(mcpConfig: "{}", streamInput: true)
-        #expect(args.suffix(4) == ["--resume", "session", "--input-format", "stream-json"])
+        #expect(args.suffix(5) == ["--resume", "session", "--input-format", "stream-json", "--replay-user-messages"])
         #expect(!args.contains(command.prompt))
         #expect(args.contains("--strict-mcp-config"))
         #expect(args.drop(while: { $0 != "--tools" }).dropFirst().first == "")
@@ -76,6 +76,30 @@ struct ClaudeAccountTests {
         ])
     }
 
+    @Test func steeringUsesClaudeReplayAndDistinguishesInterruptedResponses() throws {
+        let packet = try ClaudePromptImage.streamMessage(prompt: "Redirect\nnow", images: [], id: "abc", interrupt: true)
+        let event = try #require(JSONSerialization.jsonObject(with: packet) as? [String: Any])
+        #expect(packet.filter { $0 == 0x0A }.count == 1)
+        #expect(event["uuid"] as? String == "abc")
+        #expect(event["priority"] as? String == "now")
+        #expect(ClaudeStream.parse(line: #"{"type":"user","isReplay":true,"uuid":"ABC"}"#) ==
+            [.steeringResult(id: "abc", accepted: true)])
+        #expect(ClaudeStream.parse(line: #"{"type":"user","uuid":"ABC"}"#).isEmpty)
+        #expect(ClaudeStream.parse(line: #"{"type":"result","is_error":true,"terminal_reason":"aborted_streaming"}"#) ==
+            [.interrupted])
+        #expect(ClaudeStream.parse(line: #"{"type":"result","is_error":true,"result":"API error"}"#) ==
+            [.finished(result: "API error", isError: true, costUSD: nil)])
+    }
+
+    @Test func sandboxClaudeCanTakePromptsOverStandardInput() {
+        let command = Harness.claudeCode.remoteShell(prompt: "Keep this out of the shell", resume: "session",
+                                                    model: "claude", ollamaURL: "http://localhost:11434",
+                                                    provider: .claudeAccount, allowsSteering: true)
+        #expect(command.contains("--input-format stream-json --replay-user-messages"))
+        #expect(command.contains("--resume 'session'"))
+        #expect(!command.contains("Keep this out of the shell"))
+    }
+
     @Test func boxUsesNativeCredentialsAndOnlyBoxTools() {
         let command = BoxClaudeCommand(prompt: "Hi", resume: nil, model: "gemma4", provider: .claudeAccount,
                                        apiKey: "local-proxy-token", boxName: nil, baseURL: "http://127.0.0.1:11434")
@@ -85,6 +109,10 @@ struct ClaudeAccountTests {
         #expect(env["ENABLE_CLAUDEAI_MCP_SERVERS"] == "false")
         #expect(env["ENABLE_TOOL_SEARCH"] == "false")
         #expect(!env.keys.contains { $0.hasPrefix("ANTHROPIC_") || $0.hasPrefix("CLAUDE_CODE_MAX_") })
+
+        let streamed = command.arguments(mcpConfigPath: "/box-mcp.json", streamInput: true)
+        #expect(streamed.suffix(3) == ["--input-format", "stream-json", "--replay-user-messages"])
+        #expect(!streamed.contains(command.prompt))
 
         let args = command.arguments(mcpConfigPath: "/box-mcp.json")
         #expect(args.contains("--strict-mcp-config"))
