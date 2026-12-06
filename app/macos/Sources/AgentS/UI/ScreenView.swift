@@ -56,6 +56,10 @@ struct ComputerPanel: View {
                     ContextView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             } else {
+            // Keep variable-length status text from widening the sandbox toolbar.
+            if model.phase != .ready, !model.isSavingSandbox, !showsSavedSandbox {
+                sandboxStatus
+            }
             Group {
                 if panelMode == .files {
                     FilesPanel()
@@ -63,7 +67,7 @@ struct ComputerPanel: View {
                 } else if model.isSavingSandbox {
                     ProgressView("Saving sandbox…").frame(height: 260)
                 } else if model.phase == .stopping {
-                    ProgressView(model.status.label).frame(height: 260)
+                    ProgressView().accessibilityLabel(model.status.label).frame(height: 260)
                 } else if showsSavedSandbox {
                     savedSandbox.frame(height: 260)
                 } else if let machine = model.vm.machine {
@@ -120,9 +124,6 @@ struct ComputerPanel: View {
                 Text(model.boxName.isEmpty ? "Simular Box" : model.boxName).font(.callout).foregroundStyle(.secondary).lineLimit(1)
             } else if model.harness == .sai {
                 Text(model.saiMachineName).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-            } else if model.phase != .ready, !model.isSavingSandbox, !showsSavedSandbox {
-                Text(model.status.label).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-                    .truncationMode(.tail)
             }
             if model.agent.config.usesLocalComputer {
                 Picker("Show", selection: $panelMode) {
@@ -152,6 +153,17 @@ struct ComputerPanel: View {
         // Maximized, the panel starts at the window's left edge: clear the traffic lights.
         .padding(.leading, maximized ? 64 : 0)
         .frame(height: Theme.titleBarHeight)
+    }
+
+    private var sandboxStatus: some View {
+        Text(model.status.label)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .lineLimit(2)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 8)
     }
 
     private func sandboxControls<Style: LabelStyle>(_ labelStyle: Style,
