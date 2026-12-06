@@ -515,12 +515,14 @@ final class TaskChats: ObservableObject {
                              attachmentPreviews: [Data?]? = nil, originalUserMessageID: UUID? = nil,
                              replyToMessageID: UUID? = nil, requestMessageID: UUID? = nil,
                              attachmentBatchID: UUID? = nil, transcriptOrder: Int? = nil,
-                             needsOpenRouterKey: Bool? = nil, isPartialReply: Bool? = nil) -> TaskChatMessage {
+                             needsOpenRouterKey: Bool? = nil, isPartialReply: Bool? = nil,
+                             wasStopped: Bool? = nil) -> TaskChatMessage {
         TaskChatMessage(author: author, text: text, attachmentNames: attachmentNames,
                         attachmentPreviews: attachmentPreviews, originalUserMessageID: originalUserMessageID,
                         replyToMessageID: replyToMessageID, requestMessageID: requestMessageID,
                         attachmentBatchID: attachmentBatchID, transcriptOrder: transcriptOrder ?? nextTranscriptOrder(),
-                        needsOpenRouterKey: needsOpenRouterKey, isPartialReply: isPartialReply, sentAt: Date())
+                        needsOpenRouterKey: needsOpenRouterKey, isPartialReply: isPartialReply,
+                        wasStopped: wasStopped, sentAt: Date())
     }
 
     func busyOffers(in roomID: UUID) -> [TaskChatBusyOffer] {
@@ -996,7 +998,19 @@ final class TaskChats: ObservableObject {
             updated[index].unfinishedRuns = max(0, updated[index].unfinishedRuns - 1)
             let author = TaskChatMessage.Author.bot(id: active.member.id, name: session.config.name,
                 avatarColor: session.config.avatarColor, avatarImage: session.config.avatarImage)
-            if success, !canceled, let text = session.taskReply {
+            if canceled {
+                let message: TaskChatMessage
+                if let progress = session.taskProgressMessages.last {
+                    message = makeMessage(author: author, text: progress.text,
+                        originalUserMessageID: active.originalUserMessageID, requestMessageID: request.rootID,
+                        transcriptOrder: active.transcriptOrder, isPartialReply: true, wasStopped: true)
+                } else {
+                    message = makeMessage(author: .notice, text: "\(active.displayName) stopped.",
+                        requestMessageID: request.rootID, transcriptOrder: active.transcriptOrder)
+                }
+                updated[index].messages.insertInTranscript(message)
+                persistResult(updated)
+            } else if success, let text = session.taskReply {
                 let reply = makeMessage(author: author,
                     text: text, originalUserMessageID: active.originalUserMessageID,
                     requestMessageID: request.rootID, transcriptOrder: active.transcriptOrder)
@@ -1044,9 +1058,8 @@ final class TaskChats: ObservableObject {
                         transcriptOrder: active.transcriptOrder, isPartialReply: true)
                     updated[index].messages.insertInTranscript(message)
                 }
-                let failure = canceled || success ? nil : session.taskFailure
-                let reason = if canceled { "stopped." }
-                    else if success { "finished without a reply." }
+                let failure = success ? nil : session.taskFailure
+                let reason = if success { "finished without a reply." }
                     else { "couldn’t finish. \(failure?.text ?? "")" }
                 updated[index].messages.insertInTranscript(makeMessage(author: .notice,
                     text: "\(active.displayName) \(reason)".trimmingCharacters(in: .whitespaces),
