@@ -37,11 +37,14 @@ def run_agent_s(task, max_steps=15, enable_reflection=True, enable_local_env=Fal
             "error": "agent_s executable not found"
         }
 
+    # Main model; override with AGENT_S_MODEL
+    model = os.environ.get("AGENT_S_MODEL", "claude-sonnet-4-6")
+
     # Build base command
     cmd = [
         agent_s_path,
         "--provider", "anthropic",
-        "--model", "claude-sonnet-4-5",
+        "--model", model,
         "--model_temperature", "1.0",
         "--max_trajectory_length", str(max_steps),
         "--task", task,

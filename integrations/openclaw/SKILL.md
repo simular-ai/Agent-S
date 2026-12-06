@@ -61,7 +61,7 @@ agent_s_task(task="Open System Preferences and check the current display resolut
 ## Technical Details
 
 Agent-S uses:
-- **Main Model**: Claude Sonnet 4.5 for reasoning and planning
+- **Main Model**: Claude Sonnet 4.6 (override with `AGENT_S_MODEL`) for reasoning and planning
 - **Grounding Model**: UI-TARS-1.5-7B for visual grounding and coordinate extraction
 - **Screen Resolution**: Automatically scaled to 2400px max dimension
 - **Platform Support**: macOS, Linux, Windows
@@ -86,6 +86,7 @@ Agent-S requires configuration via environment variables:
 
 **Optional:**
 - `AGENT_S_GROUND_API_KEY`: API key for grounding endpoint
+- `AGENT_S_MODEL`: Anthropic main model (default: claude-sonnet-4-6)
 
 See the README.md in this directory for detailed setup instructions.
 
