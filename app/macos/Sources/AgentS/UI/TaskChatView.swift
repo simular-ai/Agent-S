@@ -326,6 +326,55 @@ struct TaskChatView: View {
             .contentShape(Capsule())
     }
 
+    private func queuedReplyCard(_ replies: [TaskChatQueuedReply], waitingReason: String?,
+                                 messagesByID: [UUID: TaskChatMessage], revealOriginal: @escaping (UUID) -> Void,
+                                 cancel: @escaping () -> Void) -> some View {
+        let queueSummary = replies.count == 1 ? Text("1 reply queued") : Text("\(replies.count) replies queued")
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label {
+                    if let waitingReason, replies.isEmpty {
+                        Text(verbatim: waitingReason)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        queueSummary
+                    }
+                } icon: {
+                    Image(systemName: "clock")
+                }
+                .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("Cancel queued replies", role: .destructive, action: cancel)
+                    .controlSize(.small)
+                    .fixedSize()
+            }
+            if let waitingReason, !replies.isEmpty {
+                Text(verbatim: waitingReason)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(replies) { reply in
+                VStack(alignment: .leading, spacing: 0) {
+                    Group {
+                        if let memberName = reply.memberName {
+                            Text(verbatim: memberName)
+                        } else {
+                            Text("Agent to be selected")
+                        }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    ForEach(reply.triggerIDs, id: \.self) { triggerID in
+                        if let message = messagesByID[triggerID] {
+                            TaskChatReplyQuote(message: message, revealOriginal: revealOriginal)
+                        }
+                    }
+                }
+                .padding(.leading, 18)
+            }
+        }
+    }
+
     private func transcript(_ room: TaskChatRoom) -> some View {
         let messagesByID = Dictionary(room.messages.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let activeRuns = taskChats.activeRuns(for: room.id)
@@ -333,7 +382,8 @@ struct TaskChatView: View {
             .sorted { $0.order < $1.order }
         let busyOffers = taskChats.busyOffers(in: room.id)
         let steeringStatuses = taskChats.steeringStatuses(in: room.id)
-        let queued = taskChats.pendingCount(for: room.id) - busyOffers.count
+        let queuedReplies = taskChats.queuedReplies(in: room, excluding: Set(busyOffers.map(\.id)))
+        let queued = queuedReplies.count
         let waitingReason = taskChats.waitingReason(for: room.id)
         let showsQueue = queued > 0 || waitingReason != nil
         let continuations = room.continuationOffers
@@ -400,26 +450,9 @@ struct TaskChatView: View {
                         }
                     }
                     if showsQueue {
-                        let queueSummary = queued == 1 ? "1 reply queued" : "\(queued) replies queued"
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Label {
-                                    Text(verbatim: waitingReason ?? queueSummary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                } icon: {
-                                    Image(systemName: "clock")
-                                }
-                                .font(.caption).foregroundStyle(.secondary)
-                                Spacer()
-                                Button("Cancel queued replies", role: .destructive) { taskChats.cancelPending(in: room.id) }
-                                    .controlSize(.small)
-                                    .fixedSize()
-                            }
-                            if waitingReason != nil, queued > 1 {
-                                Text(queueSummary).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        .id(ScrollAnchor.queued)
+                        queuedReplyCard(queuedReplies, waitingReason: waitingReason, messagesByID: messagesByID,
+                                        revealOriginal: revealOriginal, cancel: { taskChats.cancelPending(in: room.id) })
+                            .id(ScrollAnchor.queued)
                     }
                     ForEach(busyOffers) { offer in
                         TaskChatBusyCard(offer: offer, session: offer.run.session) { choice in

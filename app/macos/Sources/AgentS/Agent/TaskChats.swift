@@ -176,6 +176,12 @@ struct TaskChatBusyOffer: Identifiable {
     let canClone: Bool
 }
 
+struct TaskChatQueuedReply: Identifiable {
+    let id: UUID
+    let memberName: String?
+    let triggerIDs: [UUID]
+}
+
 enum TaskChatBusyChoice {
     case wait
     case steer
@@ -499,6 +505,15 @@ final class TaskChats: ObservableObject {
     func sendError(for id: UUID) -> String? { sendErrors[id] }
 
     func pendingCount(for id: UUID) -> Int { queue.count { $0.taskID == id && $0.steering == nil } }
+
+    func queuedReplies(in room: TaskChatRoom, excluding busyOfferIDs: Set<UUID>) -> [TaskChatQueuedReply] {
+        return queue.compactMap { request in
+            guard request.taskID == room.id, request.steering == nil,
+                  !busyOfferIDs.contains(request.id) else { return nil }
+            let memberName = room.members.first { $0.id == request.botID }?.name
+            return TaskChatQueuedReply(id: request.id, memberName: memberName, triggerIDs: request.triggerIDs)
+        }
+    }
 
     func active(for roomID: UUID) -> TaskChatRun? { activeRuns(for: roomID).first }
 
