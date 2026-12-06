@@ -104,8 +104,11 @@ public struct ChatAttachments {
 
     private static func tooLarge(_ name: String) -> Failure { Failure(message: "\(name) exceeds the 25 MB attachment limit. A This Mac agent can receive it by path.") }
 
-    private struct Failure: LocalizedError {
-        let message: String
-        var errorDescription: String? { message }
+    package struct Failure: LocalizedError {
+        private let message: String
+
+        package init(message: String) { self.message = message }
+
+        package var errorDescription: String? { message }
     }
 }
