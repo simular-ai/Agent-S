@@ -432,9 +432,21 @@ final class TaskChats: ObservableObject {
                 return false
             }
             do {
-                // Keep a chat-owned copy. The agent receives its own working copy on dispatch.
+                // Keep room-owned copies of transferable files. Oversized files stay at their original paths.
                 try files.ensureFolders()
-                attachments = try ChatAttachments.stage(attachmentURLs, in: files.root, agentID: id)
+                let batch = try ChatAttachments.stage(attachmentURLs, in: files.root, agentID: id,
+                                                      allowLocalReferences: true)
+                if batch.containsLocalReferences {
+                    let localRecipients = Set(room.members.compactMap { member in
+                        room.routes[member.id].map(AppModel.canReceiveLocalFileReferences) == true ? member.id : nil
+                    })
+                    guard recipients.isEmpty ? !localRecipients.isEmpty : recipients.allSatisfy(localRecipients.contains) else {
+                        batch.discard()
+                        sendErrors[id] = "Files over 25 MB can only be shared with This Mac agents. Choose a This Mac recipient."
+                        return false
+                    }
+                }
+                attachments = batch
             } catch {
                 sendErrors[id] = "Couldn’t attach the files. \(error.localizedDescription)"
                 return false
@@ -846,8 +858,8 @@ final class TaskChats: ObservableObject {
             running.append(RunningRequest(run: run, request: request))
             session.onTurnEnded = { [weak self] session, success in self?.complete(session, success: success) }
             if config.privacy == .thisMac { model.observeMacUIActivity(for: session) }
-            let attachmentURLs = request.includesAttachments ? round.attachments?.files ?? [] : []
-            switch model.launchTaskRun(prompt, session: session, attachmentURLs: attachmentURLs) {
+            let attachments = request.includesAttachments ? round.attachments : nil
+            switch model.launchTaskRun(prompt, session: session, attachments: attachments) {
             case .started:
                 queue.removeAll { $0.id == request.id }
             case let .wait(reason):
@@ -871,11 +883,13 @@ final class TaskChats: ObservableObject {
         guard let model, let round = rounds[request.rootID],
               let index = room.messages.firstIndex(where: { $0.id == request.rootID }) else { return nil }
         let activeMembers = Set(running.map(\.run.member.id))
+        let requiresThisMac = request.includesAttachments && round.attachments?.containsLocalReferences == true
         let candidates: [TaskChatResponder.Candidate] = room.members.compactMap { member in
             guard let bot = model.agents.first(where: { $0.id == member.id }),
                   let authorized = round.routes[member.id], authorized == room.routes[member.id],
                   authorized == Self.routingConfig(bot.config),
-                  !request.includesAttachments || AppModel.canAttachFiles(to: bot.config) else { return nil }
+                  !request.includesAttachments || AppModel.canAttachFiles(to: bot.config),
+                  !requiresThisMac || AppModel.canReceiveLocalFileReferences(bot.config) else { return nil }
             let config = bot.config
             let specialties: [String] = switch config.harness {
             case .codex, .claudeCode: ["code", "repository", "debugging", "terminal"]

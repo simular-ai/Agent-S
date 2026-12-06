@@ -1,67 +1,14 @@
 import AgentSCore
-import Darwin
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-/// Copies the files selected in the composer before the turn starts. Only the selected bytes
-/// cross to another computer. The chat transcript can keep small local previews of the images.
-struct ChatAttachments {
-    static let maximumFileBytes = 25_000_000
-
-    let folder: URL
-    let files: [URL]
-
-    static func folder(in dataFolder: URL, agentID: UUID) -> URL {
-        dataFolder.appendingPathComponent("chat-attachments", isDirectory: true)
-            .appendingPathComponent(agentID.uuidString, isDirectory: true)
-    }
-
-    static func stage(_ selections: [URL], in dataFolder: URL, agentID: UUID) throws -> Self {
-        let folder = folder(in: dataFolder, agentID: agentID).appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let manager = FileManager.default
-        do {
-            let copies = try selections.enumerated().map { index, selection in
-                let name = selection.lastPathComponent
-                guard selection.isFileURL, !name.isEmpty, name != ".", name != ".." else {
-                    throw Failure(message: "Choose a file to attach.")
-                }
-                let accessed = selection.startAccessingSecurityScopedResource()
-                defer { if accessed { selection.stopAccessingSecurityScopedResource() } }
-                let descriptor = open(selection.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-                guard descriptor >= 0 else { throw Failure(message: "Couldn’t open \(name).") }
-                let input = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-                defer { try? input.close() }
-                var details = stat()
-                guard fstat(descriptor, &details) == 0, details.st_mode & S_IFMT == S_IFREG else {
-                    throw Failure(message: "\(name) isn’t a regular file.")
-                }
-                guard details.st_size <= maximumFileBytes else { throw tooLarge(name) }
-                var data = Data()
-                while let chunk = try input.read(upToCount: min(1_048_576, maximumFileBytes + 1 - data.count)), !chunk.isEmpty {
-                    data.append(chunk)
-                    guard data.count <= maximumFileBytes else { throw tooLarge(name) }
-                }
-                let directory = folder.appendingPathComponent(String(index), isDirectory: true)
-                let copy = directory.appendingPathComponent(name, isDirectory: false)
-                try manager.createDirectory(at: directory, withIntermediateDirectories: true,
-                                            attributes: [.posixPermissions: 0o700])
-                try data.write(to: copy, options: .withoutOverwriting)
-                try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: copy.path)
-                return copy
-            }
-            return Self(folder: folder, files: copies)
-        } catch {
-            try? manager.removeItem(at: folder)
-            throw error
-        }
-    }
-
-    func discard() { try? FileManager.default.removeItem(at: folder) }
-
+extension ChatAttachments {
     /// Preserve attachment order, including files that have no image preview.
     func imagePreviews() -> [Data?]? {
-        let previews = files.map { Self.imagePreview(for: $0) }
+        let previews = files.enumerated().map { index, file in
+            isLocalReference(at: index) ? nil : Self.imagePreview(for: file)
+        }
         return previews.contains { $0 != nil } ? previews : nil
     }
 
@@ -94,7 +41,8 @@ struct ChatAttachments {
 
     func claudeImages() throws -> [ClaudePromptImage] {
         let formats: [UTType: String] = [.png: "image/png", .jpeg: "image/jpeg", .gif: "image/gif", .webP: "image/webp"]
-        return try files.compactMap { file in
+        return try files.enumerated().compactMap { index, file in
+            guard !isLocalReference(at: index) else { return nil }
             guard let source = CGImageSourceCreateWithURL(file as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
                   let identifier = CGImageSourceGetType(source),
                   let type = UTType(identifier as String), type.conforms(to: .image) else { return nil }
@@ -119,6 +67,7 @@ struct ChatAttachments {
         ]
         var remainingBytes = DeepSeekPromptImage.maximumBatchBytes
         return try files.enumerated().compactMap { index, file in
+            guard !isLocalReference(at: index) else { return nil }
             guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
                   let identifier = CGImageSourceGetType(source),
                   let type = UTType(identifier as String), let mimeType = formats[type] else { return nil }
@@ -135,6 +84,7 @@ struct ChatAttachments {
     }
 
     func copyToSandbox(shell: GuestShell, ip: String) async throws -> [String] {
+        guard !containsLocalReferences else { throw CocoaError(.fileReadTooLarge) }
         guard !files.isEmpty else { return [] }
         try Task.checkCancellation()
         let destination = "/home/\(GuestSetup.user)/.agent-s-attachments-\(UUID().uuidString)"
@@ -217,11 +167,4 @@ struct ChatAttachments {
     }
 
     private static func quote(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'" }
-
-    private static func tooLarge(_ name: String) -> Failure { Failure(message: "\(name) exceeds the 25 MB attachment limit.") }
-
-    private struct Failure: LocalizedError {
-        let message: String
-        var errorDescription: String? { message }
-    }
 }

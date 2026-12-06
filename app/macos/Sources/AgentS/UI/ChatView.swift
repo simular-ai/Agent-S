@@ -929,6 +929,11 @@ struct ChatView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 14)
+        } else if AppModel.canReceiveLocalFileReferences(agent.config), attachmentDraft.hasOversizedFiles {
+            Text("Files over 25 MB are shared by path. Keep them in place while the agent works.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 14)
         }
     }
 
@@ -1193,6 +1198,8 @@ struct ComposerAttachmentDraft {
     var pendingDrops = 0
     var error: String?
 
+    var hasOversizedFiles: Bool { files.contains { $0.isOversized } }
+
     mutating func append(_ file: ComposerFile) {
         guard !files.contains(where: { $0.url.standardizedFileURL == file.url.standardizedFileURL }) else { return }
         files.append(file)
@@ -1222,15 +1229,22 @@ struct ComposerAttachmentDraft {
 struct ComposerFile: Identifiable, Sendable {
     let id = UUID()
     let url: URL
+    let isOversized: Bool
     private let temporaryImage: TemporaryComposerImage?
 
     init(url: URL) {
         self.url = url
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        let metadata = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        isOversized = metadata?.isRegularFile == true
+            && (metadata?.fileSize ?? 0) > ChatAttachments.maximumFileBytes
         temporaryImage = nil
     }
 
     private init(image: TemporaryComposerImage) {
         url = image.url
+        isOversized = false
         temporaryImage = image
     }
 
