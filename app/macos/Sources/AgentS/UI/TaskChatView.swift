@@ -989,12 +989,14 @@ struct TaskChatMessageRow: View {
                     replyButton
                 }
                 if message.isPartialReply == true {
-                    Text("Partial reply").font(.caption).foregroundStyle(.secondary)
+                    Text(message.wasStopped == true ? "Stopped" : "Partial reply")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 if let quote {
                     TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal)
                 }
-                ChatMarkdown(markdown: message.text, mentionFormatting: mentionFormatting)
+                ChatMarkdown(markdown: message.text, mentionFormatting: mentionFormatting,
+                             latestBlockOnly: message.wasStopped == true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, TaskChatMessageLayout.messageInset).padding(.vertical, 8)

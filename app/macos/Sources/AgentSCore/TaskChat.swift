@@ -29,6 +29,7 @@ public struct TaskChatMessage: Identifiable, Equatable, Codable, Sendable {
     public let sentAt: Date?
     public let needsOpenRouterKey: Bool?
     public let isPartialReply: Bool?
+    public let wasStopped: Bool?
     /// Whether this user message was delivered into an active turn.
     public var isSteering: Bool?
     public let attachmentNames: [String]?
@@ -55,13 +56,14 @@ public struct TaskChatMessage: Identifiable, Equatable, Codable, Sendable {
                 replyToMessageID: UUID? = nil, requestMessageID: UUID? = nil, attachmentBatchID: UUID? = nil,
                 transcriptOrder: Int? = nil,
                 needsOpenRouterKey: Bool? = nil, isPartialReply: Bool? = nil, isSteering: Bool? = nil,
-                sentAt: Date? = nil) {
+                wasStopped: Bool? = nil, sentAt: Date? = nil) {
         self.id = id
         self.author = author
         self.text = text
         self.sentAt = sentAt
         self.needsOpenRouterKey = needsOpenRouterKey
         self.isPartialReply = isPartialReply
+        self.wasStopped = wasStopped
         self.isSteering = isSteering
         self.attachmentNames = attachmentNames
         self.attachmentPreviews = attachmentPreviews
