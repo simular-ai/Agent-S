@@ -19,6 +19,7 @@ struct ChatMentionFormatting: Equatable {
 struct ChatMarkdown: View {
     let markdown: String
     var mentionFormatting: ChatMentionFormatting? = nil
+    var latestBlockOnly = false
 
     var body: some View {
         let content = preparedContent()
@@ -30,7 +31,7 @@ struct ChatMarkdown: View {
     }
 
     private func preparedContent() -> PreparedContent {
-        let key = markdown as NSString
+        let key = "\(latestBlockOnly):\(markdown)" as NSString
         if let cached = Self.cache.object(forKey: key), cached.mentionFormatting == mentionFormatting {
             return cached
         }
@@ -39,18 +40,28 @@ struct ChatMarkdown: View {
         // SwiftMarkdownView omits raw HTML nodes, which can include reply text in a block.
         let blocks = Self.containsRawHTML(markdown) ? [] : MarkdownContent(parsing: markdown).blocks
         if blocks.isEmpty && !markdown.isEmpty {
-            content = PreparedContent(mentionFormatting: mentionFormatting, fallback: fallbackText)
+            let source = latestBlockOnly ? latestFallbackParagraph : markdown
+            content = PreparedContent(mentionFormatting: mentionFormatting, fallback: fallbackText(source))
         } else {
-            let formatted = blocks.map { $0.forChat(mentionRanges: mentionFormatting?.ranges(in:)) }
+            let visibleBlocks = latestBlockOnly ? blocks.suffix(1) : blocks[...]
+            let formatted = visibleBlocks.map { $0.forChat(mentionRanges: mentionFormatting?.ranges(in:)) }
             content = PreparedContent(mentionFormatting: mentionFormatting, blocks: formatted)
         }
         Self.cache.setObject(content, forKey: key, cost: markdown.utf8.count)
         return content
     }
 
-    private var fallbackText: AttributedString {
-        var content = (try? AttributedString(markdown: markdown,
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(markdown)
+    private var latestFallbackParagraph: String {
+        let lines = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        let boundary = lines.lastIndex { $0.allSatisfy(\.isWhitespace) }
+        let start = boundary.map { lines.index(after: $0) } ?? lines.startIndex
+        return lines[start...].joined(separator: "\n")
+    }
+
+    private func fallbackText(_ source: String) -> AttributedString {
+        var content = (try? AttributedString(markdown: source,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(source)
         if let mentionFormatting {
             for mention in mentionFormatting.ranges(in: String(content.characters)) {
                 guard let range = Range(mention, in: content) else { continue }

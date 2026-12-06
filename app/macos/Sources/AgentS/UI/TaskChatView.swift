@@ -1117,7 +1117,7 @@ private struct TaskChatAgentReply: View {
             if let quote {
                 TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal)
             }
-            ChatMarkdown(markdown: text, mentionFormatting: mentionFormatting)
+            ChatMarkdown(markdown: text, mentionFormatting: mentionFormatting, latestBlockOnly: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -1172,8 +1172,7 @@ private struct TaskChatLiveRun: View {
         let approvals = session.pendingActionItems
         let approvalIDs = Set(approvals.map(\.id))
         let transcript = ChatTranscript(session.items)
-        let replies = session.taskProgressMessages
-        let latestReplyID = replies.last?.id
+        let latestReplyID = session.taskProgressMessages.last?.id
         let steps = session.items.filter { item in
             if case .step = item.kind { return true }
             return false
@@ -1237,10 +1236,9 @@ private struct TaskChatLiveRun: View {
                     }
                 case let .message(item):
                     // The .user row contains the generated group prompt.
-                    if item.kind == .agent {
+                    if item.id == latestReplyID {
                         TaskChatAgentReply(text: item.text, mentionFormatting: mentionFormatting,
-                                           quote: item.id == replies.first?.id ? quote : nil,
-                                           revealOriginal: revealOriginal)
+                                           quote: quote, revealOriginal: revealOriginal)
                             .padding(.leading, TaskChatMessageLayout.textLeadingInset)
                             .padding(.trailing, TaskChatMessageLayout.messageInset)
                             .padding(.vertical, 2)
