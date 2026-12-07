@@ -61,6 +61,21 @@ sandbox disk carry over.
 The Computer panel shows pending requests and open work first. Check items under
 **Open work** to run them together in one chat turn or delete them from memory.
 
+### Learned procedures
+
+Each finished turn is recorded locally as evidence: the task, the tools it used, and whether
+anything outside the agent confirmed the result. In the same panel, **Procedures → Learn now**
+clusters those turns and saves a **hint** when three of them match and you marked them as worked.
+A hint is never sent to the model and never run.
+
+A **procedure** is the checked artifact, and it only exists once someone supplies a contract:
+an executable precondition, an executable postcondition, and a named failure signature. After you
+run it and confirm it, it becomes active for that agent on that route only, and it is
+recalled with a banner that says so. Change the app version or the computer and the activation
+expires; the next turn falls back to model reasoning instead of a stale shortcut.
+
+Everything stays on this Mac, in `procedures/` and `episodes/` under Application Support.
+
 ## Choose how an agent runs
 
 On first launch, pick a harness and model for **Sandbox on This Mac**, then click

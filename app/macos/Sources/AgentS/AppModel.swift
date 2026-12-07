@@ -1046,6 +1046,7 @@ final class AppModel: ObservableObject {
 
     private func adopt(_ session: AgentSession) {
         session.attachMemory(dataFolder: files.root)
+        session.setProcedureLibrary(procedureLibrary)
         observeWeeklyLimits(for: session)
         session.onChange = { [weak self] in
             self?.objectWillChange.send()
@@ -1166,6 +1167,7 @@ final class AppModel: ObservableObject {
         selectedAgentID = UUID()
         needsFirstAgentSetup = isFreshInstallation
         loadAgents()
+        refreshProcedures()
         let saved = (UserDefaults.standard.string(forKey: "selectedAgent") ?? GuestFiles.legacy.first.flatMap { identity in
             UserDefaults(suiteName: identity.0)?.string(forKey: "selectedAgent")
         }).flatMap(UUID.init(uuidString:))
@@ -1240,6 +1242,114 @@ final class AppModel: ObservableObject {
 
     func openWork(for session: AgentSession) -> [AgentMemoryNote] {
         session.memory.notes(for: memoryRoute(for: session)).filter { $0.kind == .activeWork && $0.status == .open }
+    }
+
+    // MARK: - Procedures
+
+    /// The shared procedure library. Agents keep only their own activation lockfile.
+    @Published private(set) var procedureLibrary = ProcedureLibrary()
+    @Published private(set) var procedureError: String?
+    @Published private(set) var procedureSummary: String?
+    @Published private(set) var procedureLearning = false
+
+    private var procedureStore: ProcedureStore { ProcedureStore(dataFolder: files.root) }
+
+    func refreshProcedures() {
+        do {
+            procedureLibrary = try procedureStore.loadLibrary()
+            procedureError = nil
+        } catch {
+            procedureError = "Couldn't read procedures. \(error.localizedDescription)"
+        }
+        for session in agents { session.setProcedureLibrary(procedureLibrary) }
+    }
+
+    /// The manual trigger. Deterministic: it clusters recorded turns and saves hints. It never writes a
+    /// procedure, because a procedure needs a contract only a person or a replay can supply.
+    func learnProcedures() {
+        guard !procedureLearning else { return }
+        procedureLearning = true
+        defer { procedureLearning = false }
+        var episodes: [Episode] = []
+        for session in agents {
+            episodes += (try? EpisodeStore(dataFolder: files.root, agentID: session.id).load()) ?? []
+        }
+        let mined = ProcedureMiner.mine(episodes, existing: procedureLibrary)
+        var library = procedureLibrary
+        var added: [ProcedureHint] = []
+        for hint in mined where (try? library.addHint(hint)) ?? false {
+            added.append(hint)
+        }
+        if !added.isEmpty {
+            do {
+                try procedureStore.saveLibrary(library)
+            } catch {
+                procedureError = "Couldn't save learned hints. \(error.localizedDescription)"
+                return
+            }
+            procedureLibrary = library
+            for session in agents { session.setProcedureLibrary(library) }
+        }
+        let verified = episodes.filter { $0.outcome == .verifiedSuccess }.count
+        procedureSummary = added.isEmpty
+            ? "Nothing new yet: \(verified) verified turn\(verified == 1 ? "" : "s") of \(episodes.count) recorded. "
+                + "A hint needs three verified turns of the same shape."
+            : "Saved \(added.count) hint\(added.count == 1 ? "" : "s") from \(episodes.count) recorded turns."
+    }
+
+    private func save(_ library: ProcedureLibrary) throws {
+        try procedureStore.saveLibrary(library)
+        procedureLibrary = library
+        for session in agents { session.setProcedureLibrary(library) }
+    }
+
+    /// A person ran it and saw the effect. That is an independent check; the agent's own word is not.
+    func confirmProcedure(_ id: UUID, for session: AgentSession) throws {
+        var library = procedureLibrary
+        let verification = try ProcedureVerification(
+            isUserConfirmed: true, fingerprint: session.procedureEnvironment().fingerprint)
+        try library.verify(id: id, with: verification)
+        try save(library)
+    }
+
+    func retireProcedure(_ id: UUID) throws {
+        var library = procedureLibrary
+        try library.retire(id: id)
+        try save(library)
+    }
+
+    func forgetHint(_ id: UUID) throws {
+        var library = procedureLibrary
+        guard library.forgetHint(id: id) else { return }
+        try save(library)
+    }
+
+    /// Activate a verified procedure for one agent on its current route.
+    func activateProcedure(_ id: UUID, for session: AgentSession) throws {
+        guard let procedure = procedureLibrary.procedure(id: id), procedure.status == .active else {
+            throw ProcedureError.unverifiedActivation
+        }
+        try session.setProcedure(id, active: true, route: memoryRoute(for: session),
+                                 fingerprint: session.procedureEnvironment().fingerprint)
+    }
+
+    func deactivateProcedure(_ id: UUID, for session: AgentSession) throws {
+        try session.setProcedure(id, active: false, route: memoryRoute(for: session),
+                                 fingerprint: session.procedureEnvironment().fingerprint)
+    }
+
+    func addProcedure(_ draft: ProcedureDraft, for session: AgentSession) throws {
+        let contract = try ProcedureContract(
+            preconditions: [try ProcedureCheck(summary: draft.preconditionSummary, command: draft.preconditionCommand)],
+            postconditions: [try ProcedureCheck(summary: draft.postconditionSummary, command: draft.postconditionCommand)],
+            failureSignatures: [draft.failureSignature])
+        let procedure = try Procedure(intent: draft.intent, summary: draft.summary, code: draft.code,
+                                      contract: contract,
+                                      fingerprint: session.procedureEnvironment().fingerprint,
+                                      provenance: try ProcedureProvenance(origin: .manual))
+        var library = procedureLibrary
+        try library.add(procedure)
+        try save(library)
     }
 
     private func ollamaInference(for name: String) -> AgentMemoryRoute.OllamaInference {

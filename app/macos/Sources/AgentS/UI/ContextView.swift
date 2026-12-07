@@ -16,6 +16,8 @@ struct ContextView: View {
                 Divider()
                 AgentMemoryView()
                 Divider()
+                ProceduresView()
+                Divider()
                 VStack(alignment: .leading, spacing: 10) {
                     DisclosureGroup("Session and instructions", isExpanded: $showSessionDetails) {
                         sessionDetails.padding(.top, 10)
