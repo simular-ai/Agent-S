@@ -238,7 +238,6 @@ final class TaskChats: ObservableObject {
     private struct Round {
         let originalUserMessageID: UUID
         let routes: [UUID: AgentConfig]
-        let allowsHandoffs: Bool
         var scheduledReplies: [UUID: Int]
         let attachments: ChatAttachments?
     }
@@ -532,7 +531,7 @@ final class TaskChats: ObservableObject {
         }
 
         rounds[message.id] = Round(originalUserMessageID: offers.first?.reply.originalUserMessageID ?? message.id,
-                                   routes: updated[index].routes, allowsHandoffs: !isAgentReply,
+                                   routes: updated[index].routes,
                                    scheduledReplies: Dictionary(uniqueKeysWithValues: recipients.map { ($0, 1) }), attachments: attachments)
         if recipients.isEmpty {
             queue.append(Request(taskID: id, rootID: message.id, triggerIDs: [message.id], botID: nil,
@@ -592,9 +591,11 @@ final class TaskChats: ObservableObject {
         return queue.compactMap { request in
             guard request.taskID == roomID, let run = busyRun(for: request, in: room),
                   let message = room.messages.first(where: { $0.id == request.rootID }) else { return nil }
+            // Steering sends plain text. A direct quoted reply needs its quote, while a handoff supplies its own text.
+            let quotesAgent = TaskChatReply.quotedMessage(for: message, in: room.messages)?.agentAuthorID != nil
             return TaskChatBusyOffer(id: request.id, run: run, text: request.handoff?.text ?? message.text,
                                      senderName: request.handoff?.senderName,
-                                     canSteer: !request.includesAttachments && rounds[request.rootID]?.allowsHandoffs == true
+                                     canSteer: !request.includesAttachments && (request.handoff != nil || !quotesAgent)
                                          && run.session.supportsSteering,
                                      canClone: run.session.config.privacy == .thisMac)
         }
@@ -1100,8 +1101,7 @@ final class TaskChats: ObservableObject {
                 let members = updated[index].members.filter { rounds[request.rootID]?.routes[$0.id] != nil }
                 let queued = queue.filter { $0.rootID == request.rootID && $0.isUserRequest && $0.steering == nil }
                 let plan = TaskChatRouting.followUps(in: text, from: active.member.id, members: members,
-                    queuedUserReplies: Set(queued.compactMap(\.botID)), scheduledReplies: rounds[request.rootID]?.scheduledReplies ?? [:],
-                    allowsHandoffs: rounds[request.rootID]?.allowsHandoffs == true)
+                    queuedUserReplies: Set(queued.compactMap(\.botID)), scheduledReplies: rounds[request.rootID]?.scheduledReplies ?? [:])
                 let handoffs = Dictionary(uniqueKeysWithValues: members.compactMap { member -> (UUID, Handoff)? in
                     guard plan.redirect.contains(member.id) || plan.enqueue.contains(member.id),
                           let work = TaskChatRouting.botHandoff(in: text, to: member) else { return nil }
@@ -1265,9 +1265,7 @@ final class TaskChats: ObservableObject {
         }
         let groupInstructions = TaskChatResponder.replyInstructions(forGroupDescription: room.description,
                                                                    profile: profile)
-        let replyInstructions = round.allowsHandoffs
-            ? "Share your result in this chat. If another member's help is needed for the current user request, add a standalone line in the form `@handle: specific request` using that member's handle. If you can finish your work without their reply, use `@handle: [queue] specific request` to queue the request without prompting the user. A member can reply again after a direct request, up to two replies per member for the current user message. Share finished results without requesting another reply unless you need more work."
-            : "The user addressed this reply to you. Answer directly in this chat and treat any mentions in the reply as context."
+        let replyInstructions = "Share your result in this chat. If another member's help is needed for the current user request, add a standalone line in the form `@handle: specific request` using that member's handle. If you can finish your work without their reply, use `@handle: [queue] specific request` to queue the request without prompting the user. A member can reply again after a direct request, up to two replies per member for the current user message. Share finished results without requesting another reply unless you need more work."
         return """
             You are @\(member.handle), replying in the group chat \(String(reflecting: room.title)).
             Group members: \(roster).\(groupInstructions)
