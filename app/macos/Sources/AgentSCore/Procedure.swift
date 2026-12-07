@@ -16,6 +16,7 @@ public enum ProcedureError: LocalizedError, Equatable {
     case invalidStatusChange
     case unverifiedActivation
     case fingerprintMismatch
+    case routeMismatch
     case unavailableRoute
     case activationLimit
     case invalidVerification
@@ -37,6 +38,7 @@ public enum ProcedureError: LocalizedError, Equatable {
         case .invalidStatusChange: "That status change is not allowed. Retired procedures stay retired; add a new revision instead."
         case .unverifiedActivation: "A procedure needs three independent replays, or your confirmation, before it can be active."
         case .fingerprintMismatch: "The verification was recorded for a different environment."
+        case .routeMismatch: "The verification was recorded on a different route."
         case .unavailableRoute: "Procedures need a known model and computer route."
         case .activationLimit: "This route already has \(ProcedureActivationManifest.maxActivationsPerRoute) active procedures."
         case .invalidVerification: "A verification needs a fingerprint and a positive result."
@@ -186,7 +188,12 @@ public struct ProcedureProvenance: Equatable, Codable, Sendable {
     }
 }
 
-/// The evidence that lets a candidate become active on a route.
+/// The evidence that lets a candidate become active on one route, in one environment.
+///
+/// Evidence is bound to both halves of the context it was gathered in: the route (privacy, harness,
+/// provider, computer, model and endpoint, i.e. `AgentMemoryRoute.continuationKey`) and the
+/// environment fingerprint (app version, harness, computer). Passing a check on one route is not
+/// evidence for another route, and passing it in one app version is not evidence in the next.
 public struct ProcedureVerification: Equatable, Codable, Sendable {
     public static let minimumReplayRuns = 3
 
@@ -195,25 +202,35 @@ public struct ProcedureVerification: Equatable, Codable, Sendable {
     /// The user ran it and confirmed the effect. A person is an independent verifier; the agent is not.
     public let isUserConfirmed: Bool
     public let fingerprint: String
+    /// The route the evidence was gathered on. Activation and recall must match it exactly.
+    public let routeKey: String
     public let verifiedAt: Date
     public let episodeIDs: [UUID]
 
-    public init(runs: Int = 0, isUserConfirmed: Bool = false, fingerprint: String,
+    public init(runs: Int = 0, isUserConfirmed: Bool = false, fingerprint: String, routeKey: String,
                 verifiedAt: Date = .now, episodeIDs: [UUID] = []) throws {
         let fingerprint = fingerprint.trimmingCharacters(in: .whitespacesAndNewlines)
+        let routeKey = routeKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !fingerprint.isEmpty, runs >= 0, runs <= 1_000_000,
               episodeIDs.count <= ProcedureProvenance.maxEpisodeIDs,
               runs >= Self.minimumReplayRuns || isUserConfirmed else {
             throw ProcedureError.invalidVerification
         }
+        guard !routeKey.isEmpty else { throw ProcedureError.unavailableRoute }
         self.runs = runs
         self.isUserConfirmed = isUserConfirmed
         self.fingerprint = fingerprint
+        self.routeKey = routeKey
         self.verifiedAt = verifiedAt
         self.episodeIDs = episodeIDs
     }
 
     public var isSufficient: Bool { runs >= Self.minimumReplayRuns || isUserConfirmed }
+
+    /// Whether this evidence covers exactly one route in one environment.
+    public func covers(routeKey: String, fingerprint: String) -> Bool {
+        isSufficient && self.routeKey == routeKey && self.fingerprint == fingerprint
+    }
 
     public var displayName: String {
         if isUserConfirmed { return "Confirmed by you" }
@@ -314,6 +331,27 @@ public struct Procedure: Equatable, Codable, Identifiable, Sendable {
         status = .retired
         updatedAt = now
         return true
+    }
+
+    /// Whether this procedure carries sufficient evidence for exactly this route and environment.
+    /// A verified procedure is still only usable where it was verified; there is no global trust.
+    public func isVerified(on routeKey: String, fingerprint: String) -> Bool {
+        guard let verification = verification,
+              verification.covers(routeKey: routeKey, fingerprint: fingerprint) else { return false }
+        // The authored environment and the evidence must agree, so a hand-edited file cannot split them.
+        return self.fingerprint == fingerprint
+    }
+
+    /// The gate every activation goes through. It re-checks the evidence rather than trusting a caller,
+    /// which is what keeps a stale or hand-written lockfile from lending a procedure to another route.
+    public func requireVerified(on routeKey: String, fingerprint: String) throws {
+        guard let verification = verification, verification.isSufficient else {
+            throw ProcedureError.unverifiedActivation
+        }
+        guard verification.routeKey == routeKey else { throw ProcedureError.routeMismatch }
+        guard verification.fingerprint == fingerprint, fingerprint == self.fingerprint else {
+            throw ProcedureError.fingerprintMismatch
+        }
     }
 
     /// The intent plus the contract, in one comparable string, for near-duplicate detection.

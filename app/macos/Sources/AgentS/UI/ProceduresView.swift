@@ -40,7 +40,7 @@ struct ProceduresView: View {
 
     private var activeHere: [Procedure] {
         model.procedureLibrary.procedures.filter {
-            $0.status == .active
+            $0.status == .active && $0.isVerified(on: route.continuationKey, fingerprint: fingerprint)
                 && agent.procedureActivations.isActive(procedureID: $0.id,
                                                        continuationKey: route.continuationKey,
                                                        fingerprint: fingerprint)
@@ -116,14 +116,24 @@ struct ProceduresView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(procedure.intent).font(.callout).lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(procedure.verification?.displayName ?? "Needs \(ProcedureVerification.minimumReplayRuns) replays or your check")
-                    .font(.caption).foregroundStyle(.secondary)
+                Text(evidenceText(procedure)).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             menu(procedure)
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func evidenceText(_ procedure: Procedure) -> String {
+        guard let verification = procedure.verification else {
+            return "Needs \(ProcedureVerification.minimumReplayRuns) replays or your check"
+        }
+        if procedure.isVerified(on: route.continuationKey, fingerprint: fingerprint) {
+            return "Verified on this route · \(verification.displayName)"
+        }
+        return "Verified elsewhere — run it here to verify again"
     }
 
     private func menu(_ procedure: Procedure) -> some View {
@@ -138,9 +148,15 @@ struct ProceduresView: View {
                     Button("Stop using here", systemImage: "pause.circle") {
                         change { try model.deactivateProcedure(procedure.id, for: agent) }
                     }
-                } else {
+                } else if procedure.isVerified(on: route.continuationKey, fingerprint: fingerprint) {
                     Button("Use on this route", systemImage: "play.circle") {
                         change { try model.activateProcedure(procedure.id, for: agent) }
+                    }
+                } else {
+                    // Evidence does not transfer between routes or app versions. This is the only way
+                    // to make it usable here: a person runs it here and confirms the effect again.
+                    Button("I ran it here — verify again", systemImage: "checkmark.seal") {
+                        change { try model.confirmProcedure(procedure.id, for: agent) }
                     }
                 }
                 Button("Retire", systemImage: "archivebox", role: .destructive) {

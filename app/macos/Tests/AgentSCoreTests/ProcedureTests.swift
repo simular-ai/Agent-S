@@ -63,7 +63,8 @@ struct ProcedureTests {
     }
 
     @Test func activeProcedureRequiresEvidence() throws {
-        let verification = try ProcedureVerification(runs: 3, fingerprint: fingerprint)
+        let verification = try ProcedureVerification(runs: 3, fingerprint: fingerprint,
+                                                     routeKey: route.continuationKey)
         #expect(throws: ProcedureError.self) {
             _ = try self.procedure(status: .active)
         }
@@ -76,12 +77,17 @@ struct ProcedureTests {
 
     @Test func verificationCannotBeClaimedWithoutRunsOrAPerson() throws {
         #expect(throws: ProcedureError.self) {
-            _ = try ProcedureVerification(runs: 1, fingerprint: "1.0/deepseek/-")
+            _ = try ProcedureVerification(runs: 1, fingerprint: "1.0/deepseek/-",
+                                          routeKey: route.continuationKey)
         }
         #expect(throws: ProcedureError.self) {
-            _ = try ProcedureVerification(runs: 0, fingerprint: "")
+            _ = try ProcedureVerification(runs: 0, fingerprint: "", routeKey: route.continuationKey)
         }
-        #expect(try ProcedureVerification(isUserConfirmed: true, fingerprint: "1.0/deepseek/-").isSufficient)
+        #expect(throws: ProcedureError.self) {
+            _ = try ProcedureVerification(runs: 3, fingerprint: "1.0/deepseek/-", routeKey: " ")
+        }
+        #expect(try ProcedureVerification(isUserConfirmed: true, fingerprint: "1.0/deepseek/-",
+                                          routeKey: route.continuationKey).isSufficient)
     }
 
     // MARK: - Library gates
@@ -101,7 +107,8 @@ struct ProcedureTests {
         var library = ProcedureLibrary()
         let candidate = try procedure()
         try library.add(candidate)
-        let evidence = try ProcedureVerification(runs: 3, fingerprint: fingerprint)
+        let evidence = try ProcedureVerification(runs: 3, fingerprint: fingerprint,
+                                                 routeKey: route.continuationKey)
         #expect(try library.verify(id: candidate.id, with: evidence))
         #expect(library.procedure(id: candidate.id)?.status == .active)
         #expect(try !library.verify(id: candidate.id, with: evidence))
@@ -114,44 +121,100 @@ struct ProcedureTests {
         var library = ProcedureLibrary()
         let candidate = try procedure()
         try library.add(candidate)
-        try library.verify(id: candidate.id, with: try ProcedureVerification(runs: 3, fingerprint: fingerprint))
-        try library.verify(id: candidate.id, with: try ProcedureVerification(runs: 3, fingerprint: "2.0/deepseek/-"))
+        try library.verify(id: candidate.id, with: try ProcedureVerification(runs: 3, fingerprint: fingerprint,
+                                                                             routeKey: route.continuationKey))
+        try library.verify(id: candidate.id, with: try ProcedureVerification(runs: 3, fingerprint: "2.0/deepseek/-",
+                                                                             routeKey: route.continuationKey))
         #expect(library.procedure(id: candidate.id)?.fingerprint == "2.0/deepseek/-")
         try library.retire(id: candidate.id)
         #expect(library.procedure(id: candidate.id)?.status == .retired)
         #expect(throws: ProcedureError.self) {
-            _ = try library.verify(id: candidate.id, with: try ProcedureVerification(isUserConfirmed: true,
-                                                                                fingerprint: "2.0/deepseek/-"))
+            _ = try library.verify(id: candidate.id, with: try ProcedureVerification(
+                isUserConfirmed: true, fingerprint: "2.0/deepseek/-", routeKey: route.continuationKey))
         }
     }
 
     // MARK: - Per-route lockfile
 
     @Test func activationIsPerRouteAndExpiresWithTheEnvironment() throws {
+        var library = ProcedureLibrary()
+        let candidate = try procedure()
+        try library.add(candidate)
+        try library.verify(id: candidate.id, with: try ProcedureVerification(
+            runs: 3, fingerprint: fingerprint, routeKey: route.continuationKey))
+        let verified = try #require(library.procedure(id: candidate.id))
+
         var manifest = ProcedureActivationManifest()
-        let id = UUID()
-        try manifest.activate(procedureID: id, continuationKey: route.continuationKey, fingerprint: fingerprint)
-        #expect(manifest.isActive(procedureID: id, continuationKey: route.continuationKey, fingerprint: fingerprint))
-        #expect(!manifest.isActive(procedureID: id, continuationKey: route.continuationKey, fingerprint: "2.0/x/-"))
-        #expect(!manifest.isActive(procedureID: id, continuationKey: otherRoute.continuationKey,
+        try manifest.activate(verified, continuationKey: route.continuationKey, fingerprint: fingerprint)
+        #expect(manifest.isActive(procedureID: verified.id, continuationKey: route.continuationKey,
                                   fingerprint: fingerprint))
+        #expect(!manifest.isActive(procedureID: verified.id, continuationKey: route.continuationKey,
+                                   fingerprint: "2.0/x/-"))
+        #expect(!manifest.isActive(procedureID: verified.id, continuationKey: otherRoute.continuationKey,
+                                   fingerprint: fingerprint))
         let pruned = manifest.prune(continuationKey: route.continuationKey, keeping: "2.0/x/-")
         #expect(pruned)
-        #expect(!manifest.isActive(procedureID: id, continuationKey: route.continuationKey, fingerprint: fingerprint))
-        #expect(throws: ProcedureError.self) {
-            _ = try manifest.activate(procedureID: id, continuationKey: "", fingerprint: fingerprint)
+        #expect(!manifest.isActive(procedureID: verified.id, continuationKey: route.continuationKey,
+                                   fingerprint: fingerprint))
+        #expect(throws: ProcedureError.unavailableRoute) {
+            _ = try manifest.activate(verified, continuationKey: "", fingerprint: fingerprint)
+        }
+    }
+
+    /// The gap this guards: evidence gathered on one route must not be usable on another, and evidence
+    /// gathered in one environment must not be usable in another.
+    @Test func activationRequiresEvidenceForThisRouteAndEnvironment() throws {
+        var library = ProcedureLibrary()
+        let candidate = try procedure()
+        try library.add(candidate)
+        try library.verify(id: candidate.id, with: try ProcedureVerification(
+            runs: 3, fingerprint: fingerprint, routeKey: route.continuationKey))
+        let verified = try #require(library.procedure(id: candidate.id))
+
+        var manifest = ProcedureActivationManifest()
+        #expect(throws: ProcedureError.routeMismatch) {
+            _ = try manifest.activate(verified, continuationKey: otherRoute.continuationKey,
+                                      fingerprint: fingerprint)
+        }
+        #expect(throws: ProcedureError.fingerprintMismatch) {
+            _ = try manifest.activate(verified, continuationKey: route.continuationKey,
+                                      fingerprint: "2.0/deepseek/-")
+        }
+        #expect(manifest.activations.isEmpty)
+        #expect(try manifest.activate(verified, continuationKey: route.continuationKey, fingerprint: fingerprint))
+    }
+
+    @Test func activationRejectsACandidateWithoutEvidence() throws {
+        var manifest = ProcedureActivationManifest()
+        let candidate = try procedure()
+        #expect(throws: ProcedureError.unverifiedActivation) {
+            _ = try manifest.activate(candidate, continuationKey: route.continuationKey, fingerprint: fingerprint)
         }
     }
 
     @Test func deactivationRemovesOnlyOneRoute() throws {
+        var library = ProcedureLibrary()
+        let first = try procedure()
+        let second = try procedure(intent: "Convert the second invoice to PDF")
+        try library.add(first)
+        try library.add(second)
+        try library.verify(id: first.id, with: try ProcedureVerification(
+            runs: 3, fingerprint: fingerprint, routeKey: route.continuationKey))
+        try library.verify(id: second.id, with: try ProcedureVerification(
+            runs: 3, fingerprint: fingerprint, routeKey: otherRoute.continuationKey))
+        let verifiedFirst = try #require(library.procedure(id: first.id))
+        let verifiedSecond = try #require(library.procedure(id: second.id))
+
         var manifest = ProcedureActivationManifest()
-        let id = UUID()
-        try manifest.activate(procedureID: id, continuationKey: route.continuationKey, fingerprint: fingerprint)
-        try manifest.activate(procedureID: id, continuationKey: otherRoute.continuationKey, fingerprint: fingerprint)
-        let deactivated = manifest.deactivate(procedureID: id, continuationKey: route.continuationKey)
+        try manifest.activate(verifiedFirst, continuationKey: route.continuationKey, fingerprint: fingerprint)
+        // The second route needs its own evidence; activation there is not a copy of the first.
+        try manifest.activate(verifiedSecond, continuationKey: otherRoute.continuationKey, fingerprint: fingerprint)
+        let deactivated = manifest.deactivate(procedureID: verifiedFirst.id, continuationKey: route.continuationKey)
         #expect(deactivated)
-        #expect(!manifest.isActive(procedureID: id, continuationKey: route.continuationKey, fingerprint: fingerprint))
-        #expect(manifest.isActive(procedureID: id, continuationKey: otherRoute.continuationKey, fingerprint: fingerprint))
+        #expect(!manifest.isActive(procedureID: verifiedFirst.id, continuationKey: route.continuationKey,
+                                   fingerprint: fingerprint))
+        #expect(manifest.isActive(procedureID: verifiedSecond.id, continuationKey: otherRoute.continuationKey,
+                                  fingerprint: fingerprint))
     }
 
     // MARK: - Recall
@@ -164,10 +227,11 @@ struct ProcedureTests {
             let item = try procedure(intent: "Convert invoice \(index) to PDF", code: "echo \(index)",
                                      contract: try contract(signature: "input \(index) missing"))
             try library.add(item)
-            try library.verify(id: item.id, with: try ProcedureVerification(runs: 3, fingerprint: fingerprint))
-            try manifest.activate(procedureID: item.id, continuationKey: route.continuationKey,
-                                  fingerprint: fingerprint)
-            procedures.append(item)
+            try library.verify(id: item.id, with: try ProcedureVerification(
+                runs: 3, fingerprint: fingerprint, routeKey: route.continuationKey))
+            let verified = try #require(library.procedure(id: item.id))
+            try manifest.activate(verified, continuationKey: route.continuationKey, fingerprint: fingerprint)
+            procedures.append(verified)
         }
         return (library, manifest, procedures)
     }
@@ -184,6 +248,45 @@ struct ProcedureTests {
                                         message: "convert the invoice", fingerprint: fingerprint) == nil)
         #expect(ProcedureRecall.context(library, manifest: manifest, route: route,
                                         message: "convert the invoice", fingerprint: "2.0/x/-") == nil)
+    }
+
+    /// A lockfile entry can outlive the evidence it was written for: the procedure is re-verified on
+    /// another route or in a newer app version, while this agent's entry still names this one. Recall
+    /// re-checks the evidence, so the stale entry is not served.
+    @Test func recallStopsWhenTheEvidenceMovesToAnotherRoute() throws {
+        var library = ProcedureLibrary()
+        let candidate = try procedure()
+        try library.add(candidate)
+        try library.verify(id: candidate.id, with: try ProcedureVerification(
+            runs: 3, fingerprint: fingerprint, routeKey: route.continuationKey))
+        var manifest = ProcedureActivationManifest()
+        try manifest.activate(try #require(library.procedure(id: candidate.id)),
+                              continuationKey: route.continuationKey, fingerprint: fingerprint)
+        #expect(ProcedureRecall.context(library, manifest: manifest, route: route,
+                                        message: "invoice", fingerprint: fingerprint) != nil)
+
+        try library.verify(id: candidate.id, with: try ProcedureVerification(
+            runs: 3, fingerprint: fingerprint, routeKey: otherRoute.continuationKey))
+        #expect(ProcedureRecall.context(library, manifest: manifest, route: route,
+                                        message: "invoice", fingerprint: fingerprint) == nil)
+    }
+
+    @Test func recallStopsWhenTheEvidenceMovesToANewerEnvironment() throws {
+        var library = ProcedureLibrary()
+        let candidate = try procedure()
+        try library.add(candidate)
+        try library.verify(id: candidate.id, with: try ProcedureVerification(
+            runs: 3, fingerprint: fingerprint, routeKey: route.continuationKey))
+        var manifest = ProcedureActivationManifest()
+        try manifest.activate(try #require(library.procedure(id: candidate.id)),
+                              continuationKey: route.continuationKey, fingerprint: fingerprint)
+        #expect(ProcedureRecall.context(library, manifest: manifest, route: route,
+                                        message: "invoice", fingerprint: fingerprint) != nil)
+
+        try library.verify(id: candidate.id, with: try ProcedureVerification(
+            runs: 3, fingerprint: "2.0/deepseek/-", routeKey: route.continuationKey))
+        #expect(ProcedureRecall.context(library, manifest: manifest, route: route,
+                                        message: "invoice", fingerprint: fingerprint) == nil)
     }
 
     @Test func recallIsBoundedAndNeverServesHints() throws {
@@ -254,6 +357,8 @@ struct ProcedureTests {
         var library = ProcedureLibrary()
         let item = try procedure()
         try library.add(item)
+        try library.verify(id: item.id, with: try ProcedureVerification(
+            runs: 3, fingerprint: fingerprint, routeKey: route.continuationKey))
         try library.addHint(try ProcedureHint(signature: "s|t", intent: "Do a thing",
                                               steps: [.init(tool: "bash", summary: "a"), .init(tool: "read_file", summary: "b")],
                                               verifiedSuccesses: 3, attempts: 3, episodeIDs: [],
@@ -263,6 +368,10 @@ struct ProcedureTests {
         let decoded = try decoder.decode(ProcedureLibrary.self, from: data)
         #expect(decoded.revision == library.revision)
         #expect(decoded.procedures.first?.contract == item.contract)
+        // The route binding survives storage; it is what activation and recall re-check.
+        #expect(decoded.procedure(id: item.id)?.verification?.routeKey == route.continuationKey)
+        #expect(decoded.procedure(id: item.id)?.isVerified(on: route.continuationKey,
+                                                          fingerprint: fingerprint) == true)
         #expect(decoded.hints.count == 1)
     }
 }

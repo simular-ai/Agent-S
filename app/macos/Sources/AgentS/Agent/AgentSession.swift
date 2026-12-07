@@ -518,15 +518,16 @@ final class AgentSession: ObservableObject, Identifiable {
         return ProcedureEnvironment(appVersion: version, harness: config.harness, computer: config.computer)
     }
 
-    /// Activate or deactivate one procedure for this agent on its current route.
-    func setProcedure(_ procedureID: UUID, active: Bool, route: AgentMemoryRoute,
+    /// Activate or deactivate one procedure for this agent on its current route. Activation checks the
+    /// procedure's evidence against this route and environment; deactivation never needs evidence.
+    func setProcedure(_ procedure: Procedure, active: Bool, route: AgentMemoryRoute,
                       fingerprint: String) throws {
         guard let procedureStore else { throw ProcedureUnavailable() }
         var manifest = procedureActivations
         let changed = active
-            ? try manifest.activate(procedureID: procedureID, continuationKey: route.continuationKey,
+            ? try manifest.activate(procedure, continuationKey: route.continuationKey,
                                     fingerprint: fingerprint)
-            : manifest.deactivate(procedureID: procedureID, continuationKey: route.continuationKey)
+            : manifest.deactivate(procedureID: procedure.id, continuationKey: route.continuationKey)
         guard changed else { return }
         try procedureStore.saveActivations(manifest, agentID: id)
         procedureActivations = manifest

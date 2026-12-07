@@ -1303,11 +1303,13 @@ final class AppModel: ObservableObject {
         for session in agents { session.setProcedureLibrary(library) }
     }
 
-    /// A person ran it and saw the effect. That is an independent check; the agent's own word is not.
+    /// A person ran it and saw the effect on this route, in this environment. That is an independent
+    /// check; the agent's own word is not. Evidence gathered elsewhere does not transfer.
     func confirmProcedure(_ id: UUID, for session: AgentSession) throws {
         var library = procedureLibrary
         let verification = try ProcedureVerification(
-            isUserConfirmed: true, fingerprint: session.procedureEnvironment().fingerprint)
+            isUserConfirmed: true, fingerprint: session.procedureEnvironment().fingerprint,
+            routeKey: memoryRoute(for: session).continuationKey)
         try library.verify(id: id, with: verification)
         try save(library)
     }
@@ -1329,12 +1331,13 @@ final class AppModel: ObservableObject {
         guard let procedure = procedureLibrary.procedure(id: id), procedure.status == .active else {
             throw ProcedureError.unverifiedActivation
         }
-        try session.setProcedure(id, active: true, route: memoryRoute(for: session),
+        try session.setProcedure(procedure, active: true, route: memoryRoute(for: session),
                                  fingerprint: session.procedureEnvironment().fingerprint)
     }
 
     func deactivateProcedure(_ id: UUID, for session: AgentSession) throws {
-        try session.setProcedure(id, active: false, route: memoryRoute(for: session),
+        guard let procedure = procedureLibrary.procedure(id: id) else { throw ProcedureError.notFound }
+        try session.setProcedure(procedure, active: false, route: memoryRoute(for: session),
                                  fingerprint: session.procedureEnvironment().fingerprint)
     }
 

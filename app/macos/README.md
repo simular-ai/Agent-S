@@ -71,8 +71,11 @@ A hint is never sent to the model and never run.
 A **procedure** is the checked artifact, and it only exists once someone supplies a contract:
 an executable precondition, an executable postcondition, and a named failure signature. After you
 run it and confirm it, it becomes active for that agent on that route only, and it is
-recalled with a banner that says so. Change the app version or the computer and the activation
-expires; the next turn falls back to model reasoning instead of a stale shortcut.
+recalled with a banner that says so. Evidence is bound to both the route and the environment:
+a procedure verified on one agent route, or in one app version, cannot be activated or recalled
+on another. Change the route, the app version or the computer and the activation stops matching;
+the next turn falls back to model reasoning instead of a stale shortcut. Verify it again on the
+new route with **I ran it here — verify again** to make it usable there.
 
 Everything stays on this Mac, in `procedures/` and `episodes/` under Application Support.
 

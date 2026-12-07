@@ -114,8 +114,9 @@ public struct ProcedureLibrary: Equatable, Codable, Sendable {
     }
 }
 
-/// A procedure activated for one agent on one route. The fingerprint pins it to the environment it was
-/// verified in; a different app version or computer silently stops recall until it is re-verified.
+/// A procedure activated for one agent on one route. The fingerprint pins it to the environment its
+/// evidence was gathered in; the route is checked against the verification too, so a different app
+/// version, computer or route silently stops recall until the procedure is verified there.
 public struct ProcedureActivation: Equatable, Codable, Sendable {
     public let procedureID: UUID
     public let continuationKey: String
@@ -174,9 +175,20 @@ public struct ProcedureActivationManifest: Equatable, Codable, Sendable {
         activations.first { $0.procedureID == procedureID && $0.continuationKey == continuationKey }
     }
 
+    /// Activate a procedure for one route. The procedure's own evidence must cover that route and that
+    /// environment; a lockfile entry can never be the first time the two are compared.
     @discardableResult
-    public mutating func activate(procedureID: UUID, continuationKey: String, fingerprint: String,
-                                  now: Date = .now) throws -> Bool {
+    public mutating func activate(_ procedure: Procedure, continuationKey: String,
+                                  fingerprint: String, now: Date = .now) throws -> Bool {
+        guard !continuationKey.isEmpty, !fingerprint.isEmpty else { throw ProcedureError.unavailableRoute }
+        try procedure.requireVerified(on: continuationKey, fingerprint: fingerprint)
+        return try activateUnchecked(procedureID: procedure.id, continuationKey: continuationKey,
+                                     fingerprint: fingerprint, now: now)
+    }
+
+    @discardableResult
+    private mutating func activateUnchecked(procedureID: UUID, continuationKey: String,
+                                            fingerprint: String, now: Date = .now) throws -> Bool {
         guard !continuationKey.isEmpty, !fingerprint.isEmpty else { throw ProcedureError.unavailableRoute }
         if let existing = activation(procedureID: procedureID, continuationKey: continuationKey) {
             guard existing.fingerprint != fingerprint else { return false }

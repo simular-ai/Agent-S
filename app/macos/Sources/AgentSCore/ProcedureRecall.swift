@@ -21,7 +21,10 @@ public enum ProcedureRecall {
         let key = route.continuationKey
         let terms = searchTerms(String(message.prefix(4_096)))
         let candidates = library.activeProcedures().filter { procedure in
-            manifest.isActive(procedureID: procedure.id, continuationKey: key, fingerprint: fingerprint)
+            // The manifest is per agent and can be stale or hand-edited, so recall re-checks the
+            // evidence itself: same route, same environment, or the procedure is not served at all.
+            procedure.isVerified(on: key, fingerprint: fingerprint)
+                && manifest.isActive(procedureID: procedure.id, continuationKey: key, fingerprint: fingerprint)
         }
         let ranked = candidates.map { procedure -> (Procedure, Int, Date) in
             let text = ([procedure.intent, procedure.summary] + procedure.parameters.map { "\($0.name) \($0.description)" })
