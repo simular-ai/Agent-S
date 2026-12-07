@@ -168,6 +168,19 @@ jobs:
           }
           Write-Host "Binary reports $reported, matching tag version $env:BUILD_VERSION."
 
+      - name: Use the current smoke driver for an unchanged Windows app
+        if: inputs.source_sha != ''
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # A staged release can keep its source pin when only UI automation
+          # changed. Older Windows code still uses its own matching smoke test.
+          git diff --quiet $env:RELEASE_SHA $env:GITHUB_SHA -- app/windows ':(exclude)app/windows/scripts/smoke.ps1'
+          if ($LASTEXITCODE -eq 1) { exit 0 }
+          if ($LASTEXITCODE -ne 0) { throw 'Could not compare Windows release sources.' }
+          git restore --source=$env:GITHUB_SHA -- app/windows/scripts/smoke.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Could not load the current Windows smoke driver.' }
+
       - name: Native startup smoke test (no credentials)
         shell: powershell
         timeout-minutes: 3

@@ -85,14 +85,36 @@ function Check-ProviderPicker([string]$target, $harness, $provider) {
     }
 }
 function Reveal-Control($element) {
-    if ($element.Current.IsOffscreen) {
-        # Scroll the dialog to it (focus alone doesn't scroll a ContentDialog), then focus it.
-        $scroll = $null
-        if ($element.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) { $scroll.ScrollIntoView() }
-        $element.SetFocus()
-        for ($attempt = 0; $attempt -lt 20 -and $element.Current.IsOffscreen; $attempt++) {
-            Start-Sleep -Milliseconds 100
+    if (!$element.Current.IsOffscreen) { return $true }
+
+    $scrollItem = $null
+    if ($element.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scrollItem)) {
+        $scrollItem.ScrollIntoView()
+        Start-Sleep -Milliseconds 200
+        if (!$element.Current.IsOffscreen) { return $true }
+    }
+
+    # WinUI controls in a ContentDialog can lack ScrollItemPattern, and focus alone
+    # need not move the viewport. Use the enclosing viewer's vertical scroll pattern.
+    $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+    for ($parent = $walker.GetParent($element); $null -ne $parent; $parent = $walker.GetParent($parent)) {
+        $viewer = $null
+        if (!$parent.TryGetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern, [ref]$viewer) -or
+            !$viewer.Current.VerticallyScrollable) { continue }
+
+        $noScroll = [System.Windows.Automation.ScrollPattern]::NoScroll
+        $step = [Math]::Max(1, [Math]::Min(20, $viewer.Current.VerticalViewSize / 2))
+        for ($percent = 0; ; $percent = [Math]::Min(100, $percent + $step)) {
+            $viewer.SetScrollPercent($noScroll, $percent)
+            Start-Sleep -Milliseconds 200
+            if (!$element.Current.IsOffscreen) { return $true }
+            if ($percent -eq 100) { break }
         }
+    }
+
+    $element.SetFocus()
+    for ($attempt = 0; $attempt -lt 20 -and $element.Current.IsOffscreen; $attempt++) {
+        Start-Sleep -Milliseconds 100
     }
     return -not $element.Current.IsOffscreen
 }
@@ -203,7 +225,7 @@ try {
         return
     }
     $newAgent.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-    # With a saved Sai key and no Private computer, the dialog starts on Cloud; choose This PC explicitly.
+    # With a saved Sai key, the dialog can start on Cloud; choose Private explicitly.
     $privateTarget = Find-Element 'TargetPrivate'
     $privateTarget.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
     # A fresh PC shows the one-button setup checklist; a ready PC shows the local model picker.
@@ -215,7 +237,12 @@ try {
         $localSetup = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $setupCondition)
         if ($null -eq $localSetup) { Start-Sleep -Milliseconds 200 }
     }
-    Assert-State ($null -ne $localSetup -and (Reveal-Control $localSetup)) 'Private setup or local model is reachable in the dialog'
+    Assert-State ($null -ne $localSetup) 'Private dialog exposes the setup button or local model'
+    if (!(Reveal-Control $localSetup)) {
+        Capture 'private-agent-unreachable'
+        throw "FAIL: $($localSetup.Current.AutomationId) stayed offscreen after scrolling the Private dialog."
+    }
+    Assert-State $true 'Private setup or local model is reachable in the dialog'
     Capture 'private-agent'
     $privateHarness = Find-Element 'PrivateHarness'
     if ($privateHarness.Current.IsEnabled) {
