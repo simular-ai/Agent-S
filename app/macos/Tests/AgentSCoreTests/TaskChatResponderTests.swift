@@ -32,6 +32,63 @@ struct TaskChatResponderTests {
         #expect(TaskChatResponder.selection(from: "\(engineer)\n\(researcher)", candidates: roster) == nil)
     }
 
+    @Test func learnsOnlyFromAValidatedModelChoiceOrAUniqueFallbackFit() throws {
+        let eligible = try #require(TaskChatResponder.routingDecision(from: "\(engineer) learn", candidates: roster))
+        #expect(eligible.responderID == engineer)
+        #expect(eligible.canLearn)
+        #expect(TaskChatResponder.routingDecision(from: engineer.uuidString, candidates: roster)?.canLearn == false)
+        #expect(TaskChatResponder.routingDecision(from: "\(engineer)  learn", candidates: roster) == nil)
+        #expect(TaskChatResponder.routingDecision(from: "\(UUID()) learn", candidates: roster) == nil)
+        #expect(TaskChatResponder.fallbackDecision(for: context("Fix the code."))?.canLearn == true)
+        #expect(TaskChatResponder.fallbackDecision(for: context("Review the spreadsheets."))?.responderID == analyst)
+        #expect(TaskChatResponder.fallbackDecision(for: context("Review the spreadsheets."))?.canLearn == true)
+        #expect(TaskChatResponder.fallbackDecision(for: context("Coding Agent, check the browser."))?.canLearn == false)
+        #expect(TaskChatResponder.fallbackDecision(for: context("Look into this.", previous: engineer))?.canLearn == false)
+
+        let standby = TaskChatResponder.Candidate(id: analyst, name: "Standby", handle: "standby",
+                                                   capabilities: ["code"], isAvailable: false)
+        let tied = context("Fix the code.", candidates: [roster[1], standby])
+        #expect(TaskChatResponder.fallbackDecision(for: tied)?.responderID == engineer)
+        #expect(TaskChatResponder.fallbackDecision(for: tied)?.canLearn == false)
+    }
+
+    @Test func automaticMemoryPersistsWithoutDuplicatingOrReplacingUserEdits() throws {
+        let request = TaskChatMessage(author: .user, text: "Review the release checklist.")
+        let learned = try #require(TaskChatResponder.learnAssignment(from: request, responderID: engineer, memory: []))
+        let entry = try #require(learned.first)
+        #expect(entry.id == request.id)
+        #expect(entry.preferredResponderID == engineer)
+        #expect(entry.automaticallyLearned == true)
+        let restored = try JSONDecoder().decode([TaskChatResponder.AssignmentLesson].self,
+                                                 from: JSONEncoder().encode(learned))
+        #expect(restored == learned)
+
+        let similar = TaskChatMessage(author: .user, text: "Review our release checklist before Friday.")
+        #expect(TaskChatResponder.learnAssignment(from: similar, responderID: researcher, memory: restored) == nil)
+
+        let edited = try #require(TaskChatResponder.AssignmentLesson(message: request, preferredResponderID: analyst))
+        #expect(TaskChatResponder.learnAssignment(from: similar, responderID: researcher, memory: [edited]) == nil)
+
+        let candidates = roster.map {
+            TaskChatResponder.Candidate(id: $0.id, name: $0.name, handle: $0.handle,
+                                        capabilities: ["release"], isAvailable: true)
+        }
+        func route(with memory: [TaskChatResponder.AssignmentLesson]) -> UUID? {
+            TaskChatResponder.fallback(for: .init(text: similar.text, history: [], candidates: candidates,
+                                                  previousResponderID: nil, hasAttachments: false,
+                                                  assignmentMemory: memory))
+        }
+        #expect(route(with: restored) == engineer)
+        #expect(route(with: [edited] + restored) == analyst)
+        #expect(route(with: []) == researcher)
+
+        let quoted = TaskChatMessage(author: .user, text: request.text, replyToMessageID: UUID())
+        let steering = TaskChatMessage(author: .user, text: request.text, isSteering: true)
+        for message in [quoted, steering, TaskChatMessage(author: .user, text: "Please continue.")] {
+            #expect(TaskChatResponder.learnAssignment(from: message, responderID: engineer, memory: []) == nil)
+        }
+    }
+
     @Test func prefersClearNamesAndCapabilitiesToPriorReplies() {
         #expect(TaskChatResponder.fallback(for: context("Coding Agent, check the browser.", previous: researcher)) == engineer)
         #expect(TaskChatResponder.fallback(for: context("Please fix the code.", previous: researcher)) == engineer)

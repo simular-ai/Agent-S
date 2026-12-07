@@ -1432,18 +1432,50 @@ private struct TaskChatAssignmentMemorySheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Assignment memory").font(.headline)
             if lessons.isEmpty {
-                Text("Right-click a message and choose Remember Assignment to set a preference for similar requests.")
+                Text("Agent S remembers clear agent matches after a reply finishes. You can change or remove them here.")
                     .foregroundStyle(.secondary)
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         ForEach(lessons.reversed()) { lesson in
+                            let candidates = if let room, let message = room.messages.first(where: { $0.id == lesson.id }) {
+                                taskChats.assignmentCandidates(for: message, in: room)
+                            } else {
+                                [TaskChatMember]()
+                            }
                             let member = room?.members.first { $0.id == lesson.preferredResponderID }
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(verbatim: member.map { "\($0.name) (@\($0.handle))" } ?? "Unavailable agent")
-                                    .font(.callout.weight(.semibold))
+                                HStack {
+                                    Menu {
+                                        ForEach(candidates) { candidate in
+                                            Button {
+                                                let saved = taskChats.rememberAssignment(for: lesson.id,
+                                                    responderID: candidate.id, in: roomID)
+                                                failure = saved ? nil : taskChats.error ?? "Couldn’t save the assignment."
+                                            } label: {
+                                                if candidate.id == lesson.preferredResponderID {
+                                                    Label(candidate.name, systemImage: "checkmark")
+                                                } else {
+                                                    Text(verbatim: candidate.name)
+                                                }
+                                            }
+                                        }
+                                    } label: {
+                                        Text(verbatim: member.map { "\($0.name) (@\($0.handle))" } ?? "Unavailable agent")
+                                    }
+                                    .fixedSize()
+                                    .disabled(candidates.isEmpty)
+                                    Spacer()
+                                    Button("Remove", role: .destructive) {
+                                        let removed = taskChats.removeAssignment(lesson.id, in: roomID)
+                                        failure = removed ? nil : taskChats.error ?? "Couldn’t remove the assignment."
+                                    }
+                                }
                                 Text(verbatim: lesson.request).foregroundStyle(.secondary)
                                     .textSelection(.enabled)
+                                if lesson.automaticallyLearned == true {
+                                    Text("Learned automatically").font(.caption).foregroundStyle(.secondary)
+                                }
                             }
                         }
                     }

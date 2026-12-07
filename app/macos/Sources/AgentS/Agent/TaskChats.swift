@@ -236,6 +236,7 @@ final class TaskChats: ObservableObject {
         var allowsParallelReply = false
         var handoff: Handoff?
         var choseToWait = false
+        var canLearnAssignment = false
         var steering: SteeringState?
         var cloneNumber: Int?
 
@@ -257,7 +258,7 @@ final class TaskChats: ObservableObject {
 
     private struct ResponderSelection {
         enum Completion {
-            case decision(UUID?)
+            case decision(TaskChatResponder.Decision?)
             case deadline
         }
 
@@ -370,6 +371,13 @@ final class TaskChats: ObservableObject {
         lessons.removeAll { $0.id == messageID }
         lessons.append(lesson)
         updated[index].assignmentMemory = Array(lessons.suffix(50))
+        return persist(updated)
+    }
+
+    func removeAssignment(_ messageID: UUID, in roomID: UUID) -> Bool {
+        guard let index = rooms.firstIndex(where: { $0.id == roomID }) else { return false }
+        var updated = rooms
+        updated[index].assignmentMemory?.removeAll { $0.id == messageID }
         return persist(updated)
     }
 
@@ -897,7 +905,7 @@ final class TaskChats: ObservableObject {
                     continue
                 }
                 guard let context = routingContext(for: request, in: room),
-                      let fallback = TaskChatResponder.fallback(for: context) else {
+                      let fallback = TaskChatResponder.fallbackDecision(for: context) else {
                     skip(request, note: "No eligible agent could respond. Review the group’s members and try again.")
                     continue
                 }
@@ -909,7 +917,8 @@ final class TaskChats: ObservableObject {
                     continue
                 }
                 let previous = context.candidates.first { $0.id == context.previousResponderID }?.id
-                request.botID = continuing ? previous ?? fallback : fallback
+                request.botID = continuing ? previous ?? fallback.responderID : fallback.responderID
+                request.canLearnAssignment = !continuing && fallback.canLearn
                 assignResponder(&request)
             }
             guard let botID = request.botID, let member = room.members.first(where: { $0.id == botID }) else {
@@ -1022,7 +1031,7 @@ final class TaskChats: ObservableObject {
             let response = try? await HandoffDraftService.draft(instructions: TaskChatResponder.instructions,
                                                                prompt: TaskChatResponder.prompt(for: context), using: .onDevice)
             guard !Task.isCancelled else { return }
-            let selected = response.flatMap { TaskChatResponder.selection(from: $0, candidates: context.candidates) }
+            let selected = response.flatMap { TaskChatResponder.routingDecision(from: $0, candidates: context.candidates) }
             self?.finishResponderSelection(requestID: request.id, completion: .decision(selected))
         }
         let deadline = Task { @MainActor [weak self] in
@@ -1037,7 +1046,7 @@ final class TaskChats: ObservableObject {
     private func finishResponderSelection(requestID: UUID, completion: ResponderSelection.Completion) {
         guard let selection = responderSelections.removeValue(forKey: requestID) else { return }
         // Launching a reply can check the current task's cancellation state.
-        let selected: UUID?
+        let selected: TaskChatResponder.Decision?
         switch completion {
         case let .decision(responder):
             selection.deadline.cancel()
@@ -1052,8 +1061,14 @@ final class TaskChats: ObservableObject {
               let context = routingContext(for: request, in: room),
               selection.groupDescription == context.groupDescription,
               selection.assignmentMemory == context.assignmentMemory else { return }
-        request.botID = context.candidates.first { $0.id == selected }?.id ?? TaskChatResponder.fallback(for: context)
-        if request.botID != nil {
+        let decision = if let selected, context.candidates.contains(where: { $0.id == selected.responderID }) {
+            selected
+        } else {
+            TaskChatResponder.fallbackDecision(for: context)
+        }
+        if let decision {
+            request.botID = decision.responderID
+            request.canLearnAssignment = context.candidates.count > 1 && decision.canLearn
             assignResponder(&request)
         } else {
             skip(request, note: "No eligible agent could respond. Review the group’s members and try again.")
@@ -1137,6 +1152,16 @@ final class TaskChats: ObservableObject {
                     }
                     updated[index].pausedReplies = paused
                 }
+                if request.canLearnAssignment, request.isUserRequest,
+                   plan.enqueue.isEmpty, plan.redirect.isEmpty, plan.limited.isEmpty,
+                   let round = rounds[request.rootID], round.attachments?.containsLocalReferences != true,
+                   round.routes[active.member.id] == updated[index].routes[active.member.id],
+                   let message = updated[index].messages.first(where: { $0.id == request.rootID }),
+                   assignmentCandidates(for: message, in: updated[index]).contains(where: { $0.id == active.member.id }),
+                   let memory = TaskChatResponder.learnAssignment(from: message, responderID: active.member.id,
+                       memory: updated[index].assignmentMemory ?? []) {
+                    updated[index].assignmentMemory = memory
+                }
                 if persist(updated) {
                     for id in plan.enqueue { rounds[request.rootID]?.scheduledReplies[id, default: 0] += 1 }
                     // A pending bot request keeps its original trigger.
@@ -1153,6 +1178,7 @@ final class TaskChats: ObservableObject {
                 } else {
                     // Keep the visible reply when storage fails. Start no new work from it.
                     updated[index].unfinishedRuns -= plan.enqueue.count
+                    updated[index].assignmentMemory = rooms[index].assignmentMemory
                     rooms = updated
                 }
             } else {
