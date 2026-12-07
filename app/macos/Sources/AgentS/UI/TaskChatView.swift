@@ -7,6 +7,8 @@ struct TaskChatSidebarSection: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var taskChats: TaskChats
     @State private var editing: TaskChatEditSheet?
+    @State private var roomToDelete: TaskChatRoom?
+    @State private var deletionError: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -39,10 +41,33 @@ struct TaskChatSidebarSection: View {
                 .contextMenu {
                     Button("Rename", systemImage: "pencil") { editing = .rename(room) }
                     Button("Manage members", systemImage: "person.2") { editing = .members(room) }
+                    Divider()
+                    Button(role: .destructive) { roomToDelete = room } label: {
+                        Label("Delete group chat", systemImage: "trash")
+                    }
                 }
             }
         }
         .sheet(item: $editing) { $0.content }
+        .alert("Delete group chat?", isPresented: Binding(
+            get: { roomToDelete != nil }, set: { if !$0 { roomToDelete = nil } }
+        ), presenting: roomToDelete) { room in
+            Button("Delete", role: .destructive) {
+                if !taskChats.deleteRoom(room.id) {
+                    deletionError = taskChats.error ?? "The group chat could not be deleted."
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { room in
+            Text("“\(room.title)” and its task history will be permanently deleted. Any replies in progress will stop.")
+        }
+        .alert("Couldn’t delete group chat", isPresented: Binding(
+            get: { deletionError != nil }, set: { if !$0 { deletionError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(deletionError ?? "")
+        }
     }
 
     private func computerPlatforms(for room: TaskChatRoom) -> [AgentComputerPlatform] {
@@ -101,7 +126,6 @@ private struct TaskSidebarAvatars: View {
 struct TaskChatView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var taskChats: TaskChats
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let sidebarControls: ChatSidebarControls
     let showsSidebar: Bool
     @Binding var selectedTask: UUID?
@@ -116,7 +140,7 @@ struct TaskChatView: View {
     @State private var replyTargets: [UUID: UUID] = [:]
     @State private var editing: TaskChatEditSheet?
     @State private var isTitleHovered = false
-    @State private var showsJumpToLatest = false
+    @State private var sendRevision = 0
     @State private var createdTask: UUID?
 
     @FocusState private var composerFocused: Bool
@@ -124,24 +148,13 @@ struct TaskChatView: View {
     fileprivate enum ScrollAnchor: Hashable {
         case message(UUID)
         case activity(UUID)
-        case busy(UUID)
-        case steering(UUID)
         case approval(String)
-        case queued
         case continuation
     }
 
     private struct ContinuationRevision: Equatable {
         let member: TaskChatMember
         let requestedWork: String
-    }
-
-    private struct TranscriptRevision: Equatable {
-        let lastMessage: UUID?
-        let target: ScrollAnchor?
-        let queued: Int
-        let busy: [UUID]
-        let continuations: [ContinuationRevision]
     }
 
     private enum TranscriptRow: Identifiable {
@@ -212,7 +225,7 @@ struct TaskChatView: View {
                                  pickAttachments: {
                                      attachmentPickerRoom = room.id
                                      showsAttachmentPicker = true
-                                 }, pasteImages: { pasteImages(in: room.id) })
+                                 }, pasteImages: { pasteImages(in: room.id) }, didSend: { sendRevision += 1 })
                     .id(room.id)
             }
             .onDrop(of: [.fileURL, .image], isTargeted: $isFileDropTargeted) { acceptFileDrop($0, in: room.id) }
@@ -352,125 +365,93 @@ struct TaskChatView: View {
         let queue = taskChats.replyQueue(in: room.id, excluding: Set(busyOffers.map(\.id)))
         let showsQueue = queue.count > 0
         let continuations = room.continuationOffers
-        let target: ScrollAnchor?
-        if !continuations.isEmpty {
-            target = .continuation
-        } else if let status = steeringStatuses.last {
-            target = .steering(status.id)
-        } else if let offer = busyOffers.last {
-            target = .busy(offer.id)
-        } else if showsQueue {
-            target = .queued
-        } else {
-            target = rows.last?.id
+        let continuationRevision = continuations.map {
+            ContinuationRevision(member: $0.member, requestedWork: $0.requestedWork)
         }
-        let revision = TranscriptRevision(lastMessage: room.messages.last?.id, target: target, queued: queue.count,
-                                          busy: busyOffers.map(\.id), continuations: continuations.map {
-                                              ContinuationRevision(member: $0.member, requestedWork: $0.requestedWork)
-                                          })
-        return ScrollViewReader { proxy in
-            let revealOriginal: (UUID) -> Void = { proxy.scrollTo(ScrollAnchor.message($0), anchor: .center) }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    if room.messages.isEmpty {
-                        VStack(spacing: 6) {
-                            Text(room.members.isEmpty ? "Add group members" : "Start the conversation")
-                                .font(.title3.weight(.medium))
-                            if !room.members.isEmpty {
-                                Text("An agent will reply. Use @ to choose who responds.")
-                                    .font(.callout).foregroundStyle(.secondary)
-                                    .multilineTextAlignment(.center)
-                            }
-                        }
-                        .padding(.vertical, 36)
-                        .frame(maxWidth: .infinity)
-                    }
-                    ForEach(rows) { row in
-                        switch row {
-                        case let .message(message):
-                            let request = message.author == .user ? message
-                                : message.requestMessageID.flatMap { messagesByID[$0] }
-                            let example = request.flatMap(TaskChatResponder.assignmentExample)
-                            TaskChatMessageRow(message: message, mentionFormatting: room.mentionFormatting,
-                                               quote: quotes[row.id],
-                                               revealOriginal: revealOriginal,
-                                               attachmentURL: { taskChats.savedAttachment(for: message, at: $0, in: room.id) },
-                                               taskActions: ChatTaskMessageMenu(index: room.taskIndex ?? GroupChatTaskIndex(), message: message,
-                                                   moveToTask: { taskChats.moveToTask($0, message: $1, in: room.id) },
-                                                   createTask: { newTask = message }, openTask: openTask),
-                                               reply: {
-                                                   replyTargets[room.id] = message.id
-                                                   composerFocused = true
-                                               },
-                                               rememberAssignment: example == nil || room.members.count < 2 ? nil : {
-                                                   if let request {
-                                                       editing = .assignmentCorrection(room.id, request.id)
-                                                   }
-                                               })
-                                .id(row.id)
-                        case let .activity(active):
-                            TaskChatLiveRun(name: active.displayName, session: active.session,
-                                            mentionFormatting: room.mentionFormatting,
-                                            quote: quotes[row.id],
-                                            revealOriginal: revealOriginal,
-                                            stop: { taskChats.stopRun(active.session) },
-                                            revealApproval: { proxy.scrollTo(ScrollAnchor.approval($0), anchor: .top) },
-                                            revealActivity: { proxy.scrollTo(row.id, anchor: .top) },
-                                            revealReply: {
-                                                if rows.last?.id == row.id { proxy.scrollTo(row.id, anchor: .bottom) }
-                                            })
-                                .id(row.id)
+        return TaskChatTranscriptScroll(sendRevision: sendRevision, canFollow: sourceMessage == nil && continuations.isEmpty) {
+            proxy, pauseFollowing in
+            let revealOriginal: (UUID) -> Void = {
+                pauseFollowing()
+                proxy.scrollTo(ScrollAnchor.message($0), anchor: .center)
+            }
+            LazyVStack(alignment: .leading, spacing: 12) {
+                if room.messages.isEmpty {
+                    VStack(spacing: 6) {
+                        Text(room.members.isEmpty ? "Add group members" : "Start the conversation")
+                            .font(.title3.weight(.medium))
+                        if !room.members.isEmpty {
+                            Text("An agent will reply. Use @ to choose who responds.")
+                                .font(.callout).foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
                         }
                     }
-                    if showsQueue {
-                        TaskChatQueuedStatus(queue: queue) { taskChats.cancelPending(in: room.id) }
-                            .id(ScrollAnchor.queued)
-                    }
-                    ForEach(busyOffers) { offer in
-                        TaskChatBusyCard(offer: offer, session: offer.run.session) { choice in
-                            taskChats.resolveBusyOffer(offer.id, for: offer.run.session.id, choice: choice)
-                        }
-                        .id(ScrollAnchor.busy(offer.id))
-                    }
-                    ForEach(steeringStatuses) { status in
-                        steeringCard(status)
-                            .id(ScrollAnchor.steering(status.id))
-                    }
-                    if !continuations.isEmpty {
-                        TaskContinuationCard(roomID: room.id, offers: continuations)
-                            .id(ScrollAnchor.continuation)
+                    .padding(.vertical, 36)
+                    .frame(maxWidth: .infinity)
+                }
+                ForEach(rows) { row in
+                    switch row {
+                    case let .message(message):
+                        let request = message.author == .user ? message
+                            : message.requestMessageID.flatMap { messagesByID[$0] }
+                        let example = request.flatMap(TaskChatResponder.assignmentExample)
+                        TaskChatMessageRow(message: message, mentionFormatting: room.mentionFormatting,
+                                           quote: quotes[row.id],
+                                           revealOriginal: revealOriginal,
+                                           attachmentURL: { taskChats.savedAttachment(for: message, at: $0, in: room.id) },
+                                           taskActions: ChatTaskMessageMenu(index: room.taskIndex ?? GroupChatTaskIndex(), message: message,
+                                               moveToTask: { taskChats.moveToTask($0, message: $1, in: room.id) },
+                                               createTask: { newTask = message }, openTask: openTask),
+                                           reply: {
+                                               replyTargets[room.id] = message.id
+                                               composerFocused = true
+                                           },
+                                           rememberAssignment: example == nil || room.members.count < 2 ? nil : {
+                                               if let request {
+                                                   editing = .assignmentCorrection(room.id, request.id)
+                                               }
+                                           })
+                            .id(row.id)
+                    case let .activity(active):
+                        TaskChatLiveRun(name: active.displayName, session: active.session,
+                                        mentionFormatting: room.mentionFormatting,
+                                        quote: quotes[row.id],
+                                        revealOriginal: revealOriginal,
+                                        stop: { taskChats.stopRun(active.session) },
+                                        revealApproval: {
+                                            pauseFollowing()
+                                            proxy.scrollTo(ScrollAnchor.approval($0), anchor: .top)
+                                        },
+                                        revealActivity: {
+                                            pauseFollowing()
+                                            proxy.scrollTo(row.id, anchor: .top)
+                                        })
+                            .id(row.id)
                     }
                 }
-                .padding(.horizontal, 24).padding(.vertical, 16)
-                .frame(maxWidth: 820, alignment: .leading)
-                .frame(maxWidth: .infinity)
-                .onGeometryChange(for: Bool.self) { geometry in
-                    let space = NamedCoordinateSpace.scrollView(axis: .vertical)
-                    guard let viewport = geometry.bounds(of: space), viewport.height > 0 else { return false }
-                    return geometry.frame(in: space).maxY - viewport.height > 40
-                } action: { showsJumpToLatest = $0 }
-            }
-            .overlay(alignment: .bottom) {
-                Group {
-                    if showsJumpToLatest, let target {
-                        CircleButton(systemImage: "arrow.down", help: "Jump to latest message") {
-                            withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.88)) {
-                                proxy.scrollTo(target, anchor: .bottom)
-                            }
-                        }
-                        .accessibilityLabel("Jump to latest message")
-                        .padding(.bottom, 8)
-                        .transition(.opacity)
+                if showsQueue {
+                    TaskChatQueuedStatus(queue: queue) { taskChats.cancelPending(in: room.id) }
+                }
+                ForEach(busyOffers) { offer in
+                    TaskChatBusyCard(offer: offer, session: offer.run.session) { choice in
+                        taskChats.resolveBusyOffer(offer.id, for: offer.run.session.id, choice: choice)
                     }
                 }
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: showsJumpToLatest)
+                ForEach(steeringStatuses) { status in
+                    steeringCard(status)
+                }
+                if !continuations.isEmpty {
+                    TaskContinuationCard(roomID: room.id, offers: continuations)
+                        .id(ScrollAnchor.continuation)
+                }
             }
-            .task(id: revision) {
+            .padding(.horizontal, 24).padding(.vertical, 16)
+            .frame(maxWidth: 820, alignment: .leading)
+            .frame(maxWidth: .infinity)
+            .task(id: continuationRevision) {
+                guard !continuationRevision.isEmpty, sourceMessage == nil else { return }
                 await Task.yield()
                 guard !Task.isCancelled else { return }
-                guard sourceMessage == nil, let target else { return }
-                // A real row can be measured when the heights of earlier Markdown rows are still estimated.
-                proxy.scrollTo(target, anchor: target == .continuation ? .top : .bottom)
+                proxy.scrollTo(ScrollAnchor.continuation, anchor: .top)
             }
             .onChange(of: sourceMessage) {
                 guard let sourceMessage else { return }
@@ -572,6 +553,7 @@ private struct TaskChatComposer: View {
     @FocusState.Binding var composerFocused: Bool
     let pickAttachments: () -> Void
     let pasteImages: () -> Bool
+    let didSend: () -> Void
     @State private var highlightedMember: UUID?
     @State private var hidesSuggestions = false
 
@@ -861,6 +843,7 @@ private struct TaskChatComposer: View {
             draft.wrappedValue = ""
             attachments = nil
             replyTo = nil
+            didSend()
         }
     }
 }
@@ -924,6 +907,21 @@ private enum TaskChatMessageLayout {
     static let avatarSpacing: CGFloat = 8
     static let messageInset: CGFloat = 10
     static let textLeadingInset = avatarSize + avatarSpacing + messageInset
+}
+
+private struct TaskChatAgentRow<Content: View>: View {
+    let avatar: AgentAvatar
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        HStack(alignment: .top, spacing: TaskChatMessageLayout.avatarSpacing) {
+            avatar.padding(.top, 8).accessibilityHidden(true)
+            content
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, TaskChatMessageLayout.messageInset)
+                .padding(.vertical, 8)
+        }
+    }
 }
 
 struct TaskChatMessageRow: View {
@@ -1012,8 +1010,7 @@ struct TaskChatMessageRow: View {
     }
 
     private func agentRow(name: String, avatar: AgentAvatar, platform: AgentComputerPlatform?) -> some View {
-        HStack(alignment: .top, spacing: TaskChatMessageLayout.avatarSpacing) {
-            avatar.padding(.top, 8).accessibilityHidden(true)
+        TaskChatAgentRow(avatar: avatar) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
                     Text(verbatim: name).font(.callout.weight(.semibold)).lineLimit(1).help(name)
@@ -1038,8 +1035,6 @@ struct TaskChatMessageRow: View {
                 ChatReplyContent(text: message.text, messageID: sourceMessageID ?? message.id.uuidString,
                                  mentionFormatting: mentionFormatting, latestBlockOnly: message.wasStopped == true)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, TaskChatMessageLayout.messageInset).padding(.vertical, 8)
         }
     }
 
@@ -1159,7 +1154,7 @@ private struct TaskChatAgentReply: View {
             if let quote {
                 TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal)
             }
-            ChatMarkdown(markdown: text, mentionFormatting: mentionFormatting, latestBlockOnly: true)
+            ChatMarkdown(markdown: text, mentionFormatting: mentionFormatting)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -1243,7 +1238,6 @@ private struct TaskChatLiveRun: View {
     let stop: () -> Void
     let revealApproval: (String) -> Void
     let revealActivity: () -> Void
-    let revealReply: () -> Void
     @State private var showsActivity = false
     @State private var expandedStepID: String?
 
@@ -1253,66 +1247,15 @@ private struct TaskChatLiveRun: View {
         let transcript = ChatTranscript(session.items)
         let latestReplyID = session.taskProgressMessages.last?.id
         let status = if session.isStopping {
-            String(localized: "Stopping \(name)…")
+            String(localized: "Stopping…")
         } else if !approvals.isEmpty {
-            String(localized: "\(name) needs approval")
+            String(localized: "Needs approval")
         } else {
-            String(localized: "\(name) is replying…")
+            activityStatus(in: transcript)
         }
-        let workspace = session.config.codexWorkspaceURL
-        let platform = model.computerPlatform(for: session.config)
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Button { showsActivity.toggle() } label: {
-                    HStack(spacing: 6) {
-                        if approvals.isEmpty && !session.isStopping {
-                            ProgressView().controlSize(.mini).accessibilityHidden(true)
-                        }
-                        Text(verbatim: status).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-                        Image(systemName: showsActivity ? "chevron.down" : "chevron.right")
-                            .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityHint(showsActivity ? "Hide activity" : "Show activity")
-                Spacer()
-                Button("Stop", role: .destructive, action: stop)
-                    .controlSize(.small).fixedSize().disabled(session.isStopping)
-            }
-            .padding(.leading, TaskChatMessageLayout.textLeadingInset)
-            if showsActivity {
-                HStack(spacing: 8) {
-                    AgentComputerBadge(platform: platform)
-                    if let workspace { TaskChatWorkspaceLabel(folder: workspace) }
-                }
-                .padding(.leading, TaskChatMessageLayout.textLeadingInset)
-            }
-            ForEach(transcript.rows) { row in
-                switch row.content {
-                case let .activity(steps):
-                    if showsActivity {
-                        ChatActivitySteps(steps: steps, isCurrentTurnRunning: session.isRunning && row.isCurrentTurn,
-                                          expandedStepSelection: $expandedStepID)
-                            .background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
-                            .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.hairline).allowsHitTesting(false) }
-                            .padding(.leading, TaskChatMessageLayout.textLeadingInset - ChatActivitySteps.titleLeadingInset)
-                    }
-                case let .message(item):
-                    // The .user row contains the generated group prompt.
-                    if item.id == latestReplyID {
-                        TaskChatAgentReply(text: item.text, mentionFormatting: mentionFormatting,
-                                           quote: quote, revealOriginal: revealOriginal)
-                            .padding(.leading, TaskChatMessageLayout.textLeadingInset)
-                            .padding(.trailing, TaskChatMessageLayout.messageInset)
-                            .padding(.vertical, 2)
-                    } else if approvalIDs.contains(item.id) {
-                        ChatRow(item: item).environmentObject(session)
-                            .id(TaskChatView.ScrollAnchor.approval(item.id))
-                    }
-                }
-            }
+        let avatar = AgentAvatar(config: session.config, size: TaskChatMessageLayout.avatarSize)
+        TaskChatAgentRow(avatar: avatar) {
+            content(transcript: transcript, latestReplyID: latestReplyID, approvalIDs: approvalIDs, status: status)
         }
         .task(id: showsActivity) {
             guard showsActivity else { return }
@@ -1326,12 +1269,80 @@ private struct TaskChatLiveRun: View {
             guard !Task.isCancelled else { return }
             revealApproval(approval.id)
         }
-        .task(id: latestReplyID) {
-            guard latestReplyID != nil, approvals.isEmpty, !showsActivity else { return }
-            await Task.yield()
-            guard !Task.isCancelled else { return }
-            revealReply()
+    }
+
+    private func content(transcript: ChatTranscript, latestReplyID: String?, approvalIDs: Set<String>,
+                         status: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 8) {
+                    Text(verbatim: name).font(.callout.weight(.semibold)).lineLimit(1).help(name)
+                    Spacer(minLength: 0)
+                    if session.isRunning && approvalIDs.isEmpty && !session.isStopping {
+                        ProgressView().controlSize(.mini).accessibilityHidden(true)
+                    }
+                    Button("Stop", role: .destructive, action: stop)
+                        .controlSize(.small).fixedSize().disabled(session.isStopping)
+                }
+                Button { showsActivity.toggle() } label: {
+                    HStack(spacing: 6) {
+                        Text(verbatim: status)
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Image(systemName: showsActivity ? "chevron.down" : "chevron.right")
+                            .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(status)
+                .accessibilityHint(showsActivity ? "Hide activity" : "Show activity")
+            }
+            if showsActivity {
+                HStack(spacing: 8) {
+                    AgentComputerBadge(platform: model.computerPlatform(for: session.config))
+                    if let workspace = session.config.codexWorkspaceURL {
+                        TaskChatWorkspaceLabel(folder: workspace)
+                    }
+                }
+            }
+            ForEach(transcript.rows) { row in
+                switch row.content {
+                case let .activity(steps):
+                    if showsActivity {
+                        ChatActivitySteps(steps: steps, isCurrentTurnRunning: session.isRunning && row.isCurrentTurn,
+                                          expandedStepSelection: $expandedStepID)
+                            .background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
+                            .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.hairline).allowsHitTesting(false) }
+                    }
+                case let .message(item):
+                    // The .user row contains the generated group prompt.
+                    if item.id == latestReplyID {
+                        TaskChatAgentReply(text: item.text, mentionFormatting: mentionFormatting,
+                                           quote: quote, revealOriginal: revealOriginal)
+                            .padding(.vertical, 2)
+                    } else if approvalIDs.contains(item.id) {
+                        ChatRow(item: item).environmentObject(session)
+                            .id(TaskChatView.ScrollAnchor.approval(item.id))
+                    }
+                }
+            }
         }
+    }
+
+    private func activityStatus(in transcript: ChatTranscript) -> String {
+        for row in transcript.rows.reversed() {
+            guard row.isCurrentTurn else { break }
+            switch row.content {
+            case let .activity(steps):
+                let summary = ChatActivityBar.Summary(steps: steps, isCurrentTurnRunning: session.isRunning,
+                                                      showsWorking: false, didCompleteTurn: row.didCompleteTurn)
+                return summary.isWorking ? summary.title : String(localized: "Thinking…")
+            case let .message(item):
+                if item.kind == .agent { return String(localized: "Writing reply…") }
+            }
+        }
+        return String(localized: "Thinking…")
     }
 }
 

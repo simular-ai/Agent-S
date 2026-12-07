@@ -124,7 +124,6 @@ struct ChatActivitySteps: View {
     private static let rowSpacing: CGFloat = 8
     private static let detailInset: CGFloat = 10
     private static let titleInset = rowInset + iconWidth + rowSpacing
-    static let titleLeadingInset = listInset + titleInset
 
     let steps: ArraySlice<ChatItem>
     let isCurrentTurnRunning: Bool

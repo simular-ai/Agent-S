@@ -8,6 +8,67 @@ import FoundationModels
 private typealias Recognition = GroupChatTaskRecognition
 
 struct GroupChatTasksTests {
+    @Test func derivesTitlesFromRequestsAndIgnoresModelTitles() {
+        let context = Recognition.Context(message: "@codex-local add a dark mode toggle\nKeep the current default.",
+                                          candidates: [clipboard])
+        #expect(Recognition.immediateResult(for: context) == nil)
+        #expect(Recognition.result(from: copiedTitleResponse, in: context) == .new("add a dark mode toggle"))
+        #expect(Recognition.result(from: #"{"action":"new"}"#, in: context) == .new("add a dark mode toggle"))
+        #expect(!Recognition.instructions.contains(clipboard.title))
+
+        let approval = Recognition.Context(message: "ok build it",
+            history: ["User: Can we add a Tasks tab?", "Assistant: Add a Tasks tab with related conversations."],
+            candidates: [clipboard], hasUntrackedProposal: true)
+        #expect(Recognition.result(from: copiedTitleResponse, in: approval) == .new("Can we add a Tasks tab?"))
+    }
+
+    @Test(arguments: ["go or rust?", "done", "ok approve it", "it's merged"])
+    func shorthandDoesNotCreateANewTask(_ message: String) {
+        let context = Recognition.Context(message: message, candidates: [routing], recentTaskID: routing.taskID)
+        #expect(Recognition.result(from: copiedTitleResponse, in: context) == .link(routing.taskID))
+        let ambiguous = Recognition.Context(message: message, candidates: [routing, clipboard],
+                                            recentTaskID: routing.taskID)
+        #expect(Recognition.result(from: copiedTitleResponse, in: ambiguous) == .conversation)
+    }
+
+    @Test func deduplicatesAutomaticTasksAndAllowsManualTasksWithTheSameTitle() {
+        var index = GroupChatTaskIndex()
+        let original = UUID()
+        let second = UUID()
+        index.record(.new("Draft release notes"), for: original)
+        index.record(.new("draft  release NOTES"), for: second)
+        #expect(index.tasks.map(\.id) == [original])
+        #expect(index.taskID(forRequest: second) == original)
+
+        let manual = index.create(title: "Draft release notes", for: UUID())
+        #expect(index.tasks.map(\.id) == [original, manual])
+        let ambiguous = UUID()
+        index.record(.new("Draft release notes"), for: ambiguous)
+        #expect(index.decisions[ambiguous] == .conversation)
+
+        for position in index.tasks.indices { index.tasks[position].status = .done }
+        let repeatRequest = UUID()
+        index.record(.new("Draft release notes"), for: repeatRequest)
+        #expect(index.taskID(forRequest: repeatRequest) == repeatRequest)
+    }
+
+    @Test func repeatedModelTitleDoesNotPolluteChatTaskHistory() throws {
+        let requests = [
+            "Add search", "Build installer", "Check licensing", "Create roadmap", "Debug notifications",
+            "Deploy staging", "Draft newsletter", "Fix authentication", "Implement pagination", "Install fonts",
+            "Investigate telemetry", "Prepare slides", "Publish changelog", "Rebuild cache", "Remove banner",
+            "Repair indexing", "Replace icons", "Restore backup", "Review contracts", "Verify exports",
+        ]
+        let messages = requests.map { TaskChatMessage(author: .user, text: $0) }
+        var index = GroupChatTaskIndex()
+        for (position, message) in messages.enumerated() {
+            let context = index.recognitionContext(at: position, in: messages)
+            let result = try #require(Recognition.result(from: copiedTitleResponse, in: context))
+            index.record(result, for: message.id)
+        }
+        #expect(index.tasks.map(\.title) == requests)
+    }
+
     @Test func tracksCompletedRepliesIndividuallyAcrossReloads() {
         let author = TaskChatMessage.Author.bot(id: UUID(), name: "Codex", avatarColor: nil, avatarImage: nil)
         let request = TaskChatMessage(author: .user, text: "Check the release")
@@ -281,6 +342,7 @@ private func candidate(_ title: String, _ excerpt: String) -> Recognition.Candid
 }
 
 private let clipboard = candidate("Fix local VM clipboard", "Copy paste stopped working in local VM.")
+private let copiedTitleResponse = #"{"action":"new","title":"Fix local VM clipboard"}"#
 private let routing = candidate("Benchmark Apple Intelligence routing", "Prepare a benchmark and iterate the task assignment prompt.")
 private let viewer = candidate("Improve local VM viewer", "Bring the Box layout and controls to the local viewer.")
 
