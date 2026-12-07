@@ -6,6 +6,24 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Agent S</title>
         <item>
+            <title>0.3.16</title>
+            <pubDate>Sun, 06 Dec 2026 18:44:20 -0800</pubDate>
+            <sparkle:version>14</sparkle:version>
+            <sparkle:shortVersionString>0.3.16</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[## macOS
+
+- Save assignment preferences per group chat and review or clear them from the group header.
+- Choose Wait, Clone, or Steer when a delegated request needs a busy teammate’s reply. Handoffs that can run in the background queue without interrupting the conversation.
+- See which agent is queued to reply, and jump to the message that triggered the reply.
+- Keep live updates and stopped replies in a single row.
+- Share oversized attachments by file path with This Mac agents.
+- Keep the private sandbox toolbar within the sidebar while it loads.
+]]></description>
+            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.16/Agent-S-macOS-0.3.16-arm64.dmg" length="185930892" type="application/octet-stream" sparkle:edSignature="r2GPyYeUhHcLJc5hWWbCY2hjbAtRWC3Yg+3PTMyYSLXTGptvp1mH9L5AaJCnfLpCYltEg9SD7u8ekd47tFfwDQ=="/>
+        </item>
+        <item>
             <title>0.3.15</title>
             <pubDate>Sat, 05 Dec 2026 14:31:17 -0800</pubDate>
             <sparkle:version>13</sparkle:version>
@@ -83,6 +101,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: 81kPufIv/F24GK/lTeLo4ZJHLIDlg1W4FKlHAc7vbBWKdvJGCcZ5im3uJqYO4o6Z+1Dt9V4i+yLjTRKvhzGNDg==
-length: 6178
+edSignature: aYkR9joOzD0sYa49sKAv8RqL07XaX2JBPGu+VlImeGwBEQ6H/rSjMX+iPv5RLEBNmch/2Qz9ZlP1OszTGVpUCw==
+length: 7512
 -->
