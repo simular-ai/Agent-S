@@ -117,8 +117,25 @@ jobs:
                 $drafts = @(gh api --paginate "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" --jq $filter)
                 if ($LASTEXITCODE -ne 0 -or $drafts.Count -ne 1) { throw "An older source needs an existing release draft for $env:TAG." }
                 $draft = $drafts[0] | ConvertFrom-Json
-                if (-not $draft.draft -or $draft.target_commitish -ne $env:RELEASE_SHA) {
-                  throw "Draft $env:TAG must already target $env:RELEASE_SHA before signing from older source."
+                $target = "$($draft.target_commitish)"
+                if (-not $draft.draft) { throw "Expected an unpublished release draft for $env:TAG." }
+                if ($target -ne $env:RELEASE_SHA) {
+                  # The draft editor can store a short commit ID. Verify the
+                  # object and replace the abbreviation with its full SHA.
+                  if ($target -notmatch '^[0-9a-fA-F]{7,39}$' -or
+                      !$env:RELEASE_SHA.StartsWith($target, [StringComparison]::OrdinalIgnoreCase)) {
+                    throw "Draft $env:TAG targets '$target'; expected $env:RELEASE_SHA before signing from older source."
+                  }
+                  $objects = @(git rev-parse "--disambiguate=$($target.ToLowerInvariant())")
+                  if ($LASTEXITCODE -ne 0 -or $objects.Count -ne 1 -or $objects[0] -ne $env:RELEASE_SHA) {
+                    throw "Draft $env:TAG target '$target' does not uniquely identify $env:RELEASE_SHA."
+                  }
+                  $endpoint = "repos/$env:GITHUB_REPOSITORY/releases/$($draft.id)"
+                  $pin = gh api --method PATCH $endpoint -f target_commitish=$env:RELEASE_SHA --jq .target_commitish
+                  if ($LASTEXITCODE -ne 0 -or "$pin" -ne $env:RELEASE_SHA) {
+                    throw "Draft $env:TAG did not accept the full commit pin $env:RELEASE_SHA."
+                  }
+                  Write-Host "Pinned draft $env:TAG from '$target' to $env:RELEASE_SHA."
                 }
               }
               Write-Host "Tag $env:TAG does not exist yet; the release step will create it at $env:RELEASE_SHA."
