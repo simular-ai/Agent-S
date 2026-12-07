@@ -13,6 +13,10 @@ on:
         description: 'Optional commit on main for an existing release pinned to older source'
         required: false
         type: string
+      staged_macos_sha256:
+        description: 'For an unpinned draft, SHA-256 of the trusted macOS DMG and its .sha256 file, separated by one space'
+        required: false
+        type: string
       publish_installer:
         description: 'Include the signed Windows installer and enable the in-app update feed for this release'
         default: false
@@ -94,6 +98,7 @@ jobs:
         shell: pwsh
         env:
           TAG: ${{ inputs.tag }}
+          STAGED_MACOS_SHA256: ${{ inputs.staged_macos_sha256 }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = 'Stop'
@@ -120,18 +125,34 @@ jobs:
                 $target = "$($draft.target_commitish)"
                 if (-not $draft.draft) { throw "Expected an unpublished release draft for $env:TAG." }
                 if ($target -ne $env:RELEASE_SHA) {
-                  # The draft editor can store a short commit ID. Verify the
-                  # object and replace the abbreviation with its full SHA.
-                  if ($target -notmatch '^[0-9a-fA-F]{7,39}$' -or
-                      !$env:RELEASE_SHA.StartsWith($target, [StringComparison]::OrdinalIgnoreCase)) {
-                    throw "Draft $env:TAG targets '$target'; expected $env:RELEASE_SHA before signing from older source."
-                  }
-                  $objects = @(git rev-parse "--disambiguate=$($target.ToLowerInvariant())")
-                  if ($LASTEXITCODE -ne 0 -or $objects.Count -ne 1 -or $objects[0] -ne $env:RELEASE_SHA) {
-                    throw "Draft $env:TAG target '$target' does not uniquely identify $env:RELEASE_SHA."
+                  if ($target -eq 'main' -and $env:STAGED_MACOS_SHA256) {
+                    # A manually staged draft can still name main after the web
+                    # editor saves a commit. Only pin it if every staged asset
+                    # matches the trusted macOS files built for this source.
+                    if ($env:STAGED_MACOS_SHA256 -notmatch '^([0-9a-fA-F]{64}) ([0-9a-fA-F]{64})$') {
+                      throw 'Supply two complete SHA-256 digests separated by one space.'
+                    }
+                    $dmgDigest, $checksumDigest = $env:STAGED_MACOS_SHA256.ToLowerInvariant().Split(' ')
+                    $dmgName = "Agent-S-macOS-$env:BUILD_VERSION-arm64.dmg"
+                    $dmg = @($draft.assets | Where-Object { $_.name -ceq $dmgName })
+                    $checksum = @($draft.assets | Where-Object { $_.name -ceq "$dmgName.sha256" })
+                    if (@($draft.assets).Count -ne 2 -or $dmg.Count -ne 1 -or $checksum.Count -ne 1 -or
+                        $dmg[0].state -ne 'uploaded' -or $checksum[0].state -ne 'uploaded' -or
+                        $dmg[0].digest -ne "sha256:$dmgDigest" -or $checksum[0].digest -ne "sha256:$checksumDigest") {
+                      throw "Draft $env:TAG does not contain the two verified macOS assets. Its target was not changed."
+                    }
+                  } else {
+                    if ($target -notmatch '^[0-9a-fA-F]{7,39}$' -or
+                        !$env:RELEASE_SHA.StartsWith($target, [StringComparison]::OrdinalIgnoreCase)) {
+                      throw "Draft $env:TAG targets '$target'; expected $env:RELEASE_SHA before signing from older source."
+                    }
+                    $objects = @(git rev-parse "--disambiguate=$($target.ToLowerInvariant())")
+                    if ($LASTEXITCODE -ne 0 -or $objects.Count -ne 1 -or $objects[0] -ne $env:RELEASE_SHA) {
+                      throw "Draft $env:TAG target '$target' does not uniquely identify $env:RELEASE_SHA."
+                    }
                   }
                   $endpoint = "repos/$env:GITHUB_REPOSITORY/releases/$($draft.id)"
-                  $pin = gh api --method PATCH $endpoint -f target_commitish=$env:RELEASE_SHA --jq .target_commitish
+                  $pin = gh api --method PATCH $endpoint -f tag_name=$env:TAG -f target_commitish=$env:RELEASE_SHA --jq .target_commitish
                   if ($LASTEXITCODE -ne 0 -or "$pin" -ne $env:RELEASE_SHA) {
                     throw "Draft $env:TAG did not accept the full commit pin $env:RELEASE_SHA."
                   }
