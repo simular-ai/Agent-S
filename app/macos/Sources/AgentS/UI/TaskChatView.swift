@@ -312,6 +312,14 @@ struct TaskChatView: View {
             .accessibilityLabel("Group members")
             .accessibilityValue(memberCount == 1 ? "1 member" : "\(memberCount) members")
             .help("Manage group members")
+            Button { editing = .assignmentMemory(room.id) } label: {
+                headerControl("brain")
+            }
+            .buttonStyle(.plain)
+            .modifier(ChatButtonHover())
+            .fixedSize()
+            .accessibilityLabel("Assignment memory")
+            .help("Review assignment memory")
 
         }
         .fixedSize()
@@ -423,6 +431,9 @@ struct TaskChatView: View {
                     ForEach(rows) { row in
                         switch row {
                         case let .message(message):
+                            let request = message.author == .user ? message
+                                : message.requestMessageID.flatMap { messagesByID[$0] }
+                            let example = request.flatMap(TaskChatResponder.assignmentExample)
                             TaskChatMessageRow(message: message, mentionFormatting: room.mentionFormatting,
                                                quote: TaskChatReply.quotedMessageID(for: message).flatMap { messagesByID[$0] },
                                                revealOriginal: revealOriginal,
@@ -433,6 +444,11 @@ struct TaskChatView: View {
                                                reply: {
                                                    replyTargets[room.id] = message.id
                                                    composerFocused = true
+                                               },
+                                               rememberAssignment: example == nil || room.members.count < 2 ? nil : {
+                                                   if let request {
+                                                       editing = .assignmentCorrection(room.id, request.id)
+                                                   }
                                                })
                                 .id(row.id)
                         case let .activity(active):
@@ -933,6 +949,7 @@ struct TaskChatMessageRow: View {
     var attachmentURL: ((Int) -> URL?)? = nil
     var taskActions: ChatTaskMessageMenu? = nil
     var reply: (() -> Void)? = nil
+    var rememberAssignment: (() -> Void)? = nil
 
     var body: some View {
         content
@@ -942,10 +959,12 @@ struct TaskChatMessageRow: View {
                 if let reply {
                     Button("Reply to This Message", systemImage: "arrowshape.turn.up.left", action: reply)
                 }
+                if let rememberAssignment { Button("Remember Assignment…", action: rememberAssignment) }
                 if let taskActions { taskActions }
             }
             .accessibilityActions {
                 if let reply { Button("Reply to this message", action: reply) }
+                if let rememberAssignment { Button("Remember Assignment…", action: rememberAssignment) }
                 if let taskActions { taskActions }
             }
     }
@@ -1322,10 +1341,14 @@ private struct TaskChatLiveRun: View {
 private enum TaskChatEditSheet: Identifiable {
     case rename(TaskChatRoom)
     case members(TaskChatRoom)
+    case assignmentMemory(UUID)
+    case assignmentCorrection(UUID, UUID)
 
     var id: UUID {
         switch self {
         case let .rename(room), let .members(room): room.id
+        case let .assignmentMemory(roomID): roomID
+        case let .assignmentCorrection(_, messageID): messageID
         }
     }
 
@@ -1333,6 +1356,128 @@ private enum TaskChatEditSheet: Identifiable {
         switch self {
         case let .rename(room): TaskChatRenameSheet(room: room)
         case let .members(room): TaskChatEditor(room: room)
+        case let .assignmentMemory(roomID): TaskChatAssignmentMemorySheet(roomID: roomID)
+        case let .assignmentCorrection(roomID, messageID):
+            TaskChatAssignmentCorrectionSheet(roomID: roomID, messageID: messageID)
+        }
+    }
+}
+
+private struct TaskChatAssignmentCorrectionSheet: View {
+    @EnvironmentObject private var taskChats: TaskChats
+    @Environment(\.dismiss) private var dismiss
+    @State private var responderID: UUID?
+    @State private var failure: String?
+    let roomID: UUID
+    let messageID: UUID
+
+    var body: some View {
+        let room = taskChats.rooms.first { $0.id == roomID }
+        let request = room?.messages.first { $0.id == messageID }
+        let candidates = if let room, let request {
+            taskChats.assignmentCandidates(for: request, in: room)
+        } else {
+            [TaskChatMember]()
+        }
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Remember assignment").font(.headline)
+            if let example = request.flatMap(TaskChatResponder.assignmentExample) {
+                Text(verbatim: example).foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            if candidates.isEmpty {
+                Text("No eligible group members are available for this request.")
+                    .foregroundStyle(.secondary)
+            } else {
+                Picker("Prefer for similar requests", selection: $responderID) {
+                    Text("Choose an agent").tag(nil as UUID?)
+                    ForEach(candidates) { member in
+                        Text(verbatim: "\(member.name) (@\(member.handle))").tag(Optional(member.id))
+                    }
+                }
+            }
+            if let failure {
+                Text(verbatim: failure).font(.caption).foregroundStyle(.red)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }
+                Button("Remember") {
+                    guard let responderID else { return }
+                    if taskChats.rememberAssignment(for: messageID, responderID: responderID, in: roomID) {
+                        dismiss()
+                    } else {
+                        failure = taskChats.error ?? "Couldn’t save the assignment."
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(!candidates.contains { $0.id == responderID })
+            }
+        }
+        .padding(16)
+        .frame(width: 420)
+        .onAppear {
+            responderID = room?.assignmentMemory?.first { $0.id == messageID }?.preferredResponderID
+        }
+    }
+}
+
+private struct TaskChatAssignmentMemorySheet: View {
+    @EnvironmentObject private var taskChats: TaskChats
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmClear = false
+    @State private var failure: String?
+    let roomID: UUID
+
+    var body: some View {
+        let room = taskChats.rooms.first { $0.id == roomID }
+        let lessons = room?.assignmentMemory ?? []
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Assignment memory").font(.headline)
+            if lessons.isEmpty {
+                Text("Right-click a message and choose Remember Assignment to set a preference for similar requests.")
+                    .foregroundStyle(.secondary)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        ForEach(lessons.reversed()) { lesson in
+                            let member = room?.members.first { $0.id == lesson.preferredResponderID }
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(verbatim: member.map { "\($0.name) (@\($0.handle))" } ?? "Unavailable agent")
+                                    .font(.callout.weight(.semibold))
+                                Text(verbatim: lesson.request).foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 260)
+            }
+            if let failure {
+                Text(verbatim: failure).font(.caption).foregroundStyle(.red)
+            }
+            HStack {
+                Button("Clear Memory…") { confirmClear = true }
+                    .disabled(lessons.isEmpty)
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(16)
+        .frame(width: 440)
+        .alert("Clear assignment memory?", isPresented: $confirmClear) {
+            Button("Cancel", role: .cancel) {}
+            Button("Clear", role: .destructive) {
+                if !taskChats.clearAssignmentMemory(in: roomID) {
+                    failure = taskChats.error ?? "Couldn’t clear assignment memory."
+                } else {
+                    failure = nil
+                }
+            }
+        } message: {
+            Text("This removes all saved assignment preferences for this group.")
         }
     }
 }

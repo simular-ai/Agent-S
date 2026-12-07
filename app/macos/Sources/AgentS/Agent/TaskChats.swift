@@ -77,6 +77,7 @@ struct TaskChatRoom: Identifiable, Codable {
     var members: [TaskChatMember]
     var messages: [TaskChatMessage] = []
     var taskIndex: GroupChatTaskIndex?
+    fileprivate(set) var assignmentMemory: [TaskChatResponder.AssignmentLesson]?
     /// Sharing with a bot applies to the route selected when configuring task members.
     fileprivate var routes: [UUID: AgentConfig]
     fileprivate var unfinishedRuns = 0
@@ -255,6 +256,7 @@ final class TaskChats: ObservableObject {
         }
 
         let groupDescription: String?
+        let assignmentMemory: [TaskChatResponder.AssignmentLesson]
         let decision: Task<Void, Never>
         let deadline: Task<Void, Never>
 
@@ -339,6 +341,39 @@ final class TaskChats: ObservableObject {
         return persist(updated)
     }
 
+    func assignmentCandidates(for message: TaskChatMessage, in room: TaskChatRoom) -> [TaskChatMember] {
+        guard let model, TaskChatResponder.assignmentExample(from: message) != nil else { return [] }
+        let hasAttachments = message.attachmentNames?.isEmpty == false
+        return room.members.filter { member in
+            guard let config = model.agents.first(where: { $0.id == member.id })?.config,
+                  room.routes[member.id] == Self.routingConfig(config) else { return false }
+            return !hasAttachments || AppModel.canAttachFiles(to: config)
+        }
+    }
+
+    func rememberAssignment(for messageID: UUID, responderID: UUID, in roomID: UUID) -> Bool {
+        guard let index = rooms.firstIndex(where: { $0.id == roomID }),
+              let message = rooms[index].messages.first(where: { $0.id == messageID }),
+              assignmentCandidates(for: message, in: rooms[index]).contains(where: { $0.id == responderID }),
+              let lesson = TaskChatResponder.AssignmentLesson(message: message, preferredResponderID: responderID) else {
+            error = "This request or agent is no longer available for assignment memory."
+            return false
+        }
+        var updated = rooms
+        var lessons = updated[index].assignmentMemory ?? []
+        lessons.removeAll { $0.id == messageID }
+        lessons.append(lesson)
+        updated[index].assignmentMemory = Array(lessons.suffix(50))
+        return persist(updated)
+    }
+
+    func clearAssignmentMemory(in roomID: UUID) -> Bool {
+        guard let index = rooms.firstIndex(where: { $0.id == roomID }) else { return false }
+        var updated = rooms
+        updated[index].assignmentMemory = nil
+        return persist(updated)
+    }
+
     func resetCloudApprovals(for computer: CloudComputer, endpoint: String?) {
         var updated = rooms
         let affected = rooms.indices.filter { index in
@@ -383,6 +418,10 @@ final class TaskChats: ObservableObject {
             updated[index].description = summary
             updated[index].members = TaskChatRouting.members(for: botNames, retaining: existing, reservedHandles: reserved)
             updated[index].routes = routes
+            updated[index].assignmentMemory = updated[index].assignmentMemory?.filter {
+                let responder = $0.preferredResponderID
+                return routes[responder] != nil && routes[responder] == oldRoutes[responder]
+            }
             if routes.contains(where: { oldRoutes[$0.key] != $0.value }) {
                 updated[index].autoApproveActions = nil
             }
@@ -778,6 +817,7 @@ final class TaskChats: ObservableObject {
             updated[index].reservedHandles.insert(member.handle)
             updated[index].members.removeAll { $0.id == id }
             updated[index].routes.removeValue(forKey: id)
+            updated[index].assignmentMemory?.removeAll { $0.preferredResponderID == id }
             updated[index].saiSessions?.removeValue(forKey: id)
             updated[index].pausedReplies = updated[index].continuationOffers.map(\.reply)
             changed = true
@@ -957,7 +997,8 @@ final class TaskChats: ObservableObject {
         }.first
         return .init(text: room.messages[index].text, history: history, candidates: candidates,
                      previousResponderID: request.previousResponderID ?? lastResponder,
-                     hasAttachments: request.includesAttachments, groupDescription: room.description)
+                     hasAttachments: request.includesAttachments, groupDescription: room.description,
+                     assignmentMemory: room.assignmentMemory ?? [])
     }
 
     private func chooseResponder(for request: Request, context: TaskChatResponder.Context) {
@@ -973,6 +1014,7 @@ final class TaskChats: ObservableObject {
             self?.finishResponderSelection(requestID: request.id, completion: .deadline)
         }
         responderSelections[request.id] = ResponderSelection(groupDescription: context.groupDescription,
+                                                           assignmentMemory: context.assignmentMemory,
                                                            decision: decision, deadline: deadline)
     }
 
@@ -992,7 +1034,8 @@ final class TaskChats: ObservableObject {
         guard var request = queue.first(where: { $0.id == requestID }),
               let room = rooms.first(where: { $0.id == request.taskID }),
               let context = routingContext(for: request, in: room),
-              selection.groupDescription == context.groupDescription else { return }
+              selection.groupDescription == context.groupDescription,
+              selection.assignmentMemory == context.assignmentMemory else { return }
         request.botID = context.candidates.first { $0.id == selected }?.id ?? TaskChatResponder.fallback(for: context)
         if request.botID != nil {
             assignResponder(&request)
