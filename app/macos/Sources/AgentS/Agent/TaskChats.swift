@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import Observation
 import AgentSCore
 
 fileprivate struct TaskSaiSession: Codable {
@@ -197,12 +198,18 @@ struct TaskChatSteeringStatus: Identifiable {
     let needsReview: Bool
 }
 
+@MainActor
+@Observable
+final class TaskChatDraft {
+    var text = ""
+}
+
 /// Owns task transcripts and dispatches work using fresh, separate agent sessions.
 @MainActor
 final class TaskChats: ObservableObject {
     @Published private(set) var rooms: [TaskChatRoom] = []
     @Published private(set) var selectedID: UUID?
-    @Published var drafts: [UUID: String] = [:]
+    private var drafts: [UUID: TaskChatDraft] = [:]
     @Published private var running: [RunningRequest] = []
     @Published private var waitingReasons: [UUID: String] = [:]
     @Published private(set) var error: String?
@@ -546,6 +553,13 @@ final class TaskChats: ObservableObject {
         advance()
         recognizeTaskHistory(in: id)
         return true
+    }
+
+    func draft(for id: UUID) -> TaskChatDraft {
+        if let draft = drafts[id] { return draft }
+        let draft = TaskChatDraft()
+        drafts[id] = draft
+        return draft
     }
 
     func sendError(for id: UUID) -> String? { sendErrors[id] }
