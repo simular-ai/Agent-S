@@ -314,9 +314,12 @@ class Worker(BaseModule):
         plan = call_llm_formatted(
             self.generator_agent,
             format_checkers,
+            require_valid=True,
             temperature=self.temperature,
             use_thinking=self.use_thinking,
         )
+        if plan is None:
+            plan = "```python\nagent.wait(1.333)\n```"
         self.worker_history.append(plan)
         self.generator_agent.add_message(plan, role="assistant")
         logger.info("PLAN:\n %s", plan)
