@@ -1165,17 +1165,20 @@ private struct TaskChatBusyCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(verbatim: "\(offer.run.displayName) is busy")
+            Text(verbatim: offer.senderName.map { "\($0) needs a reply from \(offer.run.displayName), who is busy" }
+                ?? "\(offer.run.displayName) is busy")
                 .font(.callout.weight(.medium))
             Text(verbatim: offer.text.isEmpty ? "Attachment request" : offer.text)
                 .font(.caption).foregroundStyle(.secondary).lineLimit(2)
             HStack {
                 Button("Wait") { choose(.wait) }
                     .help("Keep this request in the group’s queue")
-                Button("Steer current work") { choose(.steer) }
-                    .disabled(!offer.canSteer || !session.canSteer || session.isSendingSteering)
-                    .help(offer.canSteer ? "Send this message into the active turn when it is ready"
-                                         : "Steering is unavailable for this request")
+                if offer.canSteer || offer.senderName == nil {
+                    Button("Steer current work") { choose(.steer) }
+                        .disabled(!offer.canSteer || !session.canSteer || session.isSendingSteering)
+                        .help(offer.canSteer ? "Send this request into the active turn when it is ready"
+                                             : "Steering is unavailable for this request")
+                }
                 if offer.canClone {
                     Button("Run a clone") { choose(.clone) }
                         .help("Start this request in a separate local session")

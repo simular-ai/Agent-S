@@ -302,18 +302,26 @@ public enum TaskChatRouting {
 
     /// The text addressed to this handle, in the order the sender wrote the requests.
     public static func botRequest(in text: String, to member: TaskChatMember) -> String? {
-        let handle = folded(member.handle)
-        let requests = botDirectives(in: text).filter { $0.handle == handle }.map(\.request)
-        return requests.isEmpty ? nil : requests.joined(separator: "\n")
+        botHandoff(in: text, to: member)?.text
     }
 
-    private static func botDirectives(in text: String) -> [(handle: String, request: String)] {
+    public static func botHandoff(in text: String, to member: TaskChatMember) -> (text: String, needsReply: Bool)? {
+        let handle = folded(member.handle)
+        let requests = botDirectives(in: text).filter { $0.handle == handle }
+        guard !requests.isEmpty else { return nil }
+        return (requests.map(\.request).joined(separator: "\n"), requests.contains(where: \.needsReply))
+    }
+
+    private static func botDirectives(in text: String) -> [(handle: String, request: String, needsReply: Bool)] {
         routableLines(in: text).compactMap { line in
             guard line.first == "@", let separator = line.firstIndex(of: ":") else { return nil }
             let handle = folded(String(line[line.index(after: line.startIndex)..<separator]))
-            let request = line[line.index(after: separator)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            let body = line[line.index(after: separator)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            let queueMarker = "[queue]"
+            let queued = body == queueMarker || body.hasPrefix(queueMarker + " ")
+            let request = queued ? body.dropFirst(queueMarker.count).trimmingCharacters(in: .whitespaces) : body
             guard !handle.isEmpty, !request.isEmpty else { return nil }
-            return (handle, request)
+            return (handle, request, !queued)
         }
     }
 
