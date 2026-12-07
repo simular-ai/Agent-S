@@ -478,6 +478,9 @@ struct TaskChatView: View {
                 self.sourceMessage = nil
             }
         }
+        .environment(\.requestEmailSend) { draftID, draft in
+            taskChats.requestEmailSend(draft, in: room.id, replyingTo: draftID)
+        }
         .id(room.id)
     }
 
@@ -934,6 +937,7 @@ struct TaskChatMessageRow: View {
     var taskActions: ChatTaskMessageMenu? = nil
     var reply: (() -> Void)? = nil
     var rememberAssignment: (() -> Void)? = nil
+    var sourceMessageID: String? = nil
 
     var body: some View {
         content
@@ -1031,8 +1035,8 @@ struct TaskChatMessageRow: View {
                 if let quote {
                     TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal)
                 }
-                ChatMarkdown(markdown: message.text, mentionFormatting: mentionFormatting,
-                             latestBlockOnly: message.wasStopped == true)
+                ChatReplyContent(text: message.text, messageID: sourceMessageID ?? message.id.uuidString,
+                                 mentionFormatting: mentionFormatting, latestBlockOnly: message.wasStopped == true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, TaskChatMessageLayout.messageInset).padding(.vertical, 8)

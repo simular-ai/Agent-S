@@ -32,6 +32,9 @@ struct GroupChatTasksSidebar: View {
             mentionFormatting: room.mentionFormatting,
             attachmentURL: { taskChats.savedAttachment(for: $0, at: $1, in: room.id) },
             fileURL: { taskChats.taskFileURL($0, from: $1, in: room) })
+            .environment(\.requestEmailSend) { draftID, draft in
+                taskChats.requestEmailSend(draft, in: room.id, replyingTo: draftID)
+            }
             .task(id: room.id) { taskChats.recognizeTaskHistory(in: room.id) }
     }
 }
@@ -54,6 +57,7 @@ struct ChatTasksView: View {
     let mentionFormatting: ChatMentionFormatting?
     let attachmentURL: (TaskChatMessage, Int) -> URL?
     let fileURL: (URL, TaskChatMessage) -> URL?
+    var sourceIDs: [UUID: String] = [:]
     @State private var query = ""
     @State private var statusFilter: GroupChatTask.Status?
     @State private var renaming: GroupChatTask?
@@ -305,7 +309,8 @@ struct ChatTasksView: View {
                                 attachmentURL: { attachmentURL(message, $0) },
                                 taskActions: ChatTaskMessageMenu(index: index, message: message, moveToTask: moveToTask,
                                     createTask: { createTask(message) }, openTask: { selectedTask = $0 },
-                                    revealSource: { revealSource(message.id) }))
+                                    revealSource: { revealSource(message.id) }),
+                                sourceMessageID: sourceIDs[message.id])
                             HStack {
                                 if let sentAt = message.sentAt {
                                     SwiftUI.Text(sentAt, format: .dateTime.month().day().hour().minute())

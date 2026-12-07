@@ -190,6 +190,11 @@ struct ChatView: View {
             .frame(maxWidth: 820)
             .padding(.horizontal, 24).padding(.bottom, 16).padding(.top, 8)
         }
+        .environment(\.requestEmailSend) { _, draft in
+            if let error = model.requestEmailSend(draft, to: agent) { return error }
+            followsLatest = true
+            return nil
+        }
         .onDrop(of: [.fileURL, .image], isTargeted: $isFileDropTargeted, perform: acceptFileDrop)
     }
 
@@ -1501,7 +1506,7 @@ struct ChatRow: View {
         case .agent:
             VStack(alignment: .leading, spacing: 4) {
                 handoffAttribution
-                ChatMarkdown(markdown: item.text)
+                ChatReplyContent(text: item.text, messageID: item.id)
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 4)
