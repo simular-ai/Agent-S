@@ -370,6 +370,21 @@ struct TaskChatTests {
         #expect(TaskChatRouting.botRecipients(in: reply, members: roster) == [analyst, lead])
     }
 
+    @Test func handoffsCanQueueWithoutRequiringAReply() throws {
+        let target = try #require(roster.first(where: { $0.id == lead }))
+        let queued = "@lead: [queue] Check the report."
+        let mixed = queued + "\n@reviewer: Check the sources.\n@lead: Send me your findings."
+        let queuedHandoff = try #require(TaskChatRouting.botHandoff(in: queued, to: target))
+        let mixedHandoff = try #require(TaskChatRouting.botHandoff(in: mixed, to: target))
+
+        #expect(queuedHandoff.text == "Check the report.")
+        #expect(!queuedHandoff.needsReply)
+        #expect(TaskChatRouting.botRecipients(in: queued, members: roster) == [lead])
+        #expect(mixedHandoff.text == "Check the report.\nSend me your findings.")
+        #expect(mixedHandoff.needsReply)
+        #expect(TaskChatRouting.botRecipients(in: "@lead: [queue]", members: roster).isEmpty)
+    }
+
     @Test func directBotMentionCanBringBackAMemberWhoAlreadyReplied() {
         let initial = [lead: 1, analyst: 1]
         let leadReply = TaskChatRouting.followUps(in: "@data-analyst: Propose a problem.", from: lead, members: roster,

@@ -172,6 +172,7 @@ struct TaskChatBusyOffer: Identifiable {
     let id: UUID
     let run: TaskChatRun
     let text: String
+    let senderName: String?
     let canSteer: Bool
     let canClone: Bool
 }
@@ -210,6 +211,12 @@ final class TaskChats: ObservableObject {
         case sending, unconfirmed
     }
 
+    private struct Handoff {
+        let senderName: String
+        let text: String
+        let needsReply: Bool
+    }
+
     private struct Request {
         let id = UUID()
         let taskID: UUID
@@ -219,6 +226,7 @@ final class TaskChats: ObservableObject {
         let includesAttachments: Bool
         var previousResponderID: UUID? = nil
         var allowsParallelReply = false
+        var handoff: Handoff?
         var choseToWait = false
         var steering: SteeringState?
         var cloneNumber: Int?
@@ -545,7 +553,8 @@ final class TaskChats: ObservableObject {
         return queue.compactMap { request in
             guard request.taskID == roomID, let run = busyRun(for: request, in: room),
                   let message = room.messages.first(where: { $0.id == request.rootID }) else { return nil }
-            return TaskChatBusyOffer(id: request.id, run: run, text: message.text,
+            return TaskChatBusyOffer(id: request.id, run: run, text: request.handoff?.text ?? message.text,
+                                     senderName: request.handoff?.senderName,
                                      canSteer: !request.includesAttachments && rounds[request.rootID]?.allowsHandoffs == true
                                          && run.session.supportsSteering,
                                      canClone: run.session.config.privacy == .thisMac)
@@ -553,7 +562,8 @@ final class TaskChats: ObservableObject {
     }
 
     private func busyRun(for request: Request, in room: TaskChatRoom) -> TaskChatRun? {
-        guard request.isUserRequest, !request.choseToWait, request.steering == nil, request.cloneNumber == nil,
+        guard request.isUserRequest || request.handoff?.needsReply == true,
+              !request.choseToWait, request.steering == nil, request.cloneNumber == nil,
               let botID = request.botID, let route = rounds[request.rootID]?.routes[botID],
               let bot = model?.agents.first(where: { $0.id == botID }),
               route == room.routes[botID], route == Self.routingConfig(bot.config) else { return nil }
@@ -580,11 +590,17 @@ final class TaskChats: ObservableObject {
         case .steer:
             guard offer.canSteer, let parent = currentRun(for: offer.run.session)?.request.rootID else { return }
             queue[index].steering = .sending
-            let sent = offer.run.session.steerTaskRun(offer.text) { [weak self] result in
-                self?.finishSteering(requestID, parent: parent, result: result)
+            let text = if let sender = offer.senderName {
+                "The user approved this request from \(sender) for your current turn:\n\(offer.text)"
+            } else {
+                offer.text
+            }
+            let recipient = offer.run.displayName
+            let sent = offer.run.session.steerTaskRun(text) { [weak self] result in
+                self?.finishSteering(requestID, parent: parent, recipient: recipient, result: result)
             }
             guard sent else {
-                finishSteering(requestID, parent: parent, result: .notDelivered)
+                finishSteering(requestID, parent: parent, recipient: recipient, result: .notDelivered)
                 return
             }
         }
@@ -618,7 +634,8 @@ final class TaskChats: ObservableObject {
         }
     }
 
-    private func finishSteering(_ requestID: UUID, parent: UUID, result: AgentSession.TaskSteeringResult) {
+    private func finishSteering(_ requestID: UUID, parent: UUID, recipient: String,
+                                result: AgentSession.TaskSteeringResult) {
         guard let index = queue.firstIndex(where: { $0.id == requestID && $0.steering == .sending }) else { return }
         let request = queue[index]
         switch result {
@@ -627,11 +644,17 @@ final class TaskChats: ObservableObject {
             if let roomIndex = rooms.firstIndex(where: { $0.id == request.taskID }) {
                 var updated = rooms
                 updated[roomIndex].unfinishedRuns = max(0, updated[roomIndex].unfinishedRuns - 1)
-                var taskIndex = updated[roomIndex].taskIndex ?? GroupChatTaskIndex()
-                taskIndex.recordFollowUp(to: .init(messageID: parent, requestID: parent), for: request.rootID)
-                updated[roomIndex].taskIndex = taskIndex
-                if let messageIndex = updated[roomIndex].messages.firstIndex(where: { $0.id == request.rootID }) {
-                    updated[roomIndex].messages[messageIndex].isSteering = true
+                if let handoff = request.handoff {
+                    updated[roomIndex].messages.append(makeMessage(author: .notice,
+                        text: "Sent \(handoff.senderName)’s request into \(recipient)’s current turn.",
+                        requestMessageID: request.rootID))
+                } else {
+                    var taskIndex = updated[roomIndex].taskIndex ?? GroupChatTaskIndex()
+                    taskIndex.recordFollowUp(to: .init(messageID: parent, requestID: parent), for: request.rootID)
+                    updated[roomIndex].taskIndex = taskIndex
+                    if let messageIndex = updated[roomIndex].messages.firstIndex(where: { $0.id == request.rootID }) {
+                        updated[roomIndex].messages[messageIndex].isSteering = true
+                    }
                 }
                 persistResult(updated)
             }
@@ -659,8 +682,8 @@ final class TaskChats: ObservableObject {
             guard request.taskID == roomID, let state = request.steering,
                   let member = room.members.first(where: { $0.id == request.botID }),
                   let message = room.messages.first(where: { $0.id == request.rootID }) else { return nil }
-            return TaskChatSteeringStatus(id: request.id, memberName: member.name, text: message.text,
-                                          needsReview: state == .unconfirmed)
+            return TaskChatSteeringStatus(id: request.id, memberName: member.name,
+                                          text: request.handoff?.text ?? message.text, needsReview: state == .unconfirmed)
         }
     }
 
@@ -1036,6 +1059,11 @@ final class TaskChats: ObservableObject {
                 let plan = TaskChatRouting.followUps(in: text, from: active.member.id, members: members,
                     queuedUserReplies: Set(queued.compactMap(\.botID)), scheduledReplies: rounds[request.rootID]?.scheduledReplies ?? [:],
                     allowsHandoffs: rounds[request.rootID]?.allowsHandoffs == true)
+                let handoffs = Dictionary(uniqueKeysWithValues: members.compactMap { member -> (UUID, Handoff)? in
+                    guard plan.redirect.contains(member.id) || plan.enqueue.contains(member.id),
+                          let work = TaskChatRouting.botHandoff(in: text, to: member) else { return nil }
+                    return (member.id, Handoff(senderName: active.displayName, text: work.text, needsReply: work.needsReply))
+                })
                 updated[index].unfinishedRuns += plan.enqueue.count
                 if let round = rounds[request.rootID], !plan.limited.isEmpty,
                    updated[index].messages.last(where: { $0.author == .user })?.id == request.rootID {
@@ -1057,10 +1085,13 @@ final class TaskChats: ObservableObject {
                     for queued in queue.indices where queue[queued].rootID == request.rootID
                         && queue[queued].isUserRequest && queue[queued].steering == nil
                         && queue[queued].botID.map(plan.redirect.contains) == true {
+                        let handoff = queue[queued].botID.flatMap { handoffs[$0] }
                         queue[queued].triggerIDs = [reply.id]
+                        queue[queued].handoff = handoff
                     }
                     queue += plan.enqueue.map { Request(taskID: request.taskID, rootID: request.rootID,
-                                                triggerIDs: [reply.id], botID: $0, includesAttachments: false) }
+                                                triggerIDs: [reply.id], botID: $0, includesAttachments: false,
+                                                handoff: handoffs[$0]) }
                 } else {
                     // Keep the visible reply when storage fails. Start no new work from it.
                     updated[index].unfinishedRuns -= plan.enqueue.count
@@ -1192,7 +1223,7 @@ final class TaskChats: ObservableObject {
         let groupInstructions = TaskChatResponder.replyInstructions(forGroupDescription: room.description,
                                                                    profile: profile)
         let replyInstructions = round.allowsHandoffs
-            ? "Share your result in this chat. If another member's help is needed for the current user request, add a standalone line in the form `@handle: specific request` using that member's handle. A member can reply again after a direct request, up to two replies per member for the current user message. Share finished results without requesting another reply unless you need more work."
+            ? "Share your result in this chat. If another member's help is needed for the current user request, add a standalone line in the form `@handle: specific request` using that member's handle. If you can finish your work without their reply, use `@handle: [queue] specific request` to queue the request without prompting the user. A member can reply again after a direct request, up to two replies per member for the current user message. Share finished results without requesting another reply unless you need more work."
             : "The user addressed this reply to you. Answer directly in this chat and treat any mentions in the reply as context."
         return """
             You are @\(member.handle), replying in the group chat \(String(reflecting: room.title)).
