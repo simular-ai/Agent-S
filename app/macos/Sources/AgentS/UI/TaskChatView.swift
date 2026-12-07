@@ -359,6 +359,11 @@ struct TaskChatView: View {
         let activeRuns = taskChats.activeRuns(for: room.id)
         let rows = (room.messages.map(TranscriptRow.message) + activeRuns.map(TranscriptRow.activity))
             .sorted { $0.order < $1.order }
+        let editableEmailDraftID = rows.last { row in
+            guard case let .message(message) = row, message.agentAuthorID != nil,
+                  message.wasStopped != true else { return false }
+            return ChatEmailDraft(reply: message.text) != nil
+        }?.id
         let quotes = contextualQuotes(for: rows, messagesByID: messagesByID)
         let busyOffers = taskChats.busyOffers(in: room.id)
         let steeringStatuses = taskChats.steeringStatuses(in: room.id)
@@ -409,7 +414,8 @@ struct TaskChatView: View {
                                                if let request {
                                                    editing = .assignmentCorrection(room.id, request.id)
                                                }
-                                           })
+                                           },
+                                           isEmailDraftEditable: row.id == editableEmailDraftID)
                             .id(row.id)
                     case let .activity(active):
                         TaskChatLiveRun(name: active.displayName, session: active.session,
@@ -936,6 +942,7 @@ struct TaskChatMessageRow: View {
     var reply: (() -> Void)? = nil
     var rememberAssignment: (() -> Void)? = nil
     var sourceMessageID: String? = nil
+    var isEmailDraftEditable = false
 
     var body: some View {
         content
@@ -1033,7 +1040,8 @@ struct TaskChatMessageRow: View {
                     TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal)
                 }
                 ChatReplyContent(text: message.text, messageID: sourceMessageID ?? message.id.uuidString,
-                                 mentionFormatting: mentionFormatting, latestBlockOnly: message.wasStopped == true)
+                                 mentionFormatting: mentionFormatting, latestBlockOnly: message.wasStopped == true,
+                                 isEmailDraftEditable: isEmailDraftEditable)
             }
         }
     }

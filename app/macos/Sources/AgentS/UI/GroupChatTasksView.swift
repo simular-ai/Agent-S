@@ -32,9 +32,6 @@ struct GroupChatTasksSidebar: View {
             mentionFormatting: room.mentionFormatting,
             attachmentURL: { taskChats.savedAttachment(for: $0, at: $1, in: room.id) },
             fileURL: { taskChats.taskFileURL($0, from: $1, in: room) })
-            .environment(\.requestEmailSend) { draftID, draft in
-                taskChats.requestEmailSend(draft, in: room.id, replyingTo: draftID)
-            }
             .task(id: room.id) { taskChats.recognizeTaskHistory(in: room.id) }
     }
 }

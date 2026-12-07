@@ -1,3 +1,5 @@
+import AgentSCore
+
 /// The rendered rows of a conversation, with adjacent tool steps shown as one activity.
 struct ChatTranscript {
     struct Row: Identifiable {
@@ -14,6 +16,13 @@ struct ChatTranscript {
 
     let rows: [Row]
     let lastItem: ChatItem?
+
+    var editableEmailDraftID: String? {
+        rows.last { row in
+            guard case let .message(item) = row.content, item.kind == .agent else { return false }
+            return ChatEmailDraft(reply: item.text) != nil
+        }?.id
+    }
 
     init(_ items: [ChatItem]) {
         // Streaming can begin with line breaks. Keep them in the source in case text follows.

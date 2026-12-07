@@ -69,10 +69,12 @@ public struct ChatEmailDraft: Equatable, Sendable {
         return (try? encoder.encode(value)).map { String(decoding: $0, as: UTF8.self) } ?? "\"\""
     }
 
+    private static let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+
     public var mailURL: URL? {
         var components = URLComponents()
         components.scheme = "mailto"
-        let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        let unreserved = Self.unreserved
         let addressCharacters = unreserved.union(CharacterSet(charactersIn: "@,"))
         let address = Self.singleLine(recipients).trimmingCharacters(in: .whitespaces)
         let message = body.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
@@ -82,6 +84,24 @@ public struct ChatEmailDraft: Equatable, Sendable {
               let body = message.addingPercentEncoding(withAllowedCharacters: unreserved) else { return nil }
         components.percentEncodedPath = path
         components.percentEncodedQuery = "subject=\(subject)&body=\(body)"
+        return components.url
+    }
+
+    public var gmailURL: URL? {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "mail.google.com"
+        components.path = "/mail/"
+        let fields = [
+            ("view", "cm"),
+            ("fs", "1"),
+            ("to", Self.singleLine(recipients).trimmingCharacters(in: .whitespaces)),
+            ("su", Self.singleLine(subject)),
+            ("body", body),
+        ]
+        components.percentEncodedQueryItems = fields.map { name, value in
+            URLQueryItem(name: name, value: value.addingPercentEncoding(withAllowedCharacters: Self.unreserved))
+        }
         return components.url
     }
 

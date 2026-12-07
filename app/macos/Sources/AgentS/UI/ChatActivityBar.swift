@@ -7,11 +7,13 @@ struct ChatTranscriptRow: View {
     var showsWorking = false
     var onHandoffDecision: ((UUID, Bool) -> Void)?
     var neutralUserMessages = false
+    var isEmailDraftEditable = false
 
     var body: some View {
         switch row.content {
         case let .message(item):
-            ChatRow(item: item, onHandoffDecision: onHandoffDecision, neutralUserMessages: neutralUserMessages)
+            ChatRow(item: item, onHandoffDecision: onHandoffDecision, neutralUserMessages: neutralUserMessages,
+                    isEmailDraftEditable: isEmailDraftEditable)
         case let .activity(steps):
             ChatActivityBar(steps: steps, isCurrentTurnRunning: isRunning && row.isCurrentTurn,
                             showsWorking: showsWorking, didCompleteTurn: row.didCompleteTurn)
