@@ -335,10 +335,8 @@ public enum TaskChatRouting {
     /// A pending user reply can take the bot’s request. Give members who already replied a
     /// follow-up without allowing a bot exchange to keep a user message running indefinitely.
     public static func followUps(in text: String, from sender: UUID, members: [TaskChatMember],
-                                 queuedUserReplies: Set<UUID>, scheduledReplies: [UUID: Int],
-                                 allowsHandoffs: Bool = true)
+                                 queuedUserReplies: Set<UUID>, scheduledReplies: [UUID: Int])
         -> (redirect: Set<UUID>, enqueue: [UUID], limited: [UUID]) {
-        guard allowsHandoffs else { return ([], [], []) }
         var redirect = Set<UUID>()
         var enqueue: [UUID] = []
         var limited: [UUID] = []
