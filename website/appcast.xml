@@ -6,6 +6,23 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Agent S</title>
         <item>
+            <title>0.3.17</title>
+            <pubDate>Mon, 07 Dec 2026 00:39:57 -0800</pubDate>
+            <sparkle:version>15</sparkle:version>
+            <sparkle:shortVersionString>0.3.17</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[## Agent S v0.3.17
+
+- Group chats can queue handoffs from quoted replies while an agent is busy.
+- Group chats show one reply status line and keep typing responsive in long conversations.
+- Edit and save email drafts directly in chat, then copy the draft, open it in Mail, or ask the agent to send the edited content.
+- Group chats learn assignment preferences automatically. You can edit or remove preferences in Assignment memory.
+- Updated the bundled DeepSeek runtime to address a security issue in its `cross-spawn` dependency.
+]]></description>
+            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.17/Agent-S-macOS-0.3.17-arm64.dmg" length="192211191" type="application/octet-stream" sparkle:edSignature="B+i4v/KQooksnT+N5D0g9UftDHSKX0Kpuy0z6L9h/GSzxR/DjHnGXfToX1va9ORtEkmg+Y73UWFIWgiE6MNTCw=="/>
+        </item>
+        <item>
             <title>0.3.16</title>
             <pubDate>Sun, 06 Dec 2026 18:44:20 -0800</pubDate>
             <sparkle:version>14</sparkle:version>
@@ -101,6 +118,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: aYkR9joOzD0sYa49sKAv8RqL07XaX2JBPGu+VlImeGwBEQ6H/rSjMX+iPv5RLEBNmch/2Qz9ZlP1OszTGVpUCw==
-length: 7512
+edSignature: KacWKUnYtbiQ56FEzpdU5Xpu4LBeWmpLNpHlG93GCgMdTbcb/XDVPcwkyzN1WusewNUq5I9I69VATcQ6cnG9CA==
+length: 8822
 -->
