@@ -178,10 +178,10 @@ struct TaskChatBusyOffer: Identifiable {
     let canClone: Bool
 }
 
-struct TaskChatQueuedReply: Identifiable {
-    let id: UUID
-    let memberName: String?
-    let triggerIDs: [UUID]
+struct TaskChatReplyQueue {
+    let count: Int
+    let selectingAgentFor: UUID?
+    let waitingReason: String?
 }
 
 enum TaskChatBusyChoice {
@@ -272,7 +272,7 @@ final class TaskChats: ObservableObject {
     private var recoveredInterruptedWork = false
     @Published private var queue: [Request] = []
     private var rounds: [UUID: Round] = [:]
-    private var responderSelections: [UUID: ResponderSelection] = [:]
+    @Published private var responderSelections: [UUID: ResponderSelection] = [:]
     private var nextCloneNumber: [UUID: Int] = [:]
     private var transcriptOrder = 0
     @Published private(set) var recognizingTasksIn: Set<UUID> = []
@@ -550,15 +550,13 @@ final class TaskChats: ObservableObject {
 
     func sendError(for id: UUID) -> String? { sendErrors[id] }
 
-    func pendingCount(for id: UUID) -> Int { queue.count { $0.taskID == id && $0.steering == nil } }
-
-    func queuedReplies(in room: TaskChatRoom, excluding busyOfferIDs: Set<UUID>) -> [TaskChatQueuedReply] {
-        return queue.compactMap { request in
-            guard request.taskID == room.id, request.steering == nil,
-                  !busyOfferIDs.contains(request.id) else { return nil }
-            let memberName = room.members.first { $0.id == request.botID }?.name
-            return TaskChatQueuedReply(id: request.id, memberName: memberName, triggerIDs: request.triggerIDs)
+    func replyQueue(in roomID: UUID, excluding busyOfferIDs: Set<UUID>) -> TaskChatReplyQueue {
+        let replies = queue.filter { request in
+            request.taskID == roomID && request.steering == nil && !busyOfferIDs.contains(request.id)
         }
+        return TaskChatReplyQueue(count: replies.count,
+                                  selectingAgentFor: replies.first { responderSelections[$0.id] != nil }?.id,
+                                  waitingReason: waitingReasons[roomID])
     }
 
     func active(for roomID: UUID) -> TaskChatRun? { activeRuns(for: roomID).first }
@@ -744,8 +742,6 @@ final class TaskChats: ObservableObject {
         return current.run
     }
 
-    func waitingReason(for roomID: UUID) -> String? { waitingReasons[roomID] }
-
     var hasActiveRuns: Bool { !running.isEmpty || !responderSelections.isEmpty }
 
     var activeRunSessions: AnyPublisher<[AgentSession], Never> {
@@ -877,7 +873,6 @@ final class TaskChats: ObservableObject {
                 if responderSelections[request.id] != nil {
                     choosingResponders.insert(room.id)
                     blockedRooms.insert(room.id)
-                    waiting[room.id] = "Choosing a responder…"
                     continue
                 }
                 guard let context = routingContext(for: request, in: room),
@@ -890,7 +885,6 @@ final class TaskChats: ObservableObject {
                     chooseResponder(for: request, context: context)
                     choosingResponders.insert(room.id)
                     blockedRooms.insert(room.id)
-                    waiting[room.id] = "Choosing a responder…"
                     continue
                 }
                 let previous = context.candidates.first { $0.id == context.previousResponderID }?.id

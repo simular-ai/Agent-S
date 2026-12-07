@@ -334,53 +334,29 @@ struct TaskChatView: View {
             .contentShape(Capsule())
     }
 
-    private func queuedReplyCard(_ replies: [TaskChatQueuedReply], waitingReason: String?,
-                                 messagesByID: [UUID: TaskChatMessage], revealOriginal: @escaping (UUID) -> Void,
-                                 cancel: @escaping () -> Void) -> some View {
-        let queueSummary = replies.count == 1 ? Text("1 reply queued") : Text("\(replies.count) replies queued")
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Label {
-                    if let waitingReason, replies.isEmpty {
-                        Text(verbatim: waitingReason)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else {
-                        queueSummary
-                    }
-                } icon: {
-                    Image(systemName: "clock")
+    private func contextualQuotes(for rows: [TranscriptRow],
+                                  messagesByID: [UUID: TaskChatMessage]) -> [ScrollAnchor: TaskChatMessage] {
+        var latestUserMessageID: UUID?
+        var quotes: [ScrollAnchor: TaskChatMessage] = [:]
+        for row in rows {
+            let originalID: UUID?
+            switch row {
+            case let .message(message):
+                if message.author == .user { latestUserMessageID = message.id }
+                if let explicitID = message.replyToMessageID {
+                    quotes[row.id] = messagesByID[explicitID]
+                    continue
                 }
-                .font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button("Cancel queued replies", role: .destructive, action: cancel)
-                    .controlSize(.small)
-                    .fixedSize()
+                originalID = message.originalUserMessageID
+            case let .activity(run):
+                originalID = run.originalUserMessageID
             }
-            if let waitingReason, !replies.isEmpty {
-                Text(verbatim: waitingReason)
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            ForEach(replies) { reply in
-                VStack(alignment: .leading, spacing: 0) {
-                    Group {
-                        if let memberName = reply.memberName {
-                            Text(verbatim: memberName)
-                        } else {
-                            Text("Agent to be selected")
-                        }
-                    }
-                    .font(.caption.weight(.semibold))
-                    .lineLimit(1)
-                    ForEach(reply.triggerIDs, id: \.self) { triggerID in
-                        if let message = messagesByID[triggerID] {
-                            TaskChatReplyQuote(message: message, revealOriginal: revealOriginal)
-                        }
-                    }
-                }
-                .padding(.leading, 18)
+            // Consecutive replies already have the request in view. Quote older requests for context.
+            if let originalID, originalID != latestUserMessageID {
+                quotes[row.id] = messagesByID[originalID]
             }
         }
+        return quotes
     }
 
     private func transcript(_ room: TaskChatRoom) -> some View {
@@ -388,12 +364,11 @@ struct TaskChatView: View {
         let activeRuns = taskChats.activeRuns(for: room.id)
         let rows = (room.messages.map(TranscriptRow.message) + activeRuns.map(TranscriptRow.activity))
             .sorted { $0.order < $1.order }
+        let quotes = contextualQuotes(for: rows, messagesByID: messagesByID)
         let busyOffers = taskChats.busyOffers(in: room.id)
         let steeringStatuses = taskChats.steeringStatuses(in: room.id)
-        let queuedReplies = taskChats.queuedReplies(in: room, excluding: Set(busyOffers.map(\.id)))
-        let queued = queuedReplies.count
-        let waitingReason = taskChats.waitingReason(for: room.id)
-        let showsQueue = queued > 0 || waitingReason != nil
+        let queue = taskChats.replyQueue(in: room.id, excluding: Set(busyOffers.map(\.id)))
+        let showsQueue = queue.count > 0
         let continuations = room.continuationOffers
         let target: ScrollAnchor?
         if !continuations.isEmpty {
@@ -407,7 +382,7 @@ struct TaskChatView: View {
         } else {
             target = rows.last?.id
         }
-        let revision = TranscriptRevision(lastMessage: room.messages.last?.id, target: target, queued: queued,
+        let revision = TranscriptRevision(lastMessage: room.messages.last?.id, target: target, queued: queue.count,
                                           busy: busyOffers.map(\.id), continuations: continuations.map {
                                               ContinuationRevision(member: $0.member, requestedWork: $0.requestedWork)
                                           })
@@ -435,7 +410,7 @@ struct TaskChatView: View {
                                 : message.requestMessageID.flatMap { messagesByID[$0] }
                             let example = request.flatMap(TaskChatResponder.assignmentExample)
                             TaskChatMessageRow(message: message, mentionFormatting: room.mentionFormatting,
-                                               quote: TaskChatReply.quotedMessageID(for: message).flatMap { messagesByID[$0] },
+                                               quote: quotes[row.id],
                                                revealOriginal: revealOriginal,
                                                attachmentURL: { taskChats.savedAttachment(for: message, at: $0, in: room.id) },
                                                taskActions: ChatTaskMessageMenu(index: room.taskIndex ?? GroupChatTaskIndex(), message: message,
@@ -454,7 +429,7 @@ struct TaskChatView: View {
                         case let .activity(active):
                             TaskChatLiveRun(name: active.displayName, session: active.session,
                                             mentionFormatting: room.mentionFormatting,
-                                            quote: messagesByID[active.originalUserMessageID],
+                                            quote: quotes[row.id],
                                             revealOriginal: revealOriginal,
                                             stop: { taskChats.stopRun(active.session) },
                                             revealApproval: { proxy.scrollTo(ScrollAnchor.approval($0), anchor: .top) },
@@ -466,8 +441,7 @@ struct TaskChatView: View {
                         }
                     }
                     if showsQueue {
-                        queuedReplyCard(queuedReplies, waitingReason: waitingReason, messagesByID: messagesByID,
-                                        revealOriginal: revealOriginal, cancel: { taskChats.cancelPending(in: room.id) })
+                        TaskChatQueuedStatus(queue: queue) { taskChats.cancelPending(in: room.id) }
                             .id(ScrollAnchor.queued)
                     }
                     ForEach(busyOffers) { offer in
@@ -564,9 +538,11 @@ struct TaskChatView: View {
         let actionEnabled = action != .none
         let actionLabel = if case .completeMention = action { "Select agent mention" } else { "Send message" }
         return VStack(alignment: .leading, spacing: 5) {
-            Text(recipientSummary)
-                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                .padding(.leading, 4)
+            if let recipientSummary {
+                Text(recipientSummary)
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    .padding(.leading, 4)
+            }
             VStack(alignment: .leading, spacing: 4) {
                 if let target {
                     replyBanner(target, in: room.id)
@@ -730,10 +706,10 @@ struct TaskChatView: View {
         if draft.pendingDrops == 0, taskChats.selectedID == roomID { composerFocused = true }
     }
 
-    private func recipientLabel(_ recipients: [UUID]?, members: [TaskChatMember]) -> String {
+    private func recipientLabel(_ recipients: [UUID]?, members: [TaskChatMember]) -> String? {
         guard !members.isEmpty else { return "Add members to send a message." }
         guard let recipients else { return "Choose a group member for each @mention." }
-        if recipients.isEmpty { return "Responder selected automatically" }
+        guard !recipients.isEmpty else { return nil }
         let chosen = recipients.compactMap { id in members.first(where: { $0.id == id }) }
         return "To " + chosen.map { "@\($0.handle)" }.joined(separator: ", ")
     }
@@ -1211,6 +1187,40 @@ private struct TaskChatBusyCard: View {
     }
 }
 
+private struct TaskChatQueuedStatus: View {
+    let queue: TaskChatReplyQueue
+    let cancel: () -> Void
+    @State private var visibleSelectionID: UUID?
+
+    var body: some View {
+        let selectionID = queue.selectingAgentFor
+        let isChoosing = selectionID != nil && selectionID == visibleSelectionID
+        let waitingDetail = isChoosing ? "" : queue.waitingReason ?? ""
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.mini).accessibilityHidden(true)
+            Text(isChoosing ? "Choosing an agent…" : "Waiting to reply…")
+                .font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                .help(waitingDetail)
+                .accessibilityHint(waitingDetail)
+            Spacer()
+            Button(action: cancel) {
+                Image(systemName: "xmark").font(.caption.weight(.semibold))
+            }
+            .buttonStyle(.borderless)
+            .controlSize(.small)
+            .help("Cancel queued replies")
+            .accessibilityLabel("Cancel queued replies")
+        }
+        .padding(.leading, TaskChatMessageLayout.textLeadingInset)
+        .task(id: selectionID) {
+            guard let selectionID else { return }
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            guard !Task.isCancelled else { return }
+            visibleSelectionID = selectionID
+        }
+    }
+}
+
 private struct TaskChatLiveRun: View {
     @EnvironmentObject private var model: AppModel
     let name: String
@@ -1230,57 +1240,43 @@ private struct TaskChatLiveRun: View {
         let approvalIDs = Set(approvals.map(\.id))
         let transcript = ChatTranscript(session.items)
         let latestReplyID = session.taskProgressMessages.last?.id
-        let steps = session.items.filter { item in
-            if case .step = item.kind { return true }
-            return false
+        let status = if session.isStopping {
+            String(localized: "Stopping \(name)…")
+        } else if !approvals.isEmpty {
+            String(localized: "\(name) needs approval")
+        } else {
+            String(localized: "\(name) is replying…")
         }
-        let status = statusTitle(steps: steps, needsApproval: !approvals.isEmpty)
         let workspace = session.config.codexWorkspaceURL
         let platform = model.computerPlatform(for: session.config)
-        let activityLabel = "\(name), \(platform.label), \(status)"
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Button { showsActivity.toggle() } label: {
-                    HStack(spacing: 8) {
-                        AgentAvatar(config: session.config, size: 22).accessibilityHidden(true)
-                        HStack(spacing: 5) {
-                            Text(verbatim: name).font(.callout.weight(.medium)).lineLimit(1)
-                                .help(name)
-                            AgentComputerBadge(platform: platform)
+                    HStack(spacing: 6) {
+                        if approvals.isEmpty && !session.isStopping {
+                            ProgressView().controlSize(.mini).accessibilityHidden(true)
                         }
-                        .frame(maxWidth: 111, alignment: .leading)
-                        HStack(spacing: 6) {
-                            Group {
-                                if approvals.isEmpty && !session.isStopping { ProgressView().controlSize(.mini) }
-                                else { Color.clear }
-                            }
-                            .frame(width: 14, height: 16)
-                            .accessibilityHidden(true)
-                            Text(verbatim: status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                .help(status)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        if let workspace {
-                            TaskChatWorkspaceLabel(folder: workspace)
-                                .frame(maxWidth: 110, alignment: .trailing)
-                        }
+                        Text(verbatim: status).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                         Image(systemName: showsActivity ? "chevron.down" : "chevron.right")
                             .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                            .frame(width: 12)
-                            .opacity(steps.isEmpty ? 0 : 1)
                             .accessibilityHidden(true)
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(steps.isEmpty)
-                .accessibilityLabel(workspace.map { "\(activityLabel), workspace folder \($0.path)" } ?? activityLabel)
-                .accessibilityHint(showsActivity ? "Hide action history" : "Show action history")
+                .accessibilityHint(showsActivity ? "Hide activity" : "Show activity")
+                Spacer()
                 Button("Stop", role: .destructive, action: stop)
                     .controlSize(.small).fixedSize().disabled(session.isStopping)
             }
-            .padding(9)
-            .background(Theme.bubble, in: RoundedRectangle(cornerRadius: 10))
+            .padding(.leading, TaskChatMessageLayout.textLeadingInset)
+            if showsActivity {
+                HStack(spacing: 8) {
+                    AgentComputerBadge(platform: platform)
+                    if let workspace { TaskChatWorkspaceLabel(folder: workspace) }
+                }
+                .padding(.leading, TaskChatMessageLayout.textLeadingInset)
+            }
             ForEach(transcript.rows) { row in
                 switch row.content {
                 case let .activity(steps):
@@ -1324,17 +1320,6 @@ private struct TaskChatLiveRun: View {
             guard !Task.isCancelled else { return }
             revealReply()
         }
-    }
-
-    private func statusTitle(steps: [ChatItem], needsApproval: Bool) -> String {
-        if session.isStopping { return "Stopping…" }
-        if needsApproval { return "Approval needed" }
-        // Task turns have a fresh session. Prefer a step still running when tools overlap.
-        let running = steps.last { item in
-            if case .step(_, false, false, _) = item.kind { return true }
-            return false
-        }
-        return (running ?? steps.last)?.activityStepTitle ?? "Working…"
     }
 }
 
