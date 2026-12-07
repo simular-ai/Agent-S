@@ -201,6 +201,7 @@ struct ChatView: View {
     private var transcript: some View {
         let transcript = ChatTranscript(agent.items)
         let rows = transcript.rows
+        let editableEmailDraftID = transcript.editableEmailDraftID
         let taskTranscript = IndividualTaskTranscript(agent)
         let taskMessages = Dictionary(uniqueKeysWithValues: taskTranscript.messages.compactMap { message in
             taskTranscript.sourceIDs[message.id].map { ($0, message) }
@@ -223,7 +224,8 @@ struct ChatView: View {
                         ForEach(rows) { row in
                             ChatTranscriptRow(row: row, isRunning: agent.isRunning,
                                               showsWorking: showsWorking && activityAtEnd && row.id == rows.last?.id,
-                                              onHandoffDecision: agent.decideHandoff)
+                                              onHandoffDecision: agent.decideHandoff,
+                                              isEmailDraftEditable: row.id == editableEmailDraftID)
                                 .contextMenu {
                                     if let message = taskMessages[row.id] {
                                         ChatTaskMessageMenu(index: agent.individualTaskIndex, message: message,
@@ -1481,6 +1483,7 @@ struct ChatRow: View {
     let item: ChatItem
     var onHandoffDecision: ((UUID, Bool) -> Void)?
     var neutralUserMessages = false
+    var isEmailDraftEditable = false
 
     var body: some View {
         switch item.kind {
@@ -1506,7 +1509,7 @@ struct ChatRow: View {
         case .agent:
             VStack(alignment: .leading, spacing: 4) {
                 handoffAttribution
-                ChatReplyContent(text: item.text, messageID: item.id)
+                ChatReplyContent(text: item.text, messageID: item.id, isEmailDraftEditable: isEmailDraftEditable)
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 4)

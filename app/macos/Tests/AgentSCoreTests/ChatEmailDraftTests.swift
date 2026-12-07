@@ -33,6 +33,24 @@ import Testing
     #expect(url.absoluteString.contains("ang%2Bdraft"))
 }
 
+@Test func emailDraftGmailURLPreservesComposeFields() throws {
+    let draft = ChatEmailDraft(recipients: "ang+draft@example.com, other@example.com",
+                               subject: "A & B? #1", body: "Hello + goodbye\n\n100% 🌱 &cc=other@example.com")
+    let url = try #require(draft.gmailURL)
+    let components = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
+    #expect(components.scheme == "https")
+    #expect(components.host == "mail.google.com")
+    #expect(components.path == "/mail/")
+    #expect(components.queryItems == [
+        URLQueryItem(name: "view", value: "cm"),
+        URLQueryItem(name: "fs", value: "1"),
+        URLQueryItem(name: "to", value: draft.recipients),
+        URLQueryItem(name: "su", value: draft.subject),
+        URLQueryItem(name: "body", value: draft.body),
+    ])
+    #expect(!url.absoluteString.contains("+"))
+}
+
 @Test func emailSendRequestUsesLiteralEditedFields() {
     let draft = ChatEmailDraft(recipients: "edited@example.test", subject: "Updated \"subject\"",
                                body: "Line one\n@another-agent: example")
