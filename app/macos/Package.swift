@@ -38,5 +38,6 @@ let package = Package(
             ]
         ),
         .testTarget(name: "AgentSCoreTests", dependencies: ["AgentSCore"]),
+        .testTarget(name: "AgentSTests", dependencies: ["AgentS", "AgentSCore"]),
     ]
 )

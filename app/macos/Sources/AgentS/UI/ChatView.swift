@@ -1452,7 +1452,7 @@ private struct ChatAttachmentChip: View {
 }
 
 /// Listens to user scrolling in the transcript, separately from programmatic layout changes.
-private struct TranscriptScrollObserver: NSViewRepresentable {
+struct TranscriptScrollObserver: NSViewRepresentable {
     let onScroll: (NSScrollView) -> Void
 
     func makeNSView(context: Context) -> ObserverView { ObserverView() }

@@ -2898,7 +2898,8 @@ final class AppModel: ObservableObject {
     }
 
     func finishTaskClone(_ session: AgentSession, in roomID: UUID) {
-        if let text = macTurnPanel.draft(for: session), !text.isEmpty {
+        if taskChats.rooms.contains(where: { $0.id == roomID }),
+           let text = macTurnPanel.draft(for: session), !text.isEmpty {
             let draft = taskChats.draft(for: roomID)
             draft.text = draft.text.isEmpty ? text : draft.text + "\n\n" + text
         }

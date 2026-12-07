@@ -1,0 +1,228 @@
+import Foundation
+import Testing
+import AgentSCore
+@testable import AgentS
+
+@MainActor
+struct TaskChatsTests {
+    private let agent = AgentConfig(name: "Test agent", privacy: .thisMac, harness: .codex,
+                                    provider: .codexAccount, ollamaModel: "", openRouterModel: "")
+
+    @Test func deletingSelectedRoomClearsQueueAndPersistsRemainingRoom() throws {
+        let deleted = UUID()
+        let remaining = UUID()
+        try withRooms([deleted, remaining]) { chats, files in
+            chats.select(deleted)
+            chats.draft(for: deleted).text = "Unsent draft"
+            let attachment = files.root.appendingPathComponent("notes.txt")
+            try Data("Notes".utf8).write(to: attachment)
+            try #require(chats.send("Review the notes", to: deleted, attachmentURLs: [attachment]))
+            try #require(chats.send("Keep this request", to: remaining))
+            let request = try #require(chats.rooms.first?.messages.last)
+            let task = try #require(chats.createTask(from: request, title: "Review notes", in: deleted))
+            #expect(chats.rooms.first?.taskIndex?.tasks.contains { $0.id == task } == true)
+            #expect(chats.replyQueue(in: deleted, excluding: []).count == 1)
+
+            try #require(chats.deleteRoom(deleted))
+
+            #expect(chats.selectedID == remaining)
+            #expect(chats.replyQueue(in: deleted, excluding: []).count == 0)
+            #expect(chats.replyQueue(in: remaining, excluding: []).count == 1)
+            #expect(chats.draft(for: deleted).text.isEmpty)
+            #expect(chats.send("Try again", to: deleted) == false)
+            #expect(FileManager.default.fileExists(atPath: attachment.path))
+            let copiedAttachments = ChatAttachments.folder(in: files.root, agentID: deleted)
+            #expect(!FileManager.default.fileExists(atPath: copiedAttachments.path))
+            let restored = TaskChats(files: files)
+            #expect(restored.rooms.map(\.id) == [remaining])
+            #expect(restored.rooms.first?.messages.first?.text == "Keep this request")
+        }
+    }
+
+    @Test func deletingAnotherRoomKeepsSelectionAndDeletingLastRoomClearsIt() throws {
+        let first = UUID()
+        let selected = UUID()
+        try withRooms([first, selected]) { chats, files in
+            chats.select(selected)
+            try #require(chats.deleteRoom(first))
+            #expect(chats.selectedID == selected)
+            try #require(chats.deleteRoom(selected))
+            #expect(chats.selectedID == nil)
+            #expect(TaskChats(files: files).rooms.isEmpty)
+        }
+    }
+
+    @Test func failedDeletionKeepsRoomAndQueuedWork() throws {
+        let id = UUID()
+        try withRooms([id]) { chats, files in
+            chats.select(id)
+            try #require(chats.send("Review the notes", to: id))
+            let storage = files.root.appendingPathComponent("task-chats.json")
+            try FileManager.default.removeItem(at: storage)
+            try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: false)
+
+            #expect(!chats.deleteRoom(id))
+            #expect(chats.rooms.map(\.id) == [id])
+            #expect(chats.selectedID == id)
+            #expect(chats.replyQueue(in: id, excluding: []).count == 1)
+            #expect(chats.error != nil)
+        }
+    }
+
+    @Test func deletingRoomStopsActiveReplyWithoutRestoringHistory() async throws {
+        let id = UUID()
+        let files = try makeFixture([id])
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+        try #require(chats.send("Review the notes", to: id))
+        chats.advance(agents: [AgentSession(config: agent)]) { prompt, session, _ in
+            // The hosted task starts on its next main-actor turn. Delete before it launches.
+            session.sendWithCodex(prompt, dataFolder: files.root, model: "")
+            return .started
+        }
+        let session = try #require(chats.active(for: id)?.session)
+        try #require(session.isRunning)
+        try #require(chats.send("Review the follow-up", to: id))
+        #expect(chats.replyQueue(in: id, excluding: []).count == 1)
+
+        try #require(chats.deleteRoom(id))
+
+        #expect(session.isStopping || !session.isRunning)
+        #expect(chats.activeRun(for: session) == nil)
+        #expect(chats.replyQueue(in: id, excluding: []).count == 0)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while session.isRunning && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!session.isRunning)
+        #expect(!chats.hasActiveRuns)
+        #expect(TaskChats(files: files).rooms.isEmpty)
+    }
+
+    @Test func completedActivityIsSharedWithAnotherMemberAfterReloadAndDeletedWithTheRoom() throws {
+        let roomID = UUID()
+        let otherRoomID = UUID()
+        let peer = AgentConfig(name: "Peer agent", privacy: .thisMac, harness: .codex,
+                               provider: .codexAccount, ollamaModel: "", openRouterModel: "")
+        let files = try makeFixture([roomID, otherRoomID], peers: [peer])
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+        try #require(chats.send("@test-agent Review the notes", to: roomID))
+        var running: AgentSession?
+        chats.advance(agents: [AgentSession(config: agent), AgentSession(config: peer)]) { prompt, session, _ in
+            #expect(!prompt.contains("Recent tool activity"))
+            running = session
+            return .started
+        }
+        let session = try #require(running)
+        session.noticeFromApp("private tool output")
+        session.onTurnEnded?(session, true)
+
+        let reloaded = TaskChats(files: files)
+        let room = try #require(reloaded.rooms.first { $0.id == roomID })
+        let message = try #require(room.messages.last)
+        let folder = files.root.appendingPathComponent("task-chat-runs").appendingPathComponent(roomID.uuidString)
+        let data = try Data(contentsOf: folder.appendingPathComponent(message.id.uuidString).appendingPathExtension("json"))
+        let record = try JSONDecoder().decode(TaskChatRunRecord.self, from: data)
+        #expect(record.memberID == agent.id)
+        #expect(record.outcome == .completed)
+        #expect(record.steps.map(\.action) == ["Error notice"])
+        #expect(!String(decoding: data, as: UTF8.self).contains("private tool output"))
+
+        try #require(reloaded.send("@peer-agent Continue the review", to: roomID))
+        try #require(reloaded.send("@peer-agent Review this other request", to: otherRoomID))
+        var prompts: [String] = []
+        reloaded.advance(agents: [AgentSession(config: agent), AgentSession(config: peer)]) { prompt, session, _ in
+            #expect(session.modelCredentialID == peer.id)
+            prompts.append(prompt)
+            return .wait("Fixture")
+        }
+        #expect(prompts.count == 2)
+        let inRoom = try #require(prompts.first { $0.contains("Continue the review") })
+        let outOfRoom = try #require(prompts.first { $0.contains("Review this other request") })
+        #expect(inRoom.contains("@test-agent — completed — Error notice (recorded)"))
+        #expect(!outOfRoom.contains("Recent tool activity"))
+        try #require(reloaded.deleteRoom(roomID))
+        #expect(!FileManager.default.fileExists(atPath: folder.path))
+    }
+
+    @Test func trajectoryRetentionRemovesOldFilesWithoutRemovingMessages() throws {
+        let id = UUID()
+        try withRooms([id]) { chats, files in
+            let agentSession = AgentSession(config: agent)
+            let count = TaskChatRunRecord.retainedRuns + 1
+            for index in 0..<count {
+                try #require(chats.send("Review request \(index)", to: id))
+                var running: AgentSession?
+                chats.advance(agents: [agentSession]) { _, session, _ in
+                    running = session
+                    return .started
+                }
+                let session = try #require(running)
+                session.noticeFromApp("Run activity")
+                session.onTurnEnded?(session, true)
+            }
+            let messages = try #require(TaskChats(files: files).rooms.first?.messages)
+            let notices = messages.filter { $0.author == .notice }
+            #expect(notices.count == count)
+            let folder = files.root.appendingPathComponent("task-chat-runs").appendingPathComponent(id.uuidString)
+            let storedNames = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            #expect(Set(storedNames) == Set(notices.dropFirst().map { $0.id.uuidString + ".json" }))
+        }
+    }
+
+    @Test func trajectoryCapturesBoundedActivityWithoutRawToolContent() throws {
+        let secret = "fixture-private-argument"
+        let completed = ChatItem(id: "tests", kind: .step(name: "Shell", done: true, failed: false, output: secret),
+                                 text: secret, toolInput: "swift test --filter \(secret)", toolDescription: secret)
+        let failed = ChatItem(id: "edit", kind: .step(name: "apply_patch", done: true, failed: true, output: secret),
+                              text: secret, toolInput: secret)
+        let approval = ChatItem(id: "ask", kind: .approval(id: secret, linkOnly: true,
+            url: URL(string: "https://example.com/\(secret)"), answer: nil), text: secret)
+        let arbitrary = ChatItem(id: "tool", kind: .step(name: secret, done: false, failed: false, output: secret),
+                                 text: secret)
+        let now = Date()
+        let record = TaskChatRunRecord(messageID: UUID(), memberID: agent.id, handle: "test-agent",
+            originalUserMessageID: UUID(), requestMessageID: UUID(), startedAt: now, endedAt: now,
+            outcome: .stopped, items: Array(repeating: completed, count: 250) + [failed, approval, arbitrary])
+        #expect(record.steps.count == TaskChatRunRecord.retainedSteps)
+        #expect(record.steps.suffix(3).map(\.status) == [.failed, .unfinished, .unfinished])
+        #expect(record.digest == "stopped — Run Swift tests (finished), Edit a file (failed), Approval request (unfinished), Use a tool (unfinished)")
+        let encoded = try JSONEncoder().encode(record)
+        #expect(!String(decoding: encoded, as: UTF8.self).contains(secret))
+    }
+
+    private func withRooms(_ roomIDs: [UUID], test: (TaskChats, GuestFiles) throws -> Void) throws {
+        let files = try makeFixture(roomIDs)
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        try test(TaskChats(files: files), files)
+    }
+
+    private func makeFixture(_ roomIDs: [UUID], peers: [AgentConfig] = []) throws -> GuestFiles {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let files = GuestFiles(root: root)
+        try files.ensureFolders()
+        let agents = [agent] + peers
+        let members = TaskChatRouting.members(for: agents.map { ($0.id, $0.name) })
+        let routes = Dictionary(uniqueKeysWithValues: agents.map { agent in
+            var route = agent
+            route.name = ""
+            route.autoApproveActions = false
+            return (agent.id, route)
+        })
+        let stream = JSONEncoder()
+        let seed = try roomIDs.map { id in
+            [
+                "id": id.uuidString,
+                "title": "Test room",
+                "members": try JSONSerialization.jsonObject(with: stream.encode(members)),
+                "messages": [],
+                "routes": try JSONSerialization.jsonObject(with: stream.encode(routes)),
+                "unfinishedRuns": 0,
+                "reservedHandles": [],
+            ] as [String: Any]
+        }
+        try JSONSerialization.data(withJSONObject: seed).write(to: root.appendingPathComponent("task-chats.json"))
+        return files
+    }
+}
