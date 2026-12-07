@@ -135,7 +135,8 @@ struct ProcedureTests {
         #expect(!manifest.isActive(procedureID: id, continuationKey: route.continuationKey, fingerprint: "2.0/x/-"))
         #expect(!manifest.isActive(procedureID: id, continuationKey: otherRoute.continuationKey,
                                   fingerprint: fingerprint))
-        #expect(manifest.prune(continuationKey: route.continuationKey, keeping: "2.0/x/-"))
+        let pruned = manifest.prune(continuationKey: route.continuationKey, keeping: "2.0/x/-")
+        #expect(pruned)
         #expect(!manifest.isActive(procedureID: id, continuationKey: route.continuationKey, fingerprint: fingerprint))
         #expect(throws: ProcedureError.self) {
             _ = try manifest.activate(procedureID: id, continuationKey: "", fingerprint: fingerprint)
@@ -147,7 +148,8 @@ struct ProcedureTests {
         let id = UUID()
         try manifest.activate(procedureID: id, continuationKey: route.continuationKey, fingerprint: fingerprint)
         try manifest.activate(procedureID: id, continuationKey: otherRoute.continuationKey, fingerprint: fingerprint)
-        #expect(manifest.deactivate(procedureID: id, continuationKey: route.continuationKey))
+        let deactivated = manifest.deactivate(procedureID: id, continuationKey: route.continuationKey)
+        #expect(deactivated)
         #expect(!manifest.isActive(procedureID: id, continuationKey: route.continuationKey, fingerprint: fingerprint))
         #expect(manifest.isActive(procedureID: id, continuationKey: otherRoute.continuationKey, fingerprint: fingerprint))
     }
