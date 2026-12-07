@@ -3,6 +3,7 @@ import SwiftUI
 
 struct IndividualChatTasksSidebar: View {
     @EnvironmentObject private var agent: AgentSession
+    @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var taskChats: TaskChats
     @AppStorage private var readReceipts: ChatTaskReadReceipts
     @Binding var selectedTask: UUID?
@@ -34,7 +35,9 @@ struct IndividualChatTasksSidebar: View {
             fileURL: { url, message in
                 let location = transcript.locations[message.id] ?? .thisMac
                 return taskChats.taskFileURL(url, location: location)
-            })
+            },
+            sourceIDs: transcript.sourceIDs)
+            .environment(\.requestEmailSend) { _, draft in model.requestEmailSend(draft, to: agent) }
             .task(id: agent.handoffConversationID) { agent.recognizeIndividualTaskHistory() }
     }
 }

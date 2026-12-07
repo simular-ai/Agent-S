@@ -19,7 +19,7 @@ Simular Box. Each agent has its own conversation and can pick up where it left o
 ## Build and run
 
 Agent S requires an Apple Silicon Mac with macOS 14 or later. To build from source, install
-Xcode with Swift 6.2 or later and Go 1.26 or later. Build and open Agent S Dev from the repository root.
+Xcode 27 or later with Swift 6.4 or later and Go 1.26 or later. Build and open Agent S Dev from the repository root.
 
 ```sh
 cd app/macos

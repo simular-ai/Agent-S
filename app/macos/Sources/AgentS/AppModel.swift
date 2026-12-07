@@ -2789,6 +2789,12 @@ final class AppModel: ObservableObject {
         try? FileManager.default.removeItem(at: folder)
     }
 
+    func requestEmailSend(_ draft: ChatEmailDraft, to session: AgentSession) -> String? {
+        guard !session.isRunning else { return "Try again when the agent finishes its current reply." }
+        guard send(draft.sendRequest, to: session) else { return "Couldn’t start the send request." }
+        return nil
+    }
+
     @discardableResult
     func send(_ prompt: String, to session: AgentSession, verifiedRoute: AgentMemoryRoute? = nil,
               isHandoff: Bool = false, attachmentURLs: [URL] = []) -> Bool {
@@ -2892,9 +2898,9 @@ final class AppModel: ObservableObject {
     }
 
     func finishTaskClone(_ session: AgentSession, in roomID: UUID) {
-        if let draft = macTurnPanel.draft(for: session), !draft.isEmpty {
-            let current = taskChats.drafts[roomID, default: ""]
-            taskChats.drafts[roomID] = current.isEmpty ? draft : current + "\n\n" + draft
+        if let text = macTurnPanel.draft(for: session), !text.isEmpty {
+            let draft = taskChats.draft(for: roomID)
+            draft.text = draft.text.isEmpty ? text : draft.text + "\n\n" + text
         }
         macTurnPanel.remove(session)
     }

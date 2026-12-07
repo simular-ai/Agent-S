@@ -111,7 +111,7 @@ public enum TaskChatReply {
     public static func preview(of message: TaskChatMessage, limit: Int = 200) -> String {
         let text = message.text.isEmpty
             ? (message.attachmentNames ?? []).joined(separator: ", ")
-            : message.text
+            : message.agentAuthorID.flatMap { _ in ChatEmailDraft(reply: message.text)?.summary } ?? message.text
         let flat = text.split(whereSeparator: \.isNewline).joined(separator: " ")
             .trimmingCharacters(in: .whitespaces)
         guard flat.count > limit else { return flat }
@@ -121,11 +121,13 @@ public enum TaskChatReply {
     /// Tells the agent which earlier message the user answered. Group history is capped, so the
     /// quoted message may be older than what the prompt already carries.
     public static func promptContext(for message: TaskChatMessage, in messages: [TaskChatMessage],
-                                     limit: Int = 4_000) -> String {
+                                     limit: Int = 4_000,
+                                     referenceText: (TaskChatMessage) -> String = { $0.text }) -> String {
         guard message.replyToMessageID != nil,
               let quoted = quotedMessage(for: message, in: messages) else { return "" }
         let speaker = speaker(of: quoted).map { "\($0) " } ?? ""
-        let text = quoted.text.isEmpty ? preview(of: quoted) : String(quoted.text.prefix(limit))
+        let reference = referenceText(quoted)
+        let text = reference.isEmpty ? preview(of: quoted) : String(reference.prefix(limit))
         return """
 
 
@@ -335,10 +337,8 @@ public enum TaskChatRouting {
     /// A pending user reply can take the bot’s request. Give members who already replied a
     /// follow-up without allowing a bot exchange to keep a user message running indefinitely.
     public static func followUps(in text: String, from sender: UUID, members: [TaskChatMember],
-                                 queuedUserReplies: Set<UUID>, scheduledReplies: [UUID: Int],
-                                 allowsHandoffs: Bool = true)
+                                 queuedUserReplies: Set<UUID>, scheduledReplies: [UUID: Int])
         -> (redirect: Set<UUID>, enqueue: [UUID], limited: [UUID]) {
-        guard allowsHandoffs else { return ([], [], []) }
         var redirect = Set<UUID>()
         var enqueue: [UUID] = []
         var limited: [UUID] = []

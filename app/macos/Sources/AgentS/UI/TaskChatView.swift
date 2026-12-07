@@ -112,10 +112,8 @@ struct TaskChatView: View {
     @State private var attachmentPickerRoom: UUID?
     @State private var showsAttachmentPicker = false
     @State private var isFileDropTargeted = false
-    @State private var highlightedMember: UUID?
     /// The message each group chat's composer is replying to.
     @State private var replyTargets: [UUID: UUID] = [:]
-    @State private var hidesSuggestions = false
     @State private var editing: TaskChatEditSheet?
     @State private var isTitleHovered = false
     @State private var showsJumpToLatest = false
@@ -192,8 +190,6 @@ struct TaskChatView: View {
                       allowsMultipleSelection: true, onCompletion: attachPickedFiles)
         .onChange(of: taskChats.selectedID) {
             composerFocused = false
-            highlightedMember = nil
-            hidesSuggestions = false
             isFileDropTargeted = false
             isTitleHovered = false
             createdTask = nil
@@ -205,15 +201,21 @@ struct TaskChatView: View {
     }
 
     private func chat(_ room: TaskChatRoom) -> some View {
-        let draft = draftBinding(for: room.id)
-        let suggestions = replyTarget(in: room)?.agentAuthorID == nil
-            ? mentionSuggestions(in: draft.wrappedValue, members: room.members) : []
-        let action = composerAction(in: draft.wrappedValue, room: room, suggestions: suggestions)
-        let selectedMember = if case let .completeMention(id) = action { id } else { nil as UUID? }
-        return VStack(spacing: 0) {
+        VStack(spacing: 0) {
             header(room)
             Divider()
-            chatTranscript(room, draft: draft, suggestions: suggestions, action: action, selectedMember: selectedMember)
+            VStack(spacing: 0) {
+                transcript(room)
+                TaskChatComposer(room: room, draft: taskChats.draft(for: room.id), target: replyTarget(in: room),
+                                 replyTo: $replyTargets[room.id], attachments: $attachmentDrafts[room.id],
+                                 isFileDropTargeted: isFileDropTargeted, composerFocused: $composerFocused,
+                                 pickAttachments: {
+                                     attachmentPickerRoom = room.id
+                                     showsAttachmentPicker = true
+                                 }, pasteImages: { pasteImages(in: room.id) })
+                    .id(room.id)
+            }
+            .onDrop(of: [.fileURL, .image], isTargeted: $isFileDropTargeted) { acceptFileDrop($0, in: room.id) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.canvas)
@@ -223,26 +225,6 @@ struct TaskChatView: View {
     private func openTask(_ id: UUID) {
         selectedTask = id
         showTasks()
-    }
-
-    private func chatTranscript(_ room: TaskChatRoom, draft: Binding<String>, suggestions: [TaskChatMember],
-                                action: TaskChatRouting.ComposerAction, selectedMember: UUID?) -> some View {
-        VStack(spacing: 0) {
-            transcript(room)
-            VStack(alignment: .leading, spacing: 6) {
-                if let error = taskChats.sendError(for: room.id) ?? taskChats.error {
-                    Text(verbatim: error).font(.caption).foregroundStyle(.red)
-                }
-                if !suggestions.isEmpty {
-                    mentionPicker(suggestions, selectedMember: selectedMember) { chooseMention($0, in: draft) }
-                }
-                composer(draft: draft, room: room, suggestions: suggestions, action: action,
-                         selectedMember: selectedMember)
-            }
-            .frame(maxWidth: 820, alignment: .leading)
-            .padding(.horizontal, 24).padding(.top, 8).padding(.bottom, 16)
-        }
-        .onDrop(of: [.fileURL, .image], isTargeted: $isFileDropTargeted) { acceptFileDrop($0, in: room.id) }
     }
 
     private func header(_ room: TaskChatRoom) -> some View {
@@ -334,53 +316,29 @@ struct TaskChatView: View {
             .contentShape(Capsule())
     }
 
-    private func queuedReplyCard(_ replies: [TaskChatQueuedReply], waitingReason: String?,
-                                 messagesByID: [UUID: TaskChatMessage], revealOriginal: @escaping (UUID) -> Void,
-                                 cancel: @escaping () -> Void) -> some View {
-        let queueSummary = replies.count == 1 ? Text("1 reply queued") : Text("\(replies.count) replies queued")
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Label {
-                    if let waitingReason, replies.isEmpty {
-                        Text(verbatim: waitingReason)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else {
-                        queueSummary
-                    }
-                } icon: {
-                    Image(systemName: "clock")
+    private func contextualQuotes(for rows: [TranscriptRow],
+                                  messagesByID: [UUID: TaskChatMessage]) -> [ScrollAnchor: TaskChatMessage] {
+        var latestUserMessageID: UUID?
+        var quotes: [ScrollAnchor: TaskChatMessage] = [:]
+        for row in rows {
+            let originalID: UUID?
+            switch row {
+            case let .message(message):
+                if message.author == .user { latestUserMessageID = message.id }
+                if let explicitID = message.replyToMessageID {
+                    quotes[row.id] = messagesByID[explicitID]
+                    continue
                 }
-                .font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button("Cancel queued replies", role: .destructive, action: cancel)
-                    .controlSize(.small)
-                    .fixedSize()
+                originalID = message.originalUserMessageID
+            case let .activity(run):
+                originalID = run.originalUserMessageID
             }
-            if let waitingReason, !replies.isEmpty {
-                Text(verbatim: waitingReason)
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            ForEach(replies) { reply in
-                VStack(alignment: .leading, spacing: 0) {
-                    Group {
-                        if let memberName = reply.memberName {
-                            Text(verbatim: memberName)
-                        } else {
-                            Text("Agent to be selected")
-                        }
-                    }
-                    .font(.caption.weight(.semibold))
-                    .lineLimit(1)
-                    ForEach(reply.triggerIDs, id: \.self) { triggerID in
-                        if let message = messagesByID[triggerID] {
-                            TaskChatReplyQuote(message: message, revealOriginal: revealOriginal)
-                        }
-                    }
-                }
-                .padding(.leading, 18)
+            // Consecutive replies already have the request in view. Quote older requests for context.
+            if let originalID, originalID != latestUserMessageID {
+                quotes[row.id] = messagesByID[originalID]
             }
         }
+        return quotes
     }
 
     private func transcript(_ room: TaskChatRoom) -> some View {
@@ -388,12 +346,11 @@ struct TaskChatView: View {
         let activeRuns = taskChats.activeRuns(for: room.id)
         let rows = (room.messages.map(TranscriptRow.message) + activeRuns.map(TranscriptRow.activity))
             .sorted { $0.order < $1.order }
+        let quotes = contextualQuotes(for: rows, messagesByID: messagesByID)
         let busyOffers = taskChats.busyOffers(in: room.id)
         let steeringStatuses = taskChats.steeringStatuses(in: room.id)
-        let queuedReplies = taskChats.queuedReplies(in: room, excluding: Set(busyOffers.map(\.id)))
-        let queued = queuedReplies.count
-        let waitingReason = taskChats.waitingReason(for: room.id)
-        let showsQueue = queued > 0 || waitingReason != nil
+        let queue = taskChats.replyQueue(in: room.id, excluding: Set(busyOffers.map(\.id)))
+        let showsQueue = queue.count > 0
         let continuations = room.continuationOffers
         let target: ScrollAnchor?
         if !continuations.isEmpty {
@@ -407,7 +364,7 @@ struct TaskChatView: View {
         } else {
             target = rows.last?.id
         }
-        let revision = TranscriptRevision(lastMessage: room.messages.last?.id, target: target, queued: queued,
+        let revision = TranscriptRevision(lastMessage: room.messages.last?.id, target: target, queued: queue.count,
                                           busy: busyOffers.map(\.id), continuations: continuations.map {
                                               ContinuationRevision(member: $0.member, requestedWork: $0.requestedWork)
                                           })
@@ -435,7 +392,7 @@ struct TaskChatView: View {
                                 : message.requestMessageID.flatMap { messagesByID[$0] }
                             let example = request.flatMap(TaskChatResponder.assignmentExample)
                             TaskChatMessageRow(message: message, mentionFormatting: room.mentionFormatting,
-                                               quote: TaskChatReply.quotedMessageID(for: message).flatMap { messagesByID[$0] },
+                                               quote: quotes[row.id],
                                                revealOriginal: revealOriginal,
                                                attachmentURL: { taskChats.savedAttachment(for: message, at: $0, in: room.id) },
                                                taskActions: ChatTaskMessageMenu(index: room.taskIndex ?? GroupChatTaskIndex(), message: message,
@@ -454,7 +411,7 @@ struct TaskChatView: View {
                         case let .activity(active):
                             TaskChatLiveRun(name: active.displayName, session: active.session,
                                             mentionFormatting: room.mentionFormatting,
-                                            quote: messagesByID[active.originalUserMessageID],
+                                            quote: quotes[row.id],
                                             revealOriginal: revealOriginal,
                                             stop: { taskChats.stopRun(active.session) },
                                             revealApproval: { proxy.scrollTo(ScrollAnchor.approval($0), anchor: .top) },
@@ -466,8 +423,7 @@ struct TaskChatView: View {
                         }
                     }
                     if showsQueue {
-                        queuedReplyCard(queuedReplies, waitingReason: waitingReason, messagesByID: messagesByID,
-                                        revealOriginal: revealOriginal, cancel: { taskChats.cancelPending(in: room.id) })
+                        TaskChatQueuedStatus(queue: queue) { taskChats.cancelPending(in: room.id) }
                             .id(ScrollAnchor.queued)
                     }
                     ForEach(busyOffers) { offer in
@@ -522,6 +478,9 @@ struct TaskChatView: View {
                 self.sourceMessage = nil
             }
         }
+        .environment(\.requestEmailSend) { draftID, draft in
+            taskChats.requestEmailSend(draft, in: room.id, replyingTo: draftID)
+        }
         .id(room.id)
     }
 
@@ -545,141 +504,6 @@ struct TaskChatView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
-    }
-
-    private func composer(draft: Binding<String>, room: TaskChatRoom, suggestions: [TaskChatMember],
-                          action: TaskChatRouting.ComposerAction, selectedMember: UUID?) -> some View {
-        let text = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let attachments = attachmentDrafts[room.id] ?? ComposerAttachmentDraft()
-        let hasAttachments = !attachments.files.isEmpty
-        let target = replyTarget(in: room)
-        let recipients = room.addressedRecipients(in: text, hasAttachments: hasAttachments, replyingTo: target)
-        let recipientSummary = if target?.agentAuthorID != nil && recipients == nil {
-            "The agent you’re replying to is no longer in this group."
-        } else {
-            recipientLabel(recipients, members: room.members)
-        }
-        let importing = attachments.pendingDrops > 0
-        let dropTarget = isFileDropTargeted && !importing
-        let actionEnabled = action != .none
-        let actionLabel = if case .completeMention = action { "Select agent mention" } else { "Send message" }
-        return VStack(alignment: .leading, spacing: 5) {
-            Text(recipientSummary)
-                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                .padding(.leading, 4)
-            VStack(alignment: .leading, spacing: 4) {
-                if let target {
-                    replyBanner(target, in: room.id)
-                }
-                attachmentDetails(attachments, in: room.id)
-                HStack(alignment: .top, spacing: 8) {
-                    attachmentButton(for: room.id)
-                        .disabled(importing)
-                    HStack(alignment: .bottom, spacing: 8) {
-                        TextField(target?.agentAuthorID == nil ? "Message the group…" : "Write a reply…",
-                                  text: draft, axis: .vertical)
-                            .textFieldStyle(.plain)
-                            .font(.body)
-                            .lineLimit(1...6)
-                            .focused($composerFocused)
-                            .onSubmit { submit(draft, room: room, suggestions: suggestions) }
-                            .onKeyPress(.return, phases: [.down, .repeat]) { press in
-                                let modifiers = press.modifiers.intersection([.shift, .command, .control, .option])
-                                let window = NSApp.currentEvent?.window ?? NSApp.keyWindow
-                                guard modifiers == .shift, let editor = window?.firstResponder as? NSTextView,
-                                      !editor.hasMarkedText() else { return .ignored }
-                                editor.insertNewlineIgnoringFieldEditor(nil)
-                                return .handled
-                            }
-                            .onKeyPress(.upArrow) { moveMention(by: -1, in: suggestions, from: selectedMember) }
-                            .onKeyPress(.downArrow) { moveMention(by: 1, in: suggestions, from: selectedMember) }
-                            .onKeyPress(.escape) {
-                                guard !suggestions.isEmpty else { return .ignored }
-                                hidesSuggestions = true
-                                highlightedMember = nil
-                                return .handled
-                            }
-                            .background(ComposerKeyboardShortcuts(
-                                isEnabled: composerFocused,
-                                onReturn: { submit(draft, room: room, suggestions: suggestions) },
-                                pasteImages: { pasteImages(in: room.id) }
-                            ))
-                            .padding(.vertical, 9)
-                        Button { submit(draft, room: room, suggestions: suggestions) } label: {
-                            Image(systemName: "arrow.up").font(.system(size: 14, weight: .bold))
-                                .foregroundStyle(Theme.onAccent)
-                                .frame(width: 34, height: 34)
-                                .background(Theme.accent, in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .modifier(ChatButtonHover(tint: Theme.onAccent.opacity(0.15)))
-                        .keyboardShortcut(.return, modifiers: .command)
-                        .disabled(!actionEnabled)
-                        .opacity(actionEnabled ? 1 : 0.4)
-                        .accessibilityLabel(actionLabel)
-                        .help(actionLabel)
-                    }
-                }
-                .padding(.leading, 8).padding(.trailing, 6)
-            }
-            .padding(.vertical, 6)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 24))
-            .overlay {
-                RoundedRectangle(cornerRadius: 24)
-                    .strokeBorder(dropTarget ? Theme.accent : Theme.hairline, lineWidth: dropTarget ? 2 : 1)
-                    .allowsHitTesting(false)
-            }
-        }
-    }
-
-    private func attachmentButton(for roomID: UUID) -> some View {
-        Button {
-            attachmentPickerRoom = roomID
-            showsAttachmentPicker = true
-        } label: {
-            Image(systemName: "plus")
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(.secondary)
-                .frame(width: 30, height: 34)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .modifier(ChatButtonHover())
-        .accessibilityLabel("Attach files")
-        .help("Attach files")
-    }
-
-    @ViewBuilder private func attachmentDetails(_ attachments: ComposerAttachmentDraft, in roomID: UUID) -> some View {
-        if !attachments.files.isEmpty {
-            ScrollView(.horizontal) {
-                HStack(alignment: .bottom, spacing: 6) {
-                    ForEach(attachments.files) { file in
-                        ChatAttachmentPreview(file: file) {
-                            attachmentDrafts[roomID]?.files.removeAll { $0.id == file.id }
-                            attachmentDrafts[roomID]?.error = nil
-                            composerFocused = true
-                        }
-                    }
-                }
-                .padding(.horizontal, 12)
-            }
-            .scrollIndicators(.hidden)
-            .padding(.top, 4)
-        }
-        if attachments.pendingDrops > 0 {
-            HStack(spacing: 6) {
-                ProgressView().controlSize(.mini).accessibilityHidden(true)
-                Text("Attaching files…").font(.caption).foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 14)
-        } else if let error = attachments.error {
-            Text(verbatim: error).font(.caption).foregroundStyle(.red)
-                .padding(.horizontal, 14)
-        } else if attachments.hasOversizedFiles {
-            Text("Files over 25 MB are shared by path with This Mac agents. Keep them in place until the reply finishes.")
-                .font(.caption).foregroundStyle(.secondary)
-                .padding(.horizontal, 14)
-        }
     }
 
     private func attachPickedFiles(_ result: Result<[URL], Error>) {
@@ -730,25 +554,189 @@ struct TaskChatView: View {
         if draft.pendingDrops == 0, taskChats.selectedID == roomID { composerFocused = true }
     }
 
-    private func recipientLabel(_ recipients: [UUID]?, members: [TaskChatMember]) -> String {
-        guard !members.isEmpty else { return "Add members to send a message." }
-        guard let recipients else { return "Choose a group member for each @mention." }
-        if recipients.isEmpty { return "Responder selected automatically" }
-        let chosen = recipients.compactMap { id in members.first(where: { $0.id == id }) }
-        return "To " + chosen.map { "@\($0.handle)" }.joined(separator: ", ")
-    }
-
     private func replyTarget(in room: TaskChatRoom) -> TaskChatMessage? {
         guard let id = replyTargets[room.id] else { return nil }
         return room.messages.first { $0.id == id }
     }
+}
 
-    private func draftBinding(for id: UUID) -> Binding<String> {
-        Binding(get: { taskChats.drafts[id, default: ""] }, set: { text in
-            taskChats.drafts[id] = text
+private struct TaskChatComposer: View {
+    @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var taskChats: TaskChats
+    let room: TaskChatRoom
+    let draft: TaskChatDraft
+    let target: TaskChatMessage?
+    @Binding var replyTo: UUID?
+    @Binding var attachments: ComposerAttachmentDraft?
+    let isFileDropTargeted: Bool
+    @FocusState.Binding var composerFocused: Bool
+    let pickAttachments: () -> Void
+    let pasteImages: () -> Bool
+    @State private var highlightedMember: UUID?
+    @State private var hidesSuggestions = false
+
+    var body: some View {
+        // Only the composer observes draft text. Transcript updates follow actual chat changes.
+        let text = Binding(get: { draft.text }, set: {
+            draft.text = $0
             highlightedMember = nil
             hidesSuggestions = false
         })
+        let suggestions = target?.agentAuthorID == nil ? mentionSuggestions(in: draft.text, members: room.members) : []
+        let action = composerAction(in: draft.text, suggestions: suggestions)
+        let selectedMember = if case let .completeMention(id) = action { id } else { nil as UUID? }
+        return VStack(alignment: .leading, spacing: 6) {
+            if let error = taskChats.sendError(for: room.id) ?? taskChats.error {
+                Text(verbatim: error).font(.caption).foregroundStyle(.red)
+            }
+            if !suggestions.isEmpty {
+                mentionPicker(suggestions, selectedMember: selectedMember) { chooseMention($0, in: text) }
+            }
+            composer(text: text, suggestions: suggestions, action: action, selectedMember: selectedMember)
+        }
+        .frame(maxWidth: 820, alignment: .leading)
+        .padding(.horizontal, 24).padding(.top, 8).padding(.bottom, 16)
+    }
+
+    private func composer(text: Binding<String>, suggestions: [TaskChatMember],
+                          action: TaskChatRouting.ComposerAction, selectedMember: UUID?) -> some View {
+        let draftText = text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let attachmentDraft = attachments ?? ComposerAttachmentDraft()
+        let hasAttachments = !attachmentDraft.files.isEmpty
+        let recipients = room.addressedRecipients(in: draftText, hasAttachments: hasAttachments, replyingTo: target)
+        let recipientSummary = if target?.agentAuthorID != nil && recipients == nil {
+            "The agent you’re replying to is no longer in this group."
+        } else {
+            recipientLabel(recipients, members: room.members)
+        }
+        let importing = attachmentDraft.pendingDrops > 0
+        let dropTarget = isFileDropTargeted && !importing
+        let actionEnabled = action != .none
+        let actionLabel = if case .completeMention = action { "Select agent mention" } else { "Send message" }
+        return VStack(alignment: .leading, spacing: 5) {
+            if let recipientSummary {
+                Text(recipientSummary)
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    .padding(.leading, 4)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                if let target {
+                    replyBanner(target)
+                }
+                attachmentDetails(attachmentDraft)
+                HStack(alignment: .top, spacing: 8) {
+                    attachmentButton
+                        .disabled(importing)
+                    HStack(alignment: .bottom, spacing: 8) {
+                        TextField(target?.agentAuthorID == nil ? "Message the group…" : "Write a reply…",
+                                  text: text, axis: .vertical)
+                            .textFieldStyle(.plain)
+                            .font(.body)
+                            .lineLimit(1...6)
+                            .focused($composerFocused)
+                            .onSubmit { submit(text, suggestions: suggestions) }
+                            .onKeyPress(.return, phases: [.down, .repeat]) { press in
+                                let modifiers = press.modifiers.intersection([.shift, .command, .control, .option])
+                                let window = NSApp.currentEvent?.window ?? NSApp.keyWindow
+                                guard modifiers == .shift, let editor = window?.firstResponder as? NSTextView,
+                                      !editor.hasMarkedText() else { return .ignored }
+                                editor.insertNewlineIgnoringFieldEditor(nil)
+                                return .handled
+                            }
+                            .onKeyPress(.upArrow) { moveMention(by: -1, in: suggestions, from: selectedMember) }
+                            .onKeyPress(.downArrow) { moveMention(by: 1, in: suggestions, from: selectedMember) }
+                            .onKeyPress(.escape) {
+                                guard !suggestions.isEmpty else { return .ignored }
+                                hidesSuggestions = true
+                                highlightedMember = nil
+                                return .handled
+                            }
+                            .background(ComposerKeyboardShortcuts(
+                                isEnabled: composerFocused,
+                                onReturn: { submit(text, suggestions: suggestions) },
+                                pasteImages: pasteImages
+                            ))
+                            .padding(.vertical, 9)
+                        Button { submit(text, suggestions: suggestions) } label: {
+                            Image(systemName: "arrow.up").font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(Theme.onAccent)
+                                .frame(width: 34, height: 34)
+                                .background(Theme.accent, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .modifier(ChatButtonHover(tint: Theme.onAccent.opacity(0.15)))
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .disabled(!actionEnabled)
+                        .opacity(actionEnabled ? 1 : 0.4)
+                        .accessibilityLabel(actionLabel)
+                        .help(actionLabel)
+                    }
+                }
+                .padding(.leading, 8).padding(.trailing, 6)
+            }
+            .padding(.vertical, 6)
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: 24))
+            .overlay {
+                RoundedRectangle(cornerRadius: 24)
+                    .strokeBorder(dropTarget ? Theme.accent : Theme.hairline, lineWidth: dropTarget ? 2 : 1)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    private var attachmentButton: some View {
+        Button(action: pickAttachments) {
+            Image(systemName: "plus")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 30, height: 34)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .modifier(ChatButtonHover())
+        .accessibilityLabel("Attach files")
+        .help("Attach files")
+    }
+
+    @ViewBuilder private func attachmentDetails(_ attachmentDraft: ComposerAttachmentDraft) -> some View {
+        if !attachmentDraft.files.isEmpty {
+            ScrollView(.horizontal) {
+                HStack(alignment: .bottom, spacing: 6) {
+                    ForEach(attachmentDraft.files) { file in
+                        ChatAttachmentPreview(file: file) {
+                            attachments?.files.removeAll { $0.id == file.id }
+                            attachments?.error = nil
+                            composerFocused = true
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+            }
+            .scrollIndicators(.hidden)
+            .padding(.top, 4)
+        }
+        if attachmentDraft.pendingDrops > 0 {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.mini).accessibilityHidden(true)
+                Text("Attaching files…").font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 14)
+        } else if let error = attachmentDraft.error {
+            Text(verbatim: error).font(.caption).foregroundStyle(.red)
+                .padding(.horizontal, 14)
+        } else if attachmentDraft.hasOversizedFiles {
+            Text("Files over 25 MB are shared by path with This Mac agents. Keep them in place until the reply finishes.")
+                .font(.caption).foregroundStyle(.secondary)
+                .padding(.horizontal, 14)
+        }
+    }
+
+    private func recipientLabel(_ recipients: [UUID]?, members: [TaskChatMember]) -> String? {
+        guard !members.isEmpty else { return "Add members to send a message." }
+        guard let recipients else { return "Choose a group member for each @mention." }
+        guard !recipients.isEmpty else { return nil }
+        let chosen = recipients.compactMap { id in members.first(where: { $0.id == id }) }
+        return "To " + chosen.map { "@\($0.handle)" }.joined(separator: ", ")
     }
 
     private func mentionRange(in text: String) -> Range<String.Index>? {
@@ -797,7 +785,7 @@ struct TaskChatView: View {
         }
     }
 
-    private func replyBanner(_ target: TaskChatMessage, in roomID: UUID) -> some View {
+    private func replyBanner(_ target: TaskChatMessage) -> some View {
         let quote = TaskChatQuoteExcerpt(message: target, inComposer: true)
         return HStack(spacing: 4) {
             quote
@@ -805,7 +793,7 @@ struct TaskChatView: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(Text("Replying to \(quote.speaker): \(quote.preview)"))
             Button {
-                replyTargets[roomID] = nil
+                replyTo = nil
                 composerFocused = true
             } label: {
                 Image(systemName: "xmark")
@@ -842,13 +830,12 @@ struct TaskChatView: View {
         return .handled
     }
 
-    private func composerAction(in draft: String, room: TaskChatRoom,
-                                suggestions: [TaskChatMember]) -> TaskChatRouting.ComposerAction {
+    private func composerAction(in draft: String, suggestions: [TaskChatMember]) -> TaskChatRouting.ComposerAction {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let attachments = attachmentDrafts[room.id] ?? ComposerAttachmentDraft()
-        let hasAttachments = !attachments.files.isEmpty
-        let canSend = attachments.pendingDrops == 0 && !room.members.isEmpty && (!text.isEmpty || hasAttachments)
-            && room.addressedRecipients(in: text, hasAttachments: hasAttachments, replyingTo: replyTarget(in: room)) != nil
+        let attachmentDraft = attachments ?? ComposerAttachmentDraft()
+        let hasAttachments = !attachmentDraft.files.isEmpty
+        let canSend = attachmentDraft.pendingDrops == 0 && !room.members.isEmpty && (!text.isEmpty || hasAttachments)
+            && room.addressedRecipients(in: text, hasAttachments: hasAttachments, replyingTo: target) != nil
         let unfinishedMention = !suggestions.isEmpty && mentionRange(in: draft).map {
             room.addressedRecipients(in: String(draft[$0]))?.isEmpty != false
         } == true
@@ -857,8 +844,8 @@ struct TaskChatView: View {
                                               hasUnfinishedMention: unfinishedMention, canSend: canSend)
     }
 
-    private func submit(_ draft: Binding<String>, room: TaskChatRoom, suggestions: [TaskChatMember]) {
-        switch composerAction(in: draft.wrappedValue, room: room, suggestions: suggestions) {
+    private func submit(_ draft: Binding<String>, suggestions: [TaskChatMember]) {
+        switch composerAction(in: draft.wrappedValue, suggestions: suggestions) {
         case let .completeMention(memberID):
             if let member = suggestions.first(where: { $0.id == memberID }) { chooseMention(member, in: draft) }
             return
@@ -868,12 +855,12 @@ struct TaskChatView: View {
             break
         }
         let text = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let attachments = attachmentDrafts[room.id] ?? ComposerAttachmentDraft()
-        if taskChats.send(text, to: room.id, attachmentURLs: attachments.files.map(\.url),
-                          replyTo: replyTargets[room.id]) {
+        let attachmentDraft = attachments ?? ComposerAttachmentDraft()
+        if taskChats.send(text, to: room.id, attachmentURLs: attachmentDraft.files.map(\.url),
+                          replyTo: replyTo) {
             draft.wrappedValue = ""
-            attachmentDrafts[room.id] = nil
-            replyTargets[room.id] = nil
+            attachments = nil
+            replyTo = nil
         }
     }
 }
@@ -950,6 +937,7 @@ struct TaskChatMessageRow: View {
     var taskActions: ChatTaskMessageMenu? = nil
     var reply: (() -> Void)? = nil
     var rememberAssignment: (() -> Void)? = nil
+    var sourceMessageID: String? = nil
 
     var body: some View {
         content
@@ -1047,8 +1035,8 @@ struct TaskChatMessageRow: View {
                 if let quote {
                     TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal)
                 }
-                ChatMarkdown(markdown: message.text, mentionFormatting: mentionFormatting,
-                             latestBlockOnly: message.wasStopped == true)
+                ChatReplyContent(text: message.text, messageID: sourceMessageID ?? message.id.uuidString,
+                                 mentionFormatting: mentionFormatting, latestBlockOnly: message.wasStopped == true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, TaskChatMessageLayout.messageInset).padding(.vertical, 8)
@@ -1211,6 +1199,40 @@ private struct TaskChatBusyCard: View {
     }
 }
 
+private struct TaskChatQueuedStatus: View {
+    let queue: TaskChatReplyQueue
+    let cancel: () -> Void
+    @State private var visibleSelectionID: UUID?
+
+    var body: some View {
+        let selectionID = queue.selectingAgentFor
+        let isChoosing = selectionID != nil && selectionID == visibleSelectionID
+        let waitingDetail = isChoosing ? "" : queue.waitingReason ?? ""
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.mini).accessibilityHidden(true)
+            Text(isChoosing ? "Choosing an agent…" : "Waiting to reply…")
+                .font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                .help(waitingDetail)
+                .accessibilityHint(waitingDetail)
+            Spacer()
+            Button(action: cancel) {
+                Image(systemName: "xmark").font(.caption.weight(.semibold))
+            }
+            .buttonStyle(.borderless)
+            .controlSize(.small)
+            .help("Cancel queued replies")
+            .accessibilityLabel("Cancel queued replies")
+        }
+        .padding(.leading, TaskChatMessageLayout.textLeadingInset)
+        .task(id: selectionID) {
+            guard let selectionID else { return }
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            guard !Task.isCancelled else { return }
+            visibleSelectionID = selectionID
+        }
+    }
+}
+
 private struct TaskChatLiveRun: View {
     @EnvironmentObject private var model: AppModel
     let name: String
@@ -1230,57 +1252,43 @@ private struct TaskChatLiveRun: View {
         let approvalIDs = Set(approvals.map(\.id))
         let transcript = ChatTranscript(session.items)
         let latestReplyID = session.taskProgressMessages.last?.id
-        let steps = session.items.filter { item in
-            if case .step = item.kind { return true }
-            return false
+        let status = if session.isStopping {
+            String(localized: "Stopping \(name)…")
+        } else if !approvals.isEmpty {
+            String(localized: "\(name) needs approval")
+        } else {
+            String(localized: "\(name) is replying…")
         }
-        let status = statusTitle(steps: steps, needsApproval: !approvals.isEmpty)
         let workspace = session.config.codexWorkspaceURL
         let platform = model.computerPlatform(for: session.config)
-        let activityLabel = "\(name), \(platform.label), \(status)"
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Button { showsActivity.toggle() } label: {
-                    HStack(spacing: 8) {
-                        AgentAvatar(config: session.config, size: 22).accessibilityHidden(true)
-                        HStack(spacing: 5) {
-                            Text(verbatim: name).font(.callout.weight(.medium)).lineLimit(1)
-                                .help(name)
-                            AgentComputerBadge(platform: platform)
+                    HStack(spacing: 6) {
+                        if approvals.isEmpty && !session.isStopping {
+                            ProgressView().controlSize(.mini).accessibilityHidden(true)
                         }
-                        .frame(maxWidth: 111, alignment: .leading)
-                        HStack(spacing: 6) {
-                            Group {
-                                if approvals.isEmpty && !session.isStopping { ProgressView().controlSize(.mini) }
-                                else { Color.clear }
-                            }
-                            .frame(width: 14, height: 16)
-                            .accessibilityHidden(true)
-                            Text(verbatim: status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                .help(status)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        if let workspace {
-                            TaskChatWorkspaceLabel(folder: workspace)
-                                .frame(maxWidth: 110, alignment: .trailing)
-                        }
+                        Text(verbatim: status).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                         Image(systemName: showsActivity ? "chevron.down" : "chevron.right")
                             .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                            .frame(width: 12)
-                            .opacity(steps.isEmpty ? 0 : 1)
                             .accessibilityHidden(true)
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(steps.isEmpty)
-                .accessibilityLabel(workspace.map { "\(activityLabel), workspace folder \($0.path)" } ?? activityLabel)
-                .accessibilityHint(showsActivity ? "Hide action history" : "Show action history")
+                .accessibilityHint(showsActivity ? "Hide activity" : "Show activity")
+                Spacer()
                 Button("Stop", role: .destructive, action: stop)
                     .controlSize(.small).fixedSize().disabled(session.isStopping)
             }
-            .padding(9)
-            .background(Theme.bubble, in: RoundedRectangle(cornerRadius: 10))
+            .padding(.leading, TaskChatMessageLayout.textLeadingInset)
+            if showsActivity {
+                HStack(spacing: 8) {
+                    AgentComputerBadge(platform: platform)
+                    if let workspace { TaskChatWorkspaceLabel(folder: workspace) }
+                }
+                .padding(.leading, TaskChatMessageLayout.textLeadingInset)
+            }
             ForEach(transcript.rows) { row in
                 switch row.content {
                 case let .activity(steps):
@@ -1324,17 +1332,6 @@ private struct TaskChatLiveRun: View {
             guard !Task.isCancelled else { return }
             revealReply()
         }
-    }
-
-    private func statusTitle(steps: [ChatItem], needsApproval: Bool) -> String {
-        if session.isStopping { return "Stopping…" }
-        if needsApproval { return "Approval needed" }
-        // Task turns have a fresh session. Prefer a step still running when tools overlap.
-        let running = steps.last { item in
-            if case .step(_, false, false, _) = item.kind { return true }
-            return false
-        }
-        return (running ?? steps.last)?.activityStepTitle ?? "Working…"
     }
 }
 
@@ -1435,18 +1432,50 @@ private struct TaskChatAssignmentMemorySheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Assignment memory").font(.headline)
             if lessons.isEmpty {
-                Text("Right-click a message and choose Remember Assignment to set a preference for similar requests.")
+                Text("Agent S remembers clear agent matches after a reply finishes. You can change or remove them here.")
                     .foregroundStyle(.secondary)
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         ForEach(lessons.reversed()) { lesson in
+                            let candidates = if let room, let message = room.messages.first(where: { $0.id == lesson.id }) {
+                                taskChats.assignmentCandidates(for: message, in: room)
+                            } else {
+                                [TaskChatMember]()
+                            }
                             let member = room?.members.first { $0.id == lesson.preferredResponderID }
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(verbatim: member.map { "\($0.name) (@\($0.handle))" } ?? "Unavailable agent")
-                                    .font(.callout.weight(.semibold))
+                                HStack {
+                                    Menu {
+                                        ForEach(candidates) { candidate in
+                                            Button {
+                                                let saved = taskChats.rememberAssignment(for: lesson.id,
+                                                    responderID: candidate.id, in: roomID)
+                                                failure = saved ? nil : taskChats.error ?? "Couldn’t save the assignment."
+                                            } label: {
+                                                if candidate.id == lesson.preferredResponderID {
+                                                    Label(candidate.name, systemImage: "checkmark")
+                                                } else {
+                                                    Text(verbatim: candidate.name)
+                                                }
+                                            }
+                                        }
+                                    } label: {
+                                        Text(verbatim: member.map { "\($0.name) (@\($0.handle))" } ?? "Unavailable agent")
+                                    }
+                                    .fixedSize()
+                                    .disabled(candidates.isEmpty)
+                                    Spacer()
+                                    Button("Remove", role: .destructive) {
+                                        let removed = taskChats.removeAssignment(lesson.id, in: roomID)
+                                        failure = removed ? nil : taskChats.error ?? "Couldn’t remove the assignment."
+                                    }
+                                }
                                 Text(verbatim: lesson.request).foregroundStyle(.secondary)
                                     .textSelection(.enabled)
+                                if lesson.automaticallyLearned == true {
+                                    Text("Learned automatically").font(.caption).foregroundStyle(.secondary)
+                                }
                             }
                         }
                     }

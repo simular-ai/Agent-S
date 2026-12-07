@@ -99,13 +99,22 @@ struct TaskChatTests {
                                                     replyingTo: ownMessage.agentAuthorID) == [reviewer])
     }
 
-    @Test func directAgentReplyCannotStartAnotherAgentsWork() {
-        let plan = TaskChatRouting.followUps(in: "@reviewer: Check the findings", from: analyst, members: roster,
-                                             queuedUserReplies: [], scheduledReplies: [analyst: 1], allowsHandoffs: false)
+    @Test func quotedAgentCanHandOffToABusyMember() throws {
+        let quoted = TaskChatMessage(author: .bot(id: analyst, name: "Data Analyst", avatarColor: nil, avatarImage: nil),
+                                     text: "I can review the findings.")
+        let recipients = try #require(TaskChatRouting.addressedRecipients(in: "Please do.", members: roster,
+                                                                          replyingTo: quoted.agentAuthorID))
+        #expect(recipients == [analyst])
 
-        #expect(plan.redirect.isEmpty)
-        #expect(plan.enqueue.isEmpty)
+        let plan = TaskChatRouting.followUps(in: "@reviewer: Check the findings", from: analyst, members: roster,
+                                             queuedUserReplies: [],
+                                             scheduledReplies: Dictionary(uniqueKeysWithValues: recipients.map { ($0, 1) }))
+        #expect(plan.enqueue == [reviewer])
         #expect(plan.limited.isEmpty)
+        #expect(!TaskChatRouting.canStartReply(to: reviewer, allowsParallelReply: false, activeMembers: [reviewer],
+                                              waitingMembers: [], earlierReplyIsWaiting: false))
+        #expect(TaskChatRouting.canStartReply(to: reviewer, allowsParallelReply: false, activeMembers: [],
+                                             waitingMembers: [], earlierReplyIsWaiting: false))
     }
 
     @Test func replyQuotePrefersTheChosenMessageOverTheRound() {
