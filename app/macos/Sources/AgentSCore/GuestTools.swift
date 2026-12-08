@@ -758,6 +758,7 @@ main().then(() => process.exit(0), (e) => fail(e.message ?? String(e)))
             put(backgroundBrowserService, "/etc/systemd/user/\(backgroundBrowserServiceName).service", "644"),
             installStreamingPlugin,
             migrateWorkspaceInstructions,
+            GuestDiskSpace.installCommand,
             #"XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" systemctl --user daemon-reload"#,
         ].joined(separator: " && ")
     }
