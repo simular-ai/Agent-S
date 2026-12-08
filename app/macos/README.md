@@ -245,6 +245,12 @@ that on This Mac it asks before an action such as opening an app.
   agent and check that the busy choices still appear. Repeat with two agents
   sharing the same Sandbox, Sai computer, or Box and check that the second
   agent waits for that computer.
+- Ask the group a question without naming a member, then make the member the
+  group picked stop with an error it cannot recover from, such as turning off
+  the computer it runs on. Check that the chat shows the stop, then says another
+  member is taking over, and that the new member's reply accounts for what the
+  first one left. Name a member with `@` and stop it the same way: it should keep
+  its own stop and no one should take over.
 
 ### Regression checks for Box sign-in
 

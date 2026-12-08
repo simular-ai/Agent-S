@@ -146,6 +146,91 @@ struct TaskChatsTests {
         #expect(!FileManager.default.fileExists(atPath: folder.path))
     }
 
+    @Test func aMemberThatStopsHandsTheRequestToAnotherMember() throws {
+        let id = UUID()
+        // A different harness, so the group does not repeat the stop on the same setup.
+        let peer = AgentConfig(name: "Peer agent", privacy: .thisMac, harness: .deepSeek,
+                               provider: .ollama, ollamaModel: "", openRouterModel: "")
+        let files = try makeFixture([id], peers: [peer])
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+        try #require(chats.send("are they high priority?", to: id))
+        // The group picks the only member it can run, the way it picks the best fit for a request.
+        var first: AgentSession?
+        chats.advance(agents: [AgentSession(config: agent)]) { _, session, _ in
+            first = session
+            return .started
+        }
+        let session = try #require(first)
+        #expect(chats.active(for: id)?.member.id == agent.id)
+
+        session.noticeFromApp("Codex stopped: workspace routing discovery timed out")
+        session.onTurnEnded?(session, false)
+
+        // The stop is on the record and the same request waits for another member.
+        #expect(chats.rooms.first?.messages.contains { $0.text.contains("couldn’t finish") } == true)
+        #expect(chats.replyQueue(in: id, excluding: []).count == 1)
+
+        var takeover: AgentSession?
+        var prompt = ""
+        chats.advance(agents: [AgentSession(config: agent), AgentSession(config: peer)]) { text, session, _ in
+            takeover = session
+            prompt = text
+            return .started
+        }
+
+        #expect(takeover?.modelCredentialID == peer.id)
+        #expect(chats.active(for: id)?.member.id == peer.id)
+        #expect(chats.rooms.first?.messages.contains {
+            $0.author == .notice && $0.text == "Test agent stopped, so @peer-agent is taking over this request."
+        } == true)
+        #expect(prompt.contains("started this request and stopped before answering"))
+        #expect(prompt.contains("workspace routing discovery timed out"))
+    }
+
+    @Test func aMemberTheUserAddressedKeepsItsOwnStop() throws {
+        let id = UUID()
+        let peer = AgentConfig(name: "Peer agent", privacy: .thisMac, harness: .deepSeek,
+                               provider: .ollama, ollamaModel: "", openRouterModel: "")
+        let files = try makeFixture([id], peers: [peer])
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+        try #require(chats.send("@test-agent Review the notes", to: id))
+        var running: AgentSession?
+        chats.advance(agents: [AgentSession(config: agent), AgentSession(config: peer)]) { _, session, _ in
+            running = session
+            return .started
+        }
+        let session = try #require(running)
+        session.noticeFromApp("Codex stopped: workspace routing discovery timed out")
+        session.onTurnEnded?(session, false)
+
+        #expect(chats.replyQueue(in: id, excluding: []).count == 0)
+        #expect(chats.rooms.first?.messages.contains { $0.text.contains("is taking over") } == false)
+    }
+
+    @Test func aFailureTheUserHasToClearDoesNotMoveTheRequest() throws {
+        let id = UUID()
+        let peer = AgentConfig(name: "Peer agent", privacy: .thisMac, harness: .deepSeek,
+                               provider: .ollama, ollamaModel: "", openRouterModel: "")
+        let files = try makeFixture([id], peers: [peer])
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+        try #require(chats.send("are they high priority?", to: id))
+        var running: AgentSession?
+        chats.advance(agents: [AgentSession(config: agent)]) { _, session, _ in
+            running = session
+            return .started
+        }
+        let session = try #require(running)
+        // The user has to send the request again, so another member would only repeat the stop.
+        session.noticeFromApp("The model route changed. Send the files again to use the new route.")
+        session.onTurnEnded?(session, false)
+
+        #expect(chats.replyQueue(in: id, excluding: []).count == 0)
+        #expect(chats.rooms.first?.messages.contains { $0.text.contains("is taking over") } == false)
+    }
+
     @Test func trajectoryRetentionRemovesOldFilesWithoutRemovingMessages() throws {
         let id = UUID()
         try withRooms([id]) { chats, files in

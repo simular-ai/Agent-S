@@ -227,6 +227,14 @@ final class TaskChats: ObservableObject {
         let needsReply: Bool
     }
 
+    /// A member that stopped for a reason the request did not cause. The same request goes to
+    /// another member, which is told what happened so it can check the work before repeating it.
+    private struct Recovery {
+        let name: String
+        let setup: String?
+        let failure: String
+    }
+
     private struct Request {
         let id = UUID()
         let taskID: UUID
@@ -234,6 +242,9 @@ final class TaskChats: ObservableObject {
         var triggerIDs: [UUID]
         var botID: UUID?
         let includesAttachments: Bool
+        /// The user or another member addressed this one, so a stop here is theirs to resolve.
+        let addressed: Bool
+        var recovery: Recovery? = nil
         var previousResponderID: UUID? = nil
         var allowsParallelReply = false
         var handoff: Handoff?
@@ -250,6 +261,10 @@ final class TaskChats: ObservableObject {
         let routes: [UUID: AgentConfig]
         var scheduledReplies: [UUID: Int]
         let attachments: ChatAttachments?
+        /// Members this request already ran on, so a takeover does not hand it back to them.
+        var tried: Set<UUID> = []
+        /// One takeover per request: a second member that stops means the group, not the member.
+        var handovers = 0
     }
 
     private struct RunningRequest {
@@ -578,12 +593,14 @@ final class TaskChats: ObservableObject {
                                    scheduledReplies: Dictionary(uniqueKeysWithValues: recipients.map { ($0, 1) }), attachments: attachments)
         if recipients.isEmpty {
             queue.append(Request(taskID: id, rootID: message.id, triggerIDs: [message.id], botID: nil,
-                                 includesAttachments: hasAttachments, previousResponderID: active(for: id)?.member.id))
+                                 includesAttachments: hasAttachments, addressed: false,
+                                 previousResponderID: active(for: id)?.member.id))
         } else {
             queue += recipients.map { botID in
                 let triggerIDs = offers.first(where: { $0.id == botID })?.reply.triggerIDs ?? [message.id]
                 return Request(taskID: id, rootID: message.id, triggerIDs: triggerIDs, botID: botID,
-                               includesAttachments: hasAttachments, allowsParallelReply: offers.isEmpty)
+                               includesAttachments: hasAttachments, addressed: true,
+                               allowsParallelReply: offers.isEmpty)
             }
         }
         advance()
@@ -934,22 +951,38 @@ final class TaskChats: ObservableObject {
                     blockedRooms.insert(room.id)
                     continue
                 }
-                guard let context = routingContext(for: request, in: room, agents: agents),
-                      let fallback = TaskChatResponder.fallbackDecision(for: context) else {
+                guard let context = routingContext(for: request, in: room, agents: agents) else {
                     skip(request, note: "No eligible agent could respond. Review the group’s members and try again.")
                     continue
                 }
-                let continuing = TaskChatRouting.isContinuationRequest(context.text)
-                if !continuing, context.candidates.count > 1, HandoffDraftService.onDeviceAvailable {
-                    chooseResponder(for: request, context: context)
-                    choosingResponders.insert(room.id)
-                    blockedRooms.insert(room.id)
-                    continue
+                // A member that stopped for a reason the request did not cause hands it to the next
+                // best fit instead of ending the round with a notice.
+                if let recovery = request.recovery {
+                    guard let decision = TaskChatRecovery.handover(for: context, avoiding: recovery.setup) else {
+                        skip(request, note: "No other member could take over from \(recovery.name). "
+                            + "Review the group’s members or ask again.")
+                        continue
+                    }
+                    request.botID = decision.responderID
+                    assignResponder(&request)
+                    announceTakeover(from: recovery.name, to: decision.responderID, for: request)
+                } else {
+                    guard let fallback = TaskChatResponder.fallbackDecision(for: context) else {
+                        skip(request, note: "No eligible agent could respond. Review the group’s members and try again.")
+                        continue
+                    }
+                    let continuing = TaskChatRouting.isContinuationRequest(context.text)
+                    if !continuing, context.candidates.count > 1, HandoffDraftService.onDeviceAvailable {
+                        chooseResponder(for: request, context: context)
+                        choosingResponders.insert(room.id)
+                        blockedRooms.insert(room.id)
+                        continue
+                    }
+                    let previous = context.candidates.first { $0.id == context.previousResponderID }?.id
+                    request.botID = continuing ? previous ?? fallback.responderID : fallback.responderID
+                    request.canLearnAssignment = !continuing && fallback.canLearn
+                    assignResponder(&request)
                 }
-                let previous = context.candidates.first { $0.id == context.previousResponderID }?.id
-                request.botID = continuing ? previous ?? fallback.responderID : fallback.responderID
-                request.canLearnAssignment = !continuing && fallback.canLearn
-                assignResponder(&request)
             }
             guard let botID = request.botID, let member = room.members.first(where: { $0.id == botID }) else {
                 skip(request, note: "A queued agent was removed from the group.")
@@ -996,6 +1029,7 @@ final class TaskChats: ObservableObject {
             switch launch(prompt, session, attachments) {
             case .started:
                 queue.removeAll { $0.id == request.id }
+                rounds[request.rootID]?.tried.insert(member.id)
             case let .wait(reason):
                 running.removeAll { $0.run.session === session }
                 if request.cloneNumber == nil {
@@ -1022,6 +1056,8 @@ final class TaskChats: ObservableObject {
             guard let bot = agents.first(where: { $0.id == member.id }),
                   let authorized = round.routes[member.id], authorized == room.routes[member.id],
                   authorized == Self.routingConfig(bot.config),
+                  // A member that already ran this request stopped for a reason of its own.
+                  !round.tried.contains(member.id),
                   !request.includesAttachments || AppModel.canAttachFiles(to: bot.config),
                   !requiresThisMac || AppModel.canReceiveLocalFileReferences(bot.config) else { return nil }
             let config = bot.config
@@ -1036,7 +1072,8 @@ final class TaskChats: ObservableObject {
                          capabilities: [config.harness.displayName, config.taskComputerName] + specialties,
                          profile: profile,
                          isAvailable: !activeMembers.contains(member.id) && !bot.isRunning
-                             && !bot.isSendingSteering && model?.chatBlocker(for: bot) == nil)
+                             && !bot.isSendingSteering && model?.chatBlocker(for: bot) == nil,
+                         setup: Self.setup(of: config))
         }
         // Earlier runs can finish after the user queued this message. Include their replies,
         // while excluding user messages queued after this one.
@@ -1209,7 +1246,7 @@ final class TaskChats: ObservableObject {
                     }
                     queue += plan.enqueue.map { Request(taskID: request.taskID, rootID: request.rootID,
                                                 triggerIDs: [reply.id], botID: $0, includesAttachments: false,
-                                                handoff: handoffs[$0]) }
+                                                addressed: true, handoff: handoffs[$0]) }
                 } else {
                     // Keep the visible reply when storage fails. Start no new work from it.
                     updated[index].unfinishedRuns -= plan.enqueue.count
@@ -1231,12 +1268,48 @@ final class TaskChats: ObservableObject {
                     requestMessageID: request.rootID, transcriptOrder: active.transcriptOrder,
                     needsOpenRouterKey: failure?.needsOpenRouterKey)
                 updated[index].messages.insertInTranscript(notice)
-                if !persist(updated, recording: record(for: notice), in: index) { rooms = updated }
+                // The assignment could not know about this stop, so another member takes the request.
+                let recovery = self.recovery(after: failure, for: request, from: active, in: updated[index])
+                if recovery != nil { updated[index].unfinishedRuns += 1 }
+                if !persist(updated, recording: record(for: notice), in: index) {
+                    if recovery != nil { updated[index].unfinishedRuns -= 1 }
+                    rooms = updated
+                } else if let recovery {
+                    rounds[request.rootID]?.handovers += 1
+                    queue.append(Request(taskID: request.taskID, rootID: request.rootID,
+                                         triggerIDs: request.triggerIDs, botID: nil,
+                                         includesAttachments: request.includesAttachments,
+                                         addressed: false, recovery: recovery))
+                }
             }
         }
         closeRoundIfFinished(request.rootID)
         // Let AppModel complete teardown before dispatching the next member.
         Task { @MainActor [weak self] in self?.advance() }
+    }
+
+    /// Whether another member should take over this request: the member stopped for a reason the
+    /// request did not cause, the user did not pick that member, and someone else is left to ask.
+    private func recovery(after failure: ChatItem?, for request: Request, from run: TaskChatRun,
+                          in room: TaskChatRoom) -> Recovery? {
+        // A clone is a second copy of work that is still running, so its stop is not a takeover.
+        guard let failure, !request.addressed, request.cloneNumber == nil,
+              TaskChatRecovery.canHandOver(after: failure.text,
+                                           needsOpenRouterKey: failure.needsOpenRouterKey == true),
+              let round = rounds[request.rootID], round.handovers == 0,
+              round.routes.keys.contains(where: { !round.tried.contains($0) }) else { return nil }
+        return Recovery(name: run.displayName, setup: Self.setup(of: run.session.config), failure: failure.text)
+    }
+
+    /// Say who is picking the request up, so a stop does not look like the end of the group's answer.
+    private func announceTakeover(from name: String, to memberID: UUID, for request: Request) {
+        guard let index = rooms.firstIndex(where: { $0.id == request.taskID }),
+              let member = rooms[index].members.first(where: { $0.id == memberID }) else { return }
+        var updated = rooms
+        updated[index].messages.insertInTranscript(makeMessage(
+            author: .notice, text: "\(name) stopped, so @\(member.handle) is taking over this request.",
+            requestMessageID: request.rootID))
+        if !persist(updated) { rooms = updated }
     }
 
     private func currentRun(for session: AgentSession) -> RunningRequest? {
@@ -1336,6 +1409,15 @@ final class TaskChats: ObservableObject {
             Other members asked for help. Answer the requests addressed to @\(member.handle) as part of the user's task:
             \(triggers.map { String(reflecting: $0.text) }.joined(separator: "\n"))
             """
+        // A takeover starts the same request again, so say why it moved and what to check first.
+        let takeover = request.recovery.map { recovery in """
+
+            \(String(reflecting: recovery.name)) started this request and stopped before answering:
+            \(String(reflecting: recovery.failure))
+            Take the request over from the beginning. Check anything it left behind before repeating work,
+            and say what you found.
+            """
+        } ?? ""
         let userRequest = if !original.text.isEmpty { original.text }
             else if request.includesAttachments { "Review the attached files." }
             else { "The user asked the group to review attachments." }
@@ -1359,7 +1441,7 @@ final class TaskChats: ObservableObject {
             \(history)\(runHistory)
 
             Current user request:
-            \(String(reflecting: userRequest))\(attachmentContext)\(continued)\(requestText)\(replyContext)
+            \(String(reflecting: userRequest))\(attachmentContext)\(continued)\(requestText)\(takeover)\(replyContext)
             """
     }
 
@@ -1426,6 +1508,12 @@ final class TaskChats: ObservableObject {
             try? FileManager.default.removeItem(at: runURL(id, in: room.id))
         }
         return true
+    }
+
+    /// Two members that share a harness and computer usually stop the same way, so a takeover
+    /// looks for a different setup first.
+    private static func setup(of config: AgentConfig) -> String {
+        "\(config.harness.rawValue)|\(config.taskComputerID)"
     }
 
     private static func routingConfig(_ original: AgentConfig) -> AgentConfig {

@@ -11,15 +11,19 @@ public enum TaskChatResponder {
         public let profile: AgentProfileSummary?
         /// An eligible candidate can still be busy. Its reply can wait for the computer.
         public let isAvailable: Bool
+        /// The harness and computer a member would run on. Two members that share it usually fail
+        /// the same way, so a takeover looks for a different one first.
+        public let setup: String?
 
         public init(id: UUID, name: String, handle: String, capabilities: [String], profile: AgentProfileSummary? = nil,
-                    isAvailable: Bool) {
+                    isAvailable: Bool, setup: String? = nil) {
             self.id = id
             self.name = name
             self.handle = handle
             self.capabilities = capabilities
             self.profile = profile
             self.isAvailable = isAvailable
+            self.setup = setup
         }
     }
 
@@ -43,6 +47,11 @@ public enum TaskChatResponder {
     public struct Decision: Equatable, Sendable {
         public let responderID: UUID
         public let canLearn: Bool
+
+        public init(responderID: UUID, canLearn: Bool) {
+            self.responderID = responderID
+            self.canLearn = canLearn
+        }
     }
 
     public static func learnAssignment(from message: TaskChatMessage, responderID: UUID,
