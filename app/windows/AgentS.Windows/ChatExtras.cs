@@ -220,7 +220,7 @@ public sealed partial class MainWindow
         switch (StatusBannerAction.Content as string)
         {
             case "Set up": preferPrivate = true; NewAgent(sender, e); break;
-            case "Turn on": if (!panelOpen) TogglePanel(this, e); await StartPrivateScreen(); break;
+            case "Turn on": ShowComputerPanel(); await StartPrivateScreen(); break;
             case "Settings": Accounts(sender, e); break;
             case "Sign in":
             case "Retry":

@@ -1,6 +1,7 @@
 using AgentS.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 
 namespace AgentS.Windows;
 
@@ -104,26 +105,55 @@ public sealed partial class MainWindow
 
     /// <summary>What the panel last showed; it's rebuilt only when this changes, not on every screen frame.</summary>
     private string? contextShown;
+    private bool selectingSidebarTab;
+
+    private void SidebarTabChecked(object sender, RoutedEventArgs e)
+    {
+        if (selectingSidebarTab) return;
+        var tab = (ToggleButton)sender;
+        SelectSidebarTab(tab);
+        if (tab == ComputerTab) _ = UpdateScreen();
+    }
+
+    private void SidebarTabUnchecked(object sender, RoutedEventArgs e)
+    {
+        if (!selectingSidebarTab) SelectSidebarTab((ToggleButton)sender);
+    }
+
+    private void SelectSidebarTab(ToggleButton tab)
+    {
+        selectingSidebarTab = true;
+        ComputerTab.IsChecked = tab == ComputerTab;
+        TasksTab.IsChecked = tab == TasksTab;
+        MemoryTab.IsChecked = tab == MemoryTab;
+        selectingSidebarTab = false;
+        PanelScroll.Visibility = tab == ComputerTab ? Visibility.Visible : Visibility.Collapsed;
+        TasksScroll.Visibility = tab == TasksTab ? Visibility.Visible : Visibility.Collapsed;
+        MemoryScroll.Visibility = tab == MemoryTab ? Visibility.Visible : Visibility.Collapsed;
+        if (tab != ComputerTab && (takeOver is not null || takeOverStarting)) EndTakeOver();
+    }
 
     private void UpdateContext()
     {
-        ContextPanel.Visibility = selected is null ? Visibility.Collapsed : Visibility.Visible;
         var owner = selected;
+        TasksTab.IsEnabled = MemoryTab.IsEnabled = owner is not null;
+        if (owner is null && ComputerTab.IsChecked != true) SelectSidebarTab(ComputerTab);
         var shown = owner is null ? "" : string.Join('|',
             owner.Id, owner.Name, owner.Target, owner.Harness, owner.Provider, owner.ModelId, owner.ComputerId, owner.BoxName, owner.SessionId,
             string.Join(',', owner.HarnessSessions.Select(s => s.Value)), owner.AccountSessions.GetValueOrDefault(owner.Provider),
             string.Join(',', owner.Entries.Where(e => e.Role == "Needs you" && !e.Answered && (e.LocalAnswer is not null || e.ApprovalId is not null)).Select(e => e.Id)),
             MemoryOf(owner)?.Notes.Revision, usage, computers.Length, ollamaInstalled?.Length, PrivateComputer.IsConfigured);
-        if (shown == contextShown && ContextSections.Children.Count > 0) return;
+        if (shown == contextShown) return;
         contextShown = shown;
-        ContextSections.Children.Clear();
+        TaskSections.Children.Clear();
+        MemorySections.Children.Clear();
         if (owner is null) return;
-        ContextSections.Children.Add(ActionItems(owner));
-        ContextSections.Children.Add(MemorySection(owner));
-        ContextSections.Children.Add(SessionSection(owner));
+        TaskSections.Children.Add(ActionItems(owner));
+        MemorySections.Children.Add(MemorySection(owner));
+        MemorySections.Children.Add(SessionSection(owner));
     }
 
-    private Expander Section(string header, UIElement content, bool expanded, Action<bool> remember)
+    private Expander Section(string header, UIElement content, bool expanded, Action<bool> remember, string automationId)
     {
         var expander = new Expander
         {
@@ -131,6 +161,7 @@ public sealed partial class MainWindow
             Content = content, IsExpanded = expanded,
             HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
         };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(expander, automationId);
         expander.Expanding += (_, _) => remember(true);
         expander.Collapsed += (_, _) => remember(false);
         return expander;
@@ -205,7 +236,7 @@ public sealed partial class MainWindow
             ShowActions();
             body.Children.Add(actions);
         }
-        return Section($"Action items ({requests.Length + work.Count})", body, showActionItems, open => showActionItems = open);
+        return Section($"Action items ({requests.Length + work.Count})", body, showActionItems, open => showActionItems = open, "SidebarActionItems");
     }
 
     /// <summary>Scrolls the chat to a pending approval ("Review").</summary>
@@ -236,7 +267,7 @@ public sealed partial class MainWindow
                 foreach (var note in notes) body.Children.Add(NoteRow(owner, note, route));
             }
         }
-        return Section("Memory", body, showMemory, open => showMemory = open);
+        return Section("Memory", body, showMemory, open => showMemory = open, "SidebarMemoryNotes");
     }
 
     private UIElement NoteRow(Conversation owner, AgentMemoryNote note, AgentMemoryRoute route)
@@ -369,7 +400,7 @@ public sealed partial class MainWindow
                 HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
             });
         }
-        return Section("Session and instructions", body, showSession, open => showSession = open);
+        return Section("Session and instructions", body, showSession, open => showSession = open, "SidebarSession");
     }
 
     /// <summary>What the harness is told, as macOS shows it: the system prompt, AGENTS.md, or Box's tools.</summary>

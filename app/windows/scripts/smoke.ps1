@@ -23,16 +23,16 @@ $checks = New-Object System.Collections.Generic.List[string]
 $process = $null
 $root = $null
 
-function Find-Element([string]$id) {
+function Find-Element([string]$id, [switch]$Visible) {
     $deadline = [DateTime]::UtcNow.AddSeconds(15)
     $condition = New-Object System.Windows.Automation.PropertyCondition(
         [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $id)
     while ([DateTime]::UtcNow -lt $deadline) {
         $element = $script:root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
-        if ($null -ne $element) { return $element }
+        if ($null -ne $element -and (-not $Visible -or -not $element.Current.IsOffscreen)) { return $element }
         Start-Sleep -Milliseconds 200
     }
-    throw "UI Automation element not found: $id"
+    throw "UI Automation element not found (Visible=$Visible): $id"
 }
 function Assert-State([bool]$condition, [string]$message) {
     if (-not $condition) { throw "FAIL: $message" }
@@ -214,7 +214,27 @@ try {
         Assert-State ([Math]::Abs($openModel.Left - $hiddenModel.Left) -le 3 -and $openModel.Width -gt 0 -and
             $openModel.Right -lt $approval.Current.BoundingRectangle.Left) 'Long model picker stays on the left and clear of approval controls in the narrow chat'
         Capture 'computer-view-open'
-        $toggle.Invoke()
+        $computerTab = Find-Element 'ComputerTab'
+        $tasksTab = Find-Element 'TasksTab'
+        $memoryTab = Find-Element 'MemoryTab'
+        $closeSidebar = Find-Element 'CloseSidebarButton'
+        Assert-State ($computerTab.Current.BoundingRectangle.Right -le $tasksTab.Current.BoundingRectangle.Left -and
+            $tasksTab.Current.BoundingRectangle.Right -le $memoryTab.Current.BoundingRectangle.Left -and
+            $memoryTab.Current.BoundingRectangle.Right -le $closeSidebar.Current.BoundingRectangle.Left) 'Sidebar header orders Computer, Tasks, Memory and Close from left to right'
+        $computerState = $computerTab.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+        Assert-State ($computerState.Current.ToggleState -eq 'On') 'Sidebar opens on Computer'
+        $tasksTab.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+        Capture 'sidebar-tasks'
+        Assert-State ($computerState.Current.ToggleState -eq 'Off') 'Selecting Tasks deselects Computer'
+        $null = Find-Element 'SidebarActionItems' -Visible
+        Assert-State $true 'Tasks shows action items'
+        $memoryTab.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+        Capture 'sidebar-memory'
+        Assert-State ($tasksTab.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq 'Off') 'Selecting Memory deselects Tasks'
+        $null = Find-Element 'SidebarMemoryNotes' -Visible
+        $null = Find-Element 'SidebarSession' -Visible
+        Assert-State $true 'Memory shows notes and session information'
+        $closeSidebar.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
         for ($attempt = 0; $attempt -lt 20; $attempt++) {
             $restoredPrompt = $promptText.Current.BoundingRectangle
             if ([Math]::Abs($restoredPrompt.Right - $hiddenPrompt.Right) -le 3) { break }
