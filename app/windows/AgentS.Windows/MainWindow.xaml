@@ -174,9 +174,9 @@
             <FontIcon Glyph="&#xEE49;" FontSize="14" />
           </Button>
           <Button x:Name="PanelToggle" Style="{StaticResource CircleButton}" Click="TogglePanel"
-                  ToolTipService.ToolTip="Show or hide the sidebar" AutomationProperties.Name="Show or hide the sidebar"
+                  ToolTipService.ToolTip="Show or hide the computer sidebar" AutomationProperties.Name="Show or hide the computer sidebar"
                   AutomationProperties.AutomationId="PanelToggle">
-            <FontIcon Glyph="&#xE8A0;" FontSize="14" />
+            <FontIcon Glyph="&#xE7F4;" FontSize="14" />
           </Button>
         </StackPanel>
         <Button x:Name="UpdateButton" Grid.Row="1" Grid.ColumnSpan="2" HorizontalAlignment="Left"
@@ -278,7 +278,7 @@
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
           <ToggleButton x:Name="ComputerTab" IsChecked="True" Style="{StaticResource CircleToggleButton}"
                         ToolTipService.ToolTip="Computer" AutomationProperties.Name="Computer" AutomationProperties.AutomationId="ComputerTab">
-            <FontIcon Glyph="&#xE8A0;" FontSize="14" />
+            <FontIcon Glyph="&#xE7F4;" FontSize="14" />
           </ToggleButton>
           <ToggleButton x:Name="TasksTab" Style="{StaticResource CircleToggleButton}"
                         ToolTipService.ToolTip="Tasks" AutomationProperties.Name="Tasks" AutomationProperties.AutomationId="TasksTab">
