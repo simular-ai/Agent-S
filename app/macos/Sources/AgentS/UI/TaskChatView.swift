@@ -1831,7 +1831,7 @@ private struct GroupSubscriptionLimits: ViewModifier {
     let memberIDs: [UUID]
 
     func body(content: Content) -> some View {
-        let routes = model.codexLimitRoutes(for: memberIDs)
+        let routes = model.weeklyLimitRoutes(for: memberIDs)
         content.task(id: routes) {
             // One reading when the group chat opens; later readings come from the members' turns.
             guard !routes.isEmpty else { return }

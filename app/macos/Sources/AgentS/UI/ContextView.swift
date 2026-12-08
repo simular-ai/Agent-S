@@ -67,16 +67,16 @@ struct ContextView: View {
     }
 
     private var subscriptionUsage: some View {
-        let codexRoute = subscriptionRoute(for: .codexAccount)
-            .flatMap { model.canRefreshCodexWeeklyLimit(for: $0) ? $0 : nil }
+        let routes = Set([ModelProvider.codexAccount, .claudeAccount]
+            .compactMap { subscriptionRoute(for: $0) }
+            .filter { model.canRefreshWeeklyLimit(for: $0) })
         return section("Weekly subscription usage") {
             subscriptionRow("Codex", provider: .codexAccount)
             subscriptionRow("Claude Code", provider: .claudeAccount)
         }
-        .task(id: codexRoute) {
+        .task(id: routes) {
             // One reading when the sidebar appears; later readings come from the turns themselves.
-            guard let codexRoute else { return }
-            await model.refreshWeeklyLimits(for: [codexRoute])
+            await model.refreshWeeklyLimits(for: routes)
         }
     }
 
@@ -88,6 +88,7 @@ struct ContextView: View {
 
     @ViewBuilder
     private func subscriptionRow(_ label: String, provider: ModelProvider) -> some View {
+        let emptyReading = provider == .claudeAccount ? "No current usage reading" : "Waiting for usage"
         if let route = subscriptionRoute(for: provider) {
             if let limit = model.weeklyLimit(for: route) {
                 TimelineView(.explicit([.distantPast, limit.resetsAt])) { context in
@@ -95,11 +96,11 @@ struct ContextView: View {
                         row(label, "\(limit.remainingPercent)% left")
                             .help("Resets \(limit.resetsAt.formatted(date: .abbreviated, time: .shortened))")
                     } else {
-                        row(label, "Waiting for usage")
+                        row(label, emptyReading)
                     }
                 }
             } else {
-                row(label, route.inSandbox && !model.accountComputerReady ? "Sandbox unavailable" : "Waiting for usage")
+                row(label, route.inSandbox && !model.accountComputerReady ? "Sandbox unavailable" : emptyReading)
             }
         } else {
             row(label, "Unavailable")

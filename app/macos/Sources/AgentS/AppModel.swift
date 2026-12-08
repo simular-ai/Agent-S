@@ -2024,30 +2024,30 @@ final class AppModel: ObservableObject {
         return limit
     }
 
-    func canRefreshCodexWeeklyLimit(for route: AccountRoute) -> Bool {
-        route.provider == .codexAccount && accountComputerReady(for: route) && accountSignIns[route] == nil
+    func canRefreshWeeklyLimit(for route: AccountRoute) -> Bool {
+        route.provider.usesAccount && accountComputerReady(for: route) && accountSignIns[route] == nil
     }
 
     /// Asks for a fresh reading when the user starts a Codex turn and no value is known yet, so the
     /// sidebar fills in immediately instead of waiting for the turn to end.
     func refreshWeeklyLimitIfUnknown(for session: AgentSession) {
         let route = AccountRoute(session.config)
-        guard weeklyLimit(for: route) == nil, canRefreshCodexWeeklyLimit(for: route) else { return }
+        guard route.provider == .codexAccount, weeklyLimit(for: route) == nil, canRefreshWeeklyLimit(for: route) else { return }
         Task { [weak self] in await self?.refreshWeeklyLimits(for: [route]) }
     }
 
     /// Asks for a fresh reading when a Codex turn ends, which is the only moment the number changes.
     func refreshWeeklyLimitAfterTurn(for session: AgentSession) async {
         let route = AccountRoute(session.config)
-        guard canRefreshCodexWeeklyLimit(for: route) else { return }
+        guard route.provider == .codexAccount, canRefreshWeeklyLimit(for: route) else { return }
         await refreshWeeklyLimits(for: [route])
     }
 
-    func codexLimitRoutes(for members: [UUID]) -> Set<AccountRoute> {
+    func weeklyLimitRoutes(for members: [UUID]) -> Set<AccountRoute> {
         let memberIDs = Set(members)
         return Set(agents.compactMap { session in
             let route = AccountRoute(session.config)
-            guard memberIDs.contains(session.id), canRefreshCodexWeeklyLimit(for: route) else { return nil }
+            guard memberIDs.contains(session.id), canRefreshWeeklyLimit(for: route) else { return nil }
             return route
         })
     }
@@ -2055,18 +2055,18 @@ final class AppModel: ObservableObject {
     func refreshWeeklyLimits(for routes: Set<AccountRoute>) async {
         await withTaskGroup(of: Void.self) { group in
             for route in routes {
-                group.addTask { await self.refreshCodexWeeklyLimit(for: route) }
+                group.addTask { await self.refreshWeeklyLimit(for: route) }
             }
         }
     }
 
-    private func refreshCodexWeeklyLimit(for route: AccountRoute) async {
-        guard !Task.isCancelled, canRefreshCodexWeeklyLimit(for: route),
+    private func refreshWeeklyLimit(for route: AccountRoute) async {
+        guard !Task.isCancelled, canRefreshWeeklyLimit(for: route),
               weeklyLimitChecks[route] == nil else { return }
-        // Usage only moves while a turn runs, so there is no timer behind this: the turn itself asks
-        // for a fresh reading. The short window just merges the few asks one turn produces.
+        // Coalesce lookups from panels opening together and from Codex turn callbacks.
         let now = ContinuousClock.now
-        if let last = lastWeeklyLimitCheck[route], last.duration(to: now) < .seconds(2) { return }
+        let cooldown: Duration = route.provider == .claudeAccount ? .seconds(30) : .seconds(2)
+        if let last = lastWeeklyLimitCheck[route], last.duration(to: now) < cooldown { return }
         let check = UUID()
         weeklyLimitChecks[route] = check
         lastWeeklyLimitCheck[route] = now
@@ -2078,9 +2078,13 @@ final class AppModel: ObservableObject {
         }
         let sandbox = route.inSandbox ? guestIP.map { (shell: shell, ip: $0) } : nil
         do {
-            let limit = try await CodexAccount.weeklyLimit(dataFolder: files.root, sandbox: sandbox)
+            let limit = if route.provider == .claudeAccount {
+                try await ClaudeAccount.weeklyLimit(dataFolder: files.root, sandbox: sandbox)
+            } else {
+                try await CodexAccount.weeklyLimit(dataFolder: files.root, sandbox: sandbox)
+            }
             guard !Task.isCancelled, weeklyLimitChecks[route] == check else { return }
-            setWeeklyLimit(limit, for: route)
+            if route.provider == .codexAccount || limit != nil { setWeeklyLimit(limit, for: route) }
         } catch {
             // Keep the last reported window until it resets if loading is temporarily unavailable.
         }
