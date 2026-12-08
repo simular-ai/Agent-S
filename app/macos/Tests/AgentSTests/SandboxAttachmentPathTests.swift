@@ -51,6 +51,13 @@ struct SandboxAttachmentPathTests {
         #expect(script.contains("-mtime +7"))
     }
 
+    @Test func theKeepListCarriesEveryLiveBatch() {
+        // Truncating the list would silently drop a conversation's folder from the sweep's keep set.
+        let ids = (0..<70).map { _ in UUID() }
+        let script = ChatAttachments.sweep(parent: "/p", guestUser: "sai", keeping: ids)
+        for id in ids { #expect(script.contains(id.uuidString)) }
+    }
+
     @Test func withoutAListOfLiveBatchesTheSweepOnlyClearsTheOldHiddenFolders() {
         let script = ChatAttachments.sweep(parent: ChatAttachments.sandboxDirectory(guestUser: "sai"),
                                            guestUser: "sai", keeping: [])

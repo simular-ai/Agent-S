@@ -27,6 +27,29 @@ public struct ChatAttachments {
 
     public func isLocalReference(at index: Int) -> Bool { references[index] != nil }
 
+    /// Adopt files that are already on disk — a batch the room staged earlier — so a later turn can
+    /// hand the same files to another destination without copying them again on the Mac side.
+    /// `localReferences` marks indices that point at the user's original file rather than a copy.
+    public init(adopting folder: URL, files: [URL], localReferences: Set<Int> = []) {
+        self.folder = folder
+        self.files = files
+        var identities: [Int: FileIdentity] = [:]
+        for index in localReferences where files.indices.contains(index) {
+            var details = stat()
+            if stat(files[index].path, &details) == 0, details.st_mode & S_IFMT == S_IFREG {
+                identities[index] = FileIdentity(details)
+            }
+        }
+        references = identities
+    }
+
+    /// The memberwise initializer the staging code uses, kept explicit now that another one exists.
+    private init(folder: URL, files: [URL], references: [Int: FileIdentity]) {
+        self.folder = folder
+        self.files = files
+        self.references = references
+    }
+
     public static func folder(in dataFolder: URL, agentID: UUID) -> URL {
         dataFolder.appendingPathComponent("chat-attachments", isDirectory: true)
             .appendingPathComponent(agentID.uuidString, isDirectory: true)

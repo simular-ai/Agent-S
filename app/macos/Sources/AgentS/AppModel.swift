@@ -2984,14 +2984,12 @@ final class AppModel: ObservableObject {
         return true
     }
 
-    /// Batch folders referenced by a chat, so staging on the guest keeps them.
-    private func liveAttachmentBatches() -> [UUID] {
+    /// Every staged folder a live chat can still point at, so the sweep on the guest never removes
+    /// one. One-to-one chats and group rooms share the same staging root, so both must contribute.
+    func liveAttachmentBatches() -> [UUID] {
         var ids: Set<UUID> = []
-        for agent in agents {
-            for item in agent.items {
-                if let id = item.attachmentBatchID { ids.insert(id) }
-            }
-        }
+        for agent in agents { ids.formUnion(agent.conversationAttachmentBatchIDs) }
+        ids.formUnion(taskChats.attachmentBatchesInUse)
         return Array(ids)
     }
 

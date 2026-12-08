@@ -60,6 +60,9 @@ public enum TaskChatResponder {
     public static func learnAssignment(from message: TaskChatMessage, responderID: UUID,
                                        memory: [AssignmentLesson]) -> [AssignmentLesson]? {
         guard message.replyToMessageID == nil,
+              // Learning is automatic, so it only happens for a message that asks for work. An
+              // explicit correction is the user's own choice and is not filtered here.
+              isWorkRequest(message.text),
               let lesson = AssignmentLesson(message: message, preferredResponderID: responderID, automaticallyLearned: true)
         else { return nil }
         let terms = assignmentTerms(in: lesson.request)
@@ -81,7 +84,7 @@ public enum TaskChatResponder {
               !TaskChatRouting.isContinuationRequest(message.text) else { return nil }
         let request = message.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         let example = excerpt(request, limit: 320)
-        guard assignmentTerms(in: example).count >= 2, isWorkRequest(message.text) else { return nil }
+        guard assignmentTerms(in: example).count >= 2 else { return nil }
         return example
     }
 
@@ -93,7 +96,20 @@ public enum TaskChatResponder {
         guard words.contains(where: workVerbs.contains) else { return false }
         let artifacts = words.contains(where: artifacts.contains) || text.contains("#")
         let aboutTheGroup = words.contains(where: groupVocabulary.contains)
+        // A question about how the group itself works is not a request to do work, even when it
+        // happens to contain a work verb and an artifact ("why did the group build classifier code?").
+        if aboutTheGroup, isQuestion(text, firstWord: words.first) { return false }
         return artifacts || !aboutTheGroup
+    }
+
+    private static let questionWords: Set<String> = [
+        "how", "what", "when", "where", "which", "who", "whom", "whose", "why", "is", "are", "was",
+        "were", "do", "does", "did", "can", "could", "should", "would", "will",
+    ]
+
+    private static func isQuestion(_ text: String, firstWord: String?) -> Bool {
+        text.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
+            || firstWord.map(questionWords.contains) == true
     }
 
     /// A request has to ask for one of these to count as work.

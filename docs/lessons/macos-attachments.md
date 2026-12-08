@@ -80,3 +80,57 @@ that were right.
 earlier paths — and each route uses a different subset; say which one changed.
 
 **Check.** Read the branch you are describing, at the line, before writing the sentence.
+
+## 2026-12-07 — the keep list named folders staging never created
+
+**Symptom.** None yet — found in review of the sweep fix. The sweep was told which batches were live
+but would still delete a batch a live conversation named.
+
+**Cause.** `copyToSandbox` invents a fresh UUID for the guest folder, but
+`TaskChats.liveAttachmentBatches()` and `AppModel.liveAttachmentBatches()` collected
+`attachmentBatchID` from a message. That field is the **Mac upload** folder, a different folder with
+a different name. The keep set therefore never matched a guest folder, and the 24-hour rule removed
+every one of them. The two collectors also read only their own chat type, and `prefix(60)` dropped
+live ids silently.
+
+**Cost.** Would have been silent: the prompt keeps naming a path that no longer exists.
+
+**Rule.** Build the keep set from the folder id staging actually returns, persist it beside the paths
+(`TaskChatStagedAttachments.batchIDs`, `SavedAgent.stagedAttachmentBatchIDs`), union both chat types
+in one collector, and never truncate the list.
+
+**Check.** `SandboxAttachmentPathTests.theKeepListCarriesEveryLiveBatch` and
+`TaskChatsTests.theKeepListUsesTheStagedFolderNotTheUploadId`.
+
+## 2026-12-07 — the follow-up fix skipped the route the user was on
+
+**Symptom.** Follow-up files still went missing for agents that run on This Mac.
+
+**Cause.** Retention was recorded only in the sandbox branch of `AgentSession`, where `copyToSandbox`
+runs. The Claude and Codex in-app paths call `modelPrompt(for:)` directly and never entered that
+branch, and their call sites passed no `earlierPaths` at all.
+
+**Cost.** The fix was true for the local VM and described as if it were true everywhere.
+
+**Rule.** Record a turn's files where every route passes — inside `modelPrompt`, via
+`AgentSession.turnAttachmentPaths` — and pass `earlierPaths` at every call site, not just the guest
+one. Earlier paths are only reused on the computer they were staged on.
+
+**Check.** `AgentSessionAttachmentPathTests` covers the attachment turn, the text-only follow-up, and
+a route change that must drop the earlier paths.
+
+## 2026-12-07 — a second member was never given the room's files
+
+**Symptom.** A follow-up addressed to a different member of the same room got no path, even when
+both members run on the same local VM.
+
+**Cause.** `TaskChatStagedAttachments` is keyed by member, and the follow-up only restored files that
+the *selected* member had already staged. A member that had not replied before had nothing to
+restore, and `round.attachments` is nil on a text-only follow-up.
+
+**Rule.** Keep the source batch at room scope (`TaskChatRoom.sourceAttachments`) and re-stage it for
+a member that has no copy on its destination. A clone finishing later must merge into the latest
+room state, not replace it.
+
+**Check.** `TaskChatsTests.aFollowUpHandsAnotherMemberTheRoomsFiles` and
+`twoRepliesForTheSameMemberKeepBothSetsOfFiles`.

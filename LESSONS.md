@@ -4,9 +4,9 @@ Start here before changing code. Choose the topic matching the code **and the be
 change, read its entries, and follow their rules and checks. Cross-area work needs every affected
 topic; do not load all of them into context by default.
 
-Latest attachment regression: [a follow-up lost the file it was given](docs/lessons/macos-attachments.md#2026-12-07--a-follow-up-lost-the-file-it-was-given).
+Latest attachment regression: [a second member was never given the room's files](docs/lessons/macos-attachments.md#2026-12-07--a-second-member-was-never-given-the-rooms-files).
 
-Latest group chat regression: [a per-conversation fix that group chat could never use](docs/lessons/group-chat.md#2026-12-07--a-per-conversation-fix-that-group-chat-could-never-use).
+Latest group chat regression: [staged paths outlived the route that wrote them](docs/lessons/group-chat.md#2026-12-07--staged-paths-outlived-the-route-that-wrote-them).
 
 Latest process mistake: [merging past the review requirement](docs/lessons/process.md#2026-12-07--merging-past-the-review-requirement).
 

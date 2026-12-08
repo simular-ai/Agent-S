@@ -106,6 +106,24 @@ struct TaskChatResponderTests {
         }
     }
 
+    @Test func anExplicitCorrectionIsAllowedForAMessageThatIsNotAutomaticWork() throws {
+        // Only automatic learning is filtered. The user can still remember a message they chose.
+        for text in ["Summarize the quarterly results", "Improve assignment routing"] {
+            let message = TaskChatMessage(author: .user, text: text)
+            #expect(TaskChatResponder.assignmentExample(from: message) != nil, "blocked: \(text)")
+            #expect(TaskChatResponder.AssignmentLesson(message: message, preferredResponderID: engineer) != nil)
+            #expect(TaskChatResponder.learnAssignment(from: message, responderID: engineer, memory: []) == nil)
+        }
+    }
+
+    @Test func aQuestionAboutTheGroupIsNotLearnedEvenWhenItNamesAWorkVerb() {
+        for text in ["Why did the group build classifier code?", "How does the routing build a lesson?"] {
+            let message = TaskChatMessage(author: .user, text: text)
+            #expect(TaskChatResponder.learnAssignment(from: message, responderID: engineer, memory: []) == nil,
+                    "learned a preference from: \(text)")
+        }
+    }
+
     @Test func stillLearnsFromWorkRequests() {
         for text in ["Fix the 4183 lint issue", "create PRs for latest updates",
                      "solve this issue in the sharehtml repo", "Review the release checklist."] {

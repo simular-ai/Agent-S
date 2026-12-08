@@ -65,3 +65,48 @@ messages mentioned the clipboard.
 an answer, and derive titles from the user's own request.
 
 **Check.** `GroupChatTasksTests.repeatedModelTitleDoesNotPolluteChatTaskHistory`.
+
+## 2026-12-07 — staged paths outlived the route that wrote them
+
+**Symptom.** None yet — found in review. A member removed and re-added through the group editor
+recovered its previous staged paths, and two different cloud computers were both labelled
+"not this Mac".
+
+**Cause.** The group editor filtered `saiSessions` against `oldRoutes` but left `stagedAttachments`
+alone, and the stored entry had only `isLocal: Bool` — enough to say "not this Mac", not enough to
+say *which* computer.
+
+**Rule.** Give every staged entry a destination identity (`AgentConfig.attachmentDestination`) and
+reuse it only on that destination. Drop staged entries in the group editor when the route changes or
+the member is removed, the same way `saiSessions` is dropped.
+
+**Check.** `TaskChatsTests.stagedFilesAreOnlyReusedOnTheSameComputer` and
+`AgentSessionAttachmentPathTests.twoCloudComputersAreDifferentDestinations`.
+
+## 2026-12-07 — the first scroll gesture was clamped before it was tracked
+
+**Symptom.** None yet — found in review. The clamp could fight the user's first scroll movement.
+
+**Cause.** `TranscriptScrollObserver.ObserverView.isLiveScrolling` was first set in
+`didLiveScroll`, which can arrive *after* the first bounds change of a gesture. That first change
+saw the guard unset and was clamped.
+
+**Rule.** Track the gesture from `willStartLiveScrollNotification`, and coalesce the correction to
+the next runloop pass so it never writes an offset while SwiftUI is applying layout.
+
+**Check.** `TaskChatTranscriptScrollTests.aGestureIsTrackedFromItsStartNotification` and
+`onlyAnOffsetPastTheEndIsCorrected`.
+
+## 2026-12-07 — the automatic-learning filter also blocked explicit corrections
+
+**Symptom.** None yet — found in review. The user could no longer use **Remember Assignment** on a
+message without a listed work verb, such as "Summarize the quarterly results".
+
+**Cause.** The work-verb gate was added inside `assignmentExample`, which also gates the UI
+candidates and the manual `AssignmentLesson` initializer — not just automatic learning.
+
+**Rule.** Apply automatic eligibility only in `learnAssignment`. An explicit correction is the user's
+own choice and is never filtered.
+
+**Check.** `TaskChatResponderTests.anExplicitCorrectionIsAllowedForAMessageThatIsNotAutomaticWork`
+and `aQuestionAboutTheGroupIsNotLearnedEvenWhenItNamesAWorkVerb`.

@@ -83,15 +83,23 @@ extension ChatAttachments {
         }
     }
 
+    /// A batch of files written to the agent's computer. The id is the folder's own name, which is
+    /// the only thing that identifies the batch once the turn is over, so it has to be kept.
+    struct StagedBatch: Sendable {
+        let id: UUID
+        let paths: [String]
+    }
+
     /// `keeping` lists the batches a chat can still point at. Their folders are never swept, so a
     /// long conversation keeps its files; everything else that no chat references is removed once it
     /// is a day old.
-    func copyToSandbox(shell: GuestShell, ip: String, keeping: [UUID] = []) async throws -> [String] {
+    func copyToSandbox(shell: GuestShell, ip: String, keeping: [UUID] = []) async throws -> StagedBatch? {
         guard !containsLocalReferences else { throw CocoaError(.fileReadTooLarge) }
-        guard !files.isEmpty else { return [] }
+        guard !files.isEmpty else { return nil }
         try Task.checkCancellation()
         let parent = Self.sandboxDirectory(guestUser: GuestSetup.user)
-        let destination = "\(parent)/\(UUID().uuidString)"
+        let batchID = UUID()
+        let destination = "\(parent)/\(batchID.uuidString)"
         let folder = Self.quote(parent)
         let batch = Self.quote(destination)
         let owner = ".agent-s-owner"
@@ -131,7 +139,7 @@ extension ChatAttachments {
                 paths.append("\(destination)/\(relativePath)")
             }
             try Task.checkCancellation()
-            return paths
+            return StagedBatch(id: batchID, paths: paths)
         } catch {
             // A cancellation or lost response can occur after mkdir. Verify this batch’s marker
             // before removing anything, including when the creation call did not return success.
@@ -185,7 +193,8 @@ extension ChatAttachments {
             return legacy
         }
         // `sh -c` takes the keep list as $0, so every directory arrives in "$@" and none is lost.
-        let names = " " + keeping.prefix(60).map(\.uuidString).joined(separator: " ") + " "
+        // Every live id is passed: truncating the list would silently drop a conversation's folder.
+        let names = " " + keeping.map(\.uuidString).joined(separator: " ") + " "
         let prune = """
         for d do n=${d##*/}; case "$0" in *" $n "*) ;; *) rm -rf -- "$d";; esac; done
         """
@@ -201,6 +210,14 @@ extension ChatAttachments {
         var merged = existing
         for path in paths where !merged.contains(path) { merged.append(path) }
         return Array(merged.suffix(limit))
+    }
+
+    /// Keep every staged batch id a conversation can still point at, newest last. There is no cap:
+    /// a dropped id would let the sweep delete a folder a live message still names.
+    static func retaining(_ ids: [UUID], in existing: [UUID]) -> [UUID] {
+        var merged = existing
+        for id in ids where !merged.contains(id) { merged.append(id) }
+        return merged
     }
 
     static func prompt(_ request: String, paths: [String], earlierPaths: [String] = []) -> String {

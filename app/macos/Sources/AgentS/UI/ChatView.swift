@@ -1462,13 +1462,19 @@ struct TranscriptScrollObserver: NSViewRepresentable {
 
     final class ObserverView: NSView {
         var onScroll: ((NSScrollView) -> Void)?
-        private var isLiveScrolling = false
+        /// Whether a gesture owns the offset right now. Set at the gesture's start notification,
+        /// which arrives before its first bounds change.
+        private(set) var isTrackingLiveScroll = false
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             NotificationCenter.default.removeObserver(self)
             guard window != nil, let scrollView = enclosingScrollView else { return }
             let center = NotificationCenter.default
+            // The start notification arrives before the first bounds change of a gesture, so the
+            // guard is already set when that change asks for a correction.
+            center.addObserver(self, selector: #selector(willStartScroll(_:)),
+                               name: NSScrollView.willStartLiveScrollNotification, object: scrollView)
             center.addObserver(self, selector: #selector(didScroll(_:)),
                                name: NSScrollView.didLiveScrollNotification, object: scrollView)
             center.addObserver(self, selector: #selector(didEndScroll(_:)),
@@ -1496,21 +1502,38 @@ struct TranscriptScrollObserver: NSViewRepresentable {
             if superview == nil { NotificationCenter.default.removeObserver(self) }
         }
 
+        @objc func willStartScroll(_ notification: Notification) {
+            isTrackingLiveScroll = true
+        }
+
         @objc private func didScroll(_ notification: Notification) {
             guard let scrollView = notification.object as? NSScrollView else { return }
-            isLiveScrolling = true
+            isTrackingLiveScroll = true
             onScroll?(scrollView)
         }
 
-        @objc private func didEndScroll(_ notification: Notification) {
-            isLiveScrolling = false
+        @objc func didEndScroll(_ notification: Notification) {
+            isTrackingLiveScroll = false
             if let scrollView = notification.object as? NSScrollView { Self.clamp(scrollView) }
         }
 
         @objc private func layoutChanged(_ notification: Notification) {
-            // Live scrolling owns the offset, including the rubber band past the end.
-            guard !isLiveScrolling, let scrollView = enclosingScrollView else { return }
-            Self.clamp(scrollView)
+            // A gesture owns the offset, including the rubber band past the end.
+            guard !isTrackingLiveScroll else { return }
+            // A bounds change can arrive in the middle of SwiftUI applying layout, followed by the
+            // real one. Correct after the pass has settled, and only if the user hasn't taken over.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.isTrackingLiveScroll, let scrollView = self.enclosingScrollView else { return }
+                Self.clamp(scrollView)
+            }
+        }
+
+        /// The offset to write, or nil when the clip view is already inside the document. Only an
+        /// offset past the end is corrected; a reading position further up is left where it is.
+        nonisolated static func clampedOriginY(_ originY: CGFloat, documentHeight: CGFloat,
+                                               viewportHeight: CGFloat) -> CGFloat? {
+            let limit = max(0, documentHeight - viewportHeight)
+            return originY > limit ? limit : nil
         }
 
         /// Keep the clip view inside the document. Only an offset past the end is corrected; a
@@ -1518,9 +1541,9 @@ struct TranscriptScrollObserver: NSViewRepresentable {
         static func clamp(_ scrollView: NSScrollView) {
             guard let document = scrollView.documentView else { return }
             let clip = scrollView.contentView
-            let limit = max(0, document.bounds.height - clip.bounds.height)
-            guard clip.bounds.origin.y > limit else { return }
-            clip.setBoundsOrigin(NSPoint(x: clip.bounds.origin.x, y: limit))
+            guard let y = clampedOriginY(clip.bounds.origin.y, documentHeight: document.bounds.height,
+                                         viewportHeight: clip.bounds.height) else { return }
+            clip.setBoundsOrigin(NSPoint(x: clip.bounds.origin.x, y: y))
         }
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }

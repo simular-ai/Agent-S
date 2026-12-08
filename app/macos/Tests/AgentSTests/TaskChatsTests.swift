@@ -353,17 +353,116 @@ struct TaskChatsTests {
         #expect(AgentSession(config: agent).saved.stagedAttachmentPaths == nil)
     }
 
+    @Test func aFollowUpHandsAnotherMemberTheRoomsFiles() throws {
+        let roomID = UUID()
+        let peer = AgentConfig(name: "Peer agent", privacy: .thisMac, harness: .codex,
+                               provider: .codexAccount, ollamaModel: "", openRouterModel: "")
+        let files = try makeFixture([roomID], peers: [peer])
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+        let note = files.root.appendingPathComponent("notes.txt")
+        try Data("Notes".utf8).write(to: note)
+        try #require(chats.send("@test-agent Review the notes", to: roomID, attachmentURLs: [note]))
+        #expect(chats.sourceAttachments(in: roomID)?.names == ["notes.txt"])
+
+        // The first member replies and records where its own copy went.
+        var first: AgentSession?
+        chats.advance(agents: [AgentSession(config: agent), AgentSession(config: peer)]) { _, session, _ in
+            first = session
+            return .started
+        }
+        let session = try #require(first)
+        let staged = "/Users/ang/work/agent-s-attachments/A/0/notes.txt"
+        session.restoreConversationAttachments([staged], isLocal: true)
+        session.onTurnEnded?(session, true)
+        #expect(chats.stagedAttachments(for: agent.id, in: roomID)?.paths == [staged])
+
+        // A text-only follow-up addressed to the other member still gets the room's copies, even
+        // though that member never staged them itself.
+        try #require(chats.send("@peer-agent Now run it", to: roomID))
+        var handed: ChatAttachments?
+        chats.advance(agents: [AgentSession(config: agent), AgentSession(config: peer)]) { _, session, attachments in
+            if session.modelCredentialID == peer.id { handed = attachments }
+            return .wait("Fixture")
+        }
+        #expect(handed != nil)
+    }
+
+    @Test func twoRepliesForTheSameMemberKeepBothSetsOfFiles() throws {
+        let roomID = UUID()
+        let files = try makeFixture([roomID])
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+        let first = "/Users/ang/work/agent-s-attachments/A/0/notes.txt"
+        let second = "/Users/ang/work/agent-s-attachments/B/0/report.pdf"
+
+        func complete(recording path: String, message: String) throws {
+            try #require(chats.send("@test-agent \(message)", to: roomID))
+            var running: AgentSession?
+            chats.advance(agents: [AgentSession(config: agent)]) { _, session, _ in
+                running = session
+                return .started
+            }
+            let session = try #require(running)
+            session.restoreConversationAttachments([path], isLocal: true)
+            session.onTurnEnded?(session, true)
+        }
+
+        try complete(recording: first, message: "Review the notes")
+        try complete(recording: second, message: "Review the report")
+        // Two replies for one member merge into the latest room state instead of replacing it.
+        #expect(chats.stagedAttachments(for: agent.id, in: roomID)?.paths == [first, second])
+    }
+
+    @Test func theKeepListUsesTheStagedFolderNotTheUploadId() throws {
+        let roomID = UUID()
+        let guest = AgentConfig(name: "Guest agent", privacy: .localVM, harness: .deepSeek,
+                                provider: .openRouter, ollamaModel: "", openRouterModel: "")
+        let files = try makeFixture([roomID], primary: guest)
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+        let note = files.root.appendingPathComponent("notes.txt")
+        try Data("Notes".utf8).write(to: note)
+        try #require(chats.send("@guest-agent Review the notes", to: roomID, attachmentURLs: [note]))
+        let uploadID = try #require(chats.rooms.first?.messages.last?.attachmentBatchID)
+
+        var running: AgentSession?
+        chats.advance(agents: [AgentSession(config: guest)]) { _, session, _ in
+            running = session
+            return .started
+        }
+        let batch = UUID()
+        let session = try #require(running)
+        session.restoreConversationAttachments(
+            ["/home/sai/work/agent-s-attachments/\(batch.uuidString)/0/notes.txt"], isLocal: false, batchIDs: [batch])
+        session.onTurnEnded?(session, true)
+
+        // The folder staging created is what the sweep must keep; the Mac upload id names another one.
+        #expect(chats.attachmentBatchesInUse.contains(batch))
+        #expect(!chats.attachmentBatchesInUse.contains(uploadID))
+    }
+
+    @Test func stagedFilesAreOnlyReusedOnTheSameComputer() {
+        let staged = TaskChatStagedAttachments(paths: ["/home/sai/work/agent-s-attachments/A/0/notes.txt"],
+                                               isLocal: false, destination: "localVM", batchIDs: [UUID()])
+        #expect(TaskChats.stagedForRestore(staged, destination: "localVM")?.paths.count == 1)
+        #expect(TaskChats.stagedForRestore(staged, destination: "remote:box:") == nil)
+        #expect(TaskChats.stagedForRestore(staged, destination: "thisMac") == nil)
+        #expect(TaskChats.stagedForRestore(nil, destination: "localVM") == nil)
+    }
+
     private func withRooms(_ roomIDs: [UUID], test: (TaskChats, GuestFiles) throws -> Void) throws {
         let files = try makeFixture(roomIDs)
         defer { try? FileManager.default.removeItem(at: files.root) }
         try test(TaskChats(files: files), files)
     }
 
-    private func makeFixture(_ roomIDs: [UUID], peers: [AgentConfig] = []) throws -> GuestFiles {
+    private func makeFixture(_ roomIDs: [UUID], peers: [AgentConfig] = [],
+                             primary: AgentConfig? = nil) throws -> GuestFiles {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let files = GuestFiles(root: root)
         try files.ensureFolders()
-        let agents = [agent] + peers
+        let agents = [primary ?? agent] + peers
         let members = TaskChatRouting.members(for: agents.map { ($0.id, $0.name) })
         let routes = Dictionary(uniqueKeysWithValues: agents.map { agent in
             var route = agent
