@@ -67,8 +67,8 @@ final class DeepSeekTurn {
         Box.agentInstructions(boxName: boxName) + "\nDeepSeek lists these tools with the mcp__box__ prefix."
     }
 
-    static var macInstructions: String {
-        MacAgent.instructions(macToolPath: MacAccess.macTool)
+    static func macInstructions(projectCard: WorkspaceCard? = nil) -> String {
+        MacAgent.instructions(macToolPath: MacAccess.macTool, projectCard: projectCard)
             + "\nFill in the description argument for each Mac command. \(AgentInstructions.actionDescription)"
     }
 
@@ -109,11 +109,13 @@ final class DeepSeekTurn {
                                   acceptsImages: acceptsImages,
                                   instructions: Self.instructions(boxName: boxName))
         case .mac:
+            // The harness reads no `AGENTS.md`, so the card describing its folder goes in the prompt.
+            let card = WorkspaceCard.discover(in: DeepSeekRuntime.workFolder(agentID: agentID, dataFolder: dataFolder))
             configuration = .init(target: .mac, installation: installation, model: model,
                                   modelURL: modelURL.absoluteString, apiKey: apiKey,
                                   contextTokens: limits.contextTokens, outputTokens: limits.outputTokens,
                                   acceptsImages: acceptsImages,
-                                  instructions: Self.macInstructions)
+                                  instructions: Self.macInstructions(projectCard: card))
         }
         guard configuration.acceptsImages || images.isEmpty else {
             throw DeepSeekFailure("This DeepSeek model can't receive image attachments.")
@@ -258,6 +260,16 @@ final class DeepSeekRuntime {
         }
     }
 
+    /// Where this agent's runtime keeps its state, and the folder the prompt describes as its own.
+    static func rootFolder(agentID: UUID, dataFolder: URL, computer: String = "mac") -> URL {
+        dataFolder.appendingPathComponent("deepseek-\(computer)-agents/\(agentID.uuidString)", isDirectory: true)
+    }
+
+    static func workFolder(agentID: UUID, dataFolder: URL, computer: String = "mac") -> URL {
+        rootFolder(agentID: agentID, dataFolder: dataFolder, computer: computer)
+            .appendingPathComponent("work", isDirectory: true)
+    }
+
     private init(agentID: UUID, configuration: Configuration, dataFolder: URL) throws {
         self.agentID = agentID
         self.configuration = configuration
@@ -265,10 +277,10 @@ final class DeepSeekRuntime {
         case .mac: "mac"
         case .box: "box"
         }
-        let root = dataFolder.appendingPathComponent("deepseek-\(computer)-agents/\(agentID.uuidString)", isDirectory: true)
+        let root = Self.rootFolder(agentID: agentID, dataFolder: dataFolder, computer: computer)
         // Each runtime gets fresh configuration. Session logs and their image references survive a restart.
         home = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        work = root.appendingPathComponent("work", isDirectory: true)
+        work = Self.workFolder(agentID: agentID, dataFolder: dataFolder, computer: computer)
         sessions = root.appendingPathComponent("sessions", isDirectory: true)
         attachmentHome = ChatAttachments.folder(in: dataFolder, agentID: agentID)
             .appendingPathComponent("deepseek-sdk/\(computer)", isDirectory: true)

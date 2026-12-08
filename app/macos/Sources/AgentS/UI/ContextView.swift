@@ -149,7 +149,7 @@ struct ContextView: View {
             default: return Box.agentInstructions(boxName: model.boxName)
             }
         }
-        if model.privacy == .thisMac, model.harness == .deepSeek { return DeepSeekTurn.macInstructions }
+        if model.privacy == .thisMac, model.harness == .deepSeek { return DeepSeekTurn.macInstructions() }
         if model.provider == .codexAccount {
             return CodexAccountTurn.instructions
         }

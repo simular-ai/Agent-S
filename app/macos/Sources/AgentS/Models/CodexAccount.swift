@@ -692,6 +692,9 @@ final class CodexAccountTurn {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             directory = folder.resolvingSymlinksInPath().standardizedFileURL
         }
+        // Codex reads `AGENTS.md` from the folder it starts in, so the card goes there: app-managed or
+        // user-selected alike, and only when there is none yet, so the repository's own wins.
+        WorkspaceCard.install(in: directory)
         let local = Workspace(directory: directory, isSelected: workspace != nil, sandboxMode: sandboxMode,
                               approve: approveWorkspaceAction)
         let access = FilesystemAccess(session: permissionSession, ownerID: grantOwnerID, sessionLabel: grantSessionLabel,
