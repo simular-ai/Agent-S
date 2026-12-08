@@ -1462,17 +1462,65 @@ struct TranscriptScrollObserver: NSViewRepresentable {
 
     final class ObserverView: NSView {
         var onScroll: ((NSScrollView) -> Void)?
+        private var isLiveScrolling = false
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            NotificationCenter.default.removeObserver(self, name: NSScrollView.didLiveScrollNotification, object: nil)
+            NotificationCenter.default.removeObserver(self)
             guard window != nil, let scrollView = enclosingScrollView else { return }
-            NotificationCenter.default.addObserver(self, selector: #selector(didScroll(_:)),
-                                                   name: NSScrollView.didLiveScrollNotification, object: scrollView)
+            let center = NotificationCenter.default
+            center.addObserver(self, selector: #selector(didScroll(_:)),
+                               name: NSScrollView.didLiveScrollNotification, object: scrollView)
+            center.addObserver(self, selector: #selector(didEndScroll(_:)),
+                               name: NSScrollView.didEndLiveScrollNotification, object: scrollView)
+            // A lazy stack reports estimated row heights, so the bottom anchor can resolve past the
+            // real end of the document and leave the viewport drawing nothing. Clamp it back after
+            // anything that changes the layout, but never while the user is still scrolling.
+            if let document = scrollView.documentView {
+                document.postsFrameChangedNotifications = true
+                center.addObserver(self, selector: #selector(layoutChanged(_:)),
+                                   name: NSView.frameDidChangeNotification, object: document)
+            }
+            scrollView.contentView.postsBoundsChangedNotifications = true
+            center.addObserver(self, selector: #selector(layoutChanged(_:)),
+                               name: NSView.boundsDidChangeNotification, object: scrollView.contentView)
+            if let window {
+                center.addObserver(self, selector: #selector(layoutChanged(_:)),
+                                   name: NSWindow.didResizeNotification, object: window)
+            }
+            Self.clamp(scrollView)
+        }
+
+        override func viewDidMoveToSuperview() {
+            super.viewDidMoveToSuperview()
+            if superview == nil { NotificationCenter.default.removeObserver(self) }
         }
 
         @objc private func didScroll(_ notification: Notification) {
-            if let scrollView = notification.object as? NSScrollView { onScroll?(scrollView) }
+            guard let scrollView = notification.object as? NSScrollView else { return }
+            isLiveScrolling = true
+            onScroll?(scrollView)
+        }
+
+        @objc private func didEndScroll(_ notification: Notification) {
+            isLiveScrolling = false
+            if let scrollView = notification.object as? NSScrollView { Self.clamp(scrollView) }
+        }
+
+        @objc private func layoutChanged(_ notification: Notification) {
+            // Live scrolling owns the offset, including the rubber band past the end.
+            guard !isLiveScrolling, let scrollView = enclosingScrollView else { return }
+            Self.clamp(scrollView)
+        }
+
+        /// Keep the clip view inside the document. Only an offset past the end is corrected; a
+        /// reading position further up is left exactly where the user put it.
+        static func clamp(_ scrollView: NSScrollView) {
+            guard let document = scrollView.documentView else { return }
+            let clip = scrollView.contentView
+            let limit = max(0, document.bounds.height - clip.bounds.height)
+            guard clip.bounds.origin.y > limit else { return }
+            clip.setBoundsOrigin(NSPoint(x: clip.bounds.origin.x, y: limit))
         }
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }

@@ -63,6 +63,34 @@ struct TaskChatTranscriptScrollTests {
         #expect(abs(scrollView.contentView.bounds.minY - readingOffset) <= 1)
     }
 
+    @Test func anOffsetPastTheEndIsPulledBackIntoTheTranscript() async throws {
+        let transcript = Transcript()
+        let window = NSWindow(contentRect: CGRect(x: -4000, y: -4000, width: 420, height: 180),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: Fixture(transcript: transcript))
+        window.contentView = host
+        defer { window.contentView = nil }
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        host.layoutSubtreeIfNeeded()
+        let scrollView = try #require(findScrollView(in: host))
+        let document = try #require(scrollView.documentView)
+        while document.bounds.height <= scrollView.contentView.bounds.height + 100, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(15))
+            host.layoutSubtreeIfNeeded()
+        }
+        let limit = document.bounds.height - scrollView.contentView.bounds.height
+        try #require(limit > 100)
+
+        // What an over-estimated bottom anchor leaves behind: the clip view past the document.
+        scrollView.contentView.scroll(to: CGPoint(x: 0, y: limit + 400))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        host.layoutSubtreeIfNeeded()
+
+        #expect(scrollView.contentView.bounds.minY <= limit + 1)
+        #expect(scrollView.contentView.bounds.minY >= 0)
+    }
+
     private func findScrollView(in view: NSView) -> NSScrollView? {
         (view as? NSScrollView) ?? view.subviews.lazy.compactMap { findScrollView(in: $0) }.first
     }

@@ -315,6 +315,44 @@ struct TaskChatsTests {
         #expect(chats.health(in: UUID(), memberID: agent.id, setup: nil) == nil)
     }
 
+    @Test func messagesSavedWithoutAnOrderAreNumberedInStoredOrderOnLoad() throws {
+        let id = UUID()
+        let files = try makeFixture([id])
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let storage = files.root.appendingPathComponent("task-chats.json")
+        var rooms = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: storage)) as? [[String: Any]])
+        let messages = ["first", "second", "third"].map { TaskChatMessage(author: .notice, text: $0) }
+        rooms[0]["messages"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(messages))
+        try JSONSerialization.data(withJSONObject: rooms).write(to: storage)
+
+        let chats = TaskChats(files: files)
+        #expect(chats.rooms.first?.messages.map(\.text) == ["first", "second", "third"])
+        #expect(chats.rooms.first?.messages.map(\.orderInTranscript) == [1, 2, 3])
+
+        // The numbering is derived from the stored order, so a reload keeps it.
+        #expect(TaskChats(files: files).rooms.first?.messages.map(\.orderInTranscript) == [1, 2, 3])
+    }
+
+    @Test func aSavedChatRemembersWhereItsFilesWereStaged() {
+        let path = "/home/sai/work/agent-s-attachments/B/0/report.pdf"
+        let session = AgentSession(config: agent)
+        session.restoreConversationAttachments([path], isLocal: false)
+        #expect(session.conversationAttachmentPaths == [path])
+        #expect(!session.conversationAttachmentsAreLocal)
+
+        let saved = session.saved
+        #expect(saved.stagedAttachmentPaths == [path])
+        #expect(AgentSession(saved: saved).conversationAttachmentPaths == [path])
+
+        let mac = AgentSession(config: agent)
+        mac.restoreConversationAttachments(["/Users/ang/notes.txt"], isLocal: true)
+        #expect(AgentSession(saved: mac.saved).conversationAttachmentsAreLocal)
+    }
+
+    @Test func aSessionWithoutStagedFilesSavesNothingExtra() {
+        #expect(AgentSession(config: agent).saved.stagedAttachmentPaths == nil)
+    }
+
     private func withRooms(_ roomIDs: [UUID], test: (TaskChats, GuestFiles) throws -> Void) throws {
         let files = try makeFixture(roomIDs)
         defer { try? FileManager.default.removeItem(at: files.root) }

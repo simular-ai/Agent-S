@@ -40,6 +40,52 @@ struct SandboxAttachmentPathTests {
         #expect(bounded.last == "/p59")
     }
 
+    @Test func theSweepKeepsEveryBatchAConversationStillPointsAt() {
+        let keep = UUID()
+        let script = ChatAttachments.sweep(parent: ChatAttachments.sandboxDirectory(guestUser: "sai"),
+                                           guestUser: "sai", keeping: [keep])
+        #expect(script.contains(keep.uuidString))
+        #expect(script.contains("-mmin +1440"))
+        // Batches written by earlier builds into the guest's home are cleared by age.
+        #expect(script.contains("'.agent-s-attachments-*'"))
+        #expect(script.contains("-mtime +7"))
+    }
+
+    @Test func withoutAListOfLiveBatchesTheSweepOnlyClearsTheOldHiddenFolders() {
+        let script = ChatAttachments.sweep(parent: ChatAttachments.sandboxDirectory(guestUser: "sai"),
+                                           guestUser: "sai", keeping: [])
+        // Deleting by reference needs a list; deleting by age alone could remove a live batch.
+        #expect(!script.contains("-mmin +1440"))
+        #expect(script.contains("'.agent-s-attachments-*'"))
+    }
+
+    @Test func theGeneratedSweepRemovesOnlyBatchesNothingPointsAt() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let kept = UUID(), dropped = UUID(), fresh = UUID()
+        for name in [kept, dropped, fresh] {
+            try FileManager.default.createDirectory(at: root.appendingPathComponent(name.uuidString),
+                                                    withIntermediateDirectories: true)
+        }
+        // Two batches are older than the sweep window; only the unreferenced one may go.
+        let old = Date().addingTimeInterval(-25 * 60 * 60)
+        for name in [kept, dropped] {
+            try FileManager.default.setAttributes([.modificationDate: old],
+                                                  ofItemAtPath: root.appendingPathComponent(name.uuidString).path)
+        }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", ChatAttachments.sweep(parent: root.path, guestUser: "sai", keeping: [kept])]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+
+        let remaining = Set(try FileManager.default.contentsOfDirectory(atPath: root.path))
+        #expect(remaining == [kept.uuidString, fresh.uuidString])
+    }
+
     @Test func streamingPluginMatchesTheStagedPathLayout() {
         let source = DeepSeekStreamingPlugin.source
         #expect(source.contains("work\\/agent-s-attachments"))

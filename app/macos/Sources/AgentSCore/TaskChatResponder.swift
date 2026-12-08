@@ -81,8 +81,44 @@ public enum TaskChatResponder {
               !TaskChatRouting.isContinuationRequest(message.text) else { return nil }
         let request = message.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         let example = excerpt(request, limit: 320)
-        return assignmentTerms(in: example).count >= 2 ? example : nil
+        guard assignmentTerms(in: example).count >= 2, isWorkRequest(message.text) else { return nil }
+        return example
     }
+
+    /// A lesson is a routing preference for similar work, so it is only learned from a message that
+    /// asks for work. Questions and remarks about how the group itself is set up are not work, and
+    /// learning from them stored the user's own questions as preferences for who should answer.
+    public static func isWorkRequest(_ text: String) -> Bool {
+        let words = text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        guard words.contains(where: workVerbs.contains) else { return false }
+        let artifacts = words.contains(where: artifacts.contains) || text.contains("#")
+        let aboutTheGroup = words.contains(where: groupVocabulary.contains)
+        return artifacts || !aboutTheGroup
+    }
+
+    /// A request has to ask for one of these to count as work.
+    private static let workVerbs: Set<String> = [
+        "add", "build", "change", "check", "clean", "create", "debug", "delete", "deploy", "document",
+        "explain", "find", "fix", "fixes", "fixed", "implement", "install", "investigate", "merge",
+        "migrate", "move", "open", "port", "refactor", "remove", "rename", "reproduce", "revert",
+        "review", "run", "send", "solve", "test", "update", "upgrade", "verify", "write",
+    ]
+
+    /// Concrete things the work is done to, which keep a message about the group from being read as
+    /// a request to work on the group.
+    private static let artifacts: Set<String> = [
+        "api", "branch", "bug", "build", "code", "commit", "crash", "diff", "directory", "error",
+        "file", "files", "folder", "http", "issue", "log", "logs", "patch", "path", "pr", "release",
+        "repo", "repository", "sandbox", "script", "screenshot", "test", "tests", "url", "vm",
+    ]
+
+    /// Vocabulary for the group's own configuration: assignment, routing, memory and its rules.
+    private static let groupVocabulary: Set<String> = [
+        "assignment", "assignments", "classifier", "group", "groups", "handle", "handles", "handoff",
+        "handoffs", "lesson", "lessons", "member", "members", "memory", "mention", "mentions",
+        "prompt", "prompts", "responder", "responders", "roster", "route", "routes", "routing",
+        "rule", "rules",
+    ]
 
     public struct Context: Sendable {
         public let text: String

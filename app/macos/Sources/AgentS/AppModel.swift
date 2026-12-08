@@ -2968,6 +2968,8 @@ final class AppModel: ObservableObject {
         }
         let turn = SandboxTurn(guestPort: tunnel?.guestPort)
         sandboxTurns[agentID] = turn
+        // Keep every batch a chat can still point at, so the sweep on the guest never removes one.
+        session.guestAttachmentBatchesInUse = liveAttachmentBatches()
         session.send(prompt, harness: harness, shell: shell, ip: ip, model: activeModel(for: config),
                      ollamaURL: tunnel?.guestURL ?? endpoint.url, provider: provider, apiKey: endpoint.key,
                      tunnel: tunnel, memoryRoute: route, verifyRoute: verifyRoute,
@@ -2980,6 +2982,17 @@ final class AppModel: ObservableObject {
             return await Self.screenNow(shell: shell, ip: ip)
         }
         return true
+    }
+
+    /// Batch folders referenced by a chat, so staging on the guest keeps them.
+    private func liveAttachmentBatches() -> [UUID] {
+        var ids: Set<UUID> = []
+        for agent in agents {
+            for item in agent.items {
+                if let id = item.attachmentBatchID { ids.insert(id) }
+            }
+        }
+        return Array(ids)
     }
 
     /// Keep a runner and its model port reserved until its guest service has stopped.

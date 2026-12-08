@@ -89,6 +89,32 @@ struct TaskChatResponderTests {
         }
     }
 
+    @Test func learnsNothingFromAQuestionAboutHowTheGroupItselfWorks() {
+        // Both live lessons in the user's room came from messages like these.
+        let questions = [
+            "but there are some rules like if something happens, call someone",
+            "or if something happens, call an agent that looks like something",
+            "let's just use a prompt based assignment memory and feed it to classifier each time?",
+            "why it can't just be a prompt and then we feed it into jev?",
+            "the rule needs to be general",
+            "how is it different from the group memory?",
+        ]
+        for text in questions {
+            let message = TaskChatMessage(author: .user, text: text)
+            #expect(TaskChatResponder.learnAssignment(from: message, responderID: engineer, memory: []) == nil,
+                    "learned a routing preference from: \(text)")
+        }
+    }
+
+    @Test func stillLearnsFromWorkRequests() {
+        for text in ["Fix the 4183 lint issue", "create PRs for latest updates",
+                     "solve this issue in the sharehtml repo", "Review the release checklist."] {
+            let message = TaskChatMessage(author: .user, text: text)
+            #expect(TaskChatResponder.learnAssignment(from: message, responderID: engineer, memory: []) != nil,
+                    "did not learn from: \(text)")
+        }
+    }
+
     @Test func prefersClearNamesAndCapabilitiesToPriorReplies() {
         #expect(TaskChatResponder.fallback(for: context("Coding Agent, check the browser.", previous: researcher)) == engineer)
         #expect(TaskChatResponder.fallback(for: context("Please fix the code.", previous: researcher)) == engineer)

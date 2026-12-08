@@ -83,7 +83,10 @@ extension ChatAttachments {
         }
     }
 
-    func copyToSandbox(shell: GuestShell, ip: String) async throws -> [String] {
+    /// `keeping` lists the batches a chat can still point at. Their folders are never swept, so a
+    /// long conversation keeps its files; everything else that no chat references is removed once it
+    /// is a day old.
+    func copyToSandbox(shell: GuestShell, ip: String, keeping: [UUID] = []) async throws -> [String] {
         guard !containsLocalReferences else { throw CocoaError(.fileReadTooLarge) }
         guard !files.isEmpty else { return [] }
         try Task.checkCancellation()
@@ -96,11 +99,11 @@ extension ChatAttachments {
         let enterBatch = "test ! -L \(batch) && cd -- \(batch) && test ! -L \(owner) && "
             + "test -f \(owner) && test \"$(cat -- \(owner))\" = \(token)"
         // Staged files live inside the harness working directory so a plain listing finds them, and
-        // batches older than a week are swept so they don't pile up in that directory.
+        // batches nothing points at are swept so they don't pile up in that directory.
         let create = """
         umask 077
         mkdir -p -m 700 -- \(folder) || exit $?
-        find \(folder) -mindepth 1 -maxdepth 1 -type d -mtime +7 -exec rm -rf -- {} + 2>/dev/null
+        \(Self.sweep(parent: parent, guestUser: GuestSetup.user, keeping: keeping))
         mkdir -m 700 -- \(batch) && cd -- \(batch) || exit $?
         set -C
         printf '%s\\n' \(token) > \(owner)
@@ -164,6 +167,33 @@ extension ChatAttachments {
     /// listing instead of having to be told a hidden path outside its working directory.
     static func sandboxDirectory(guestUser: String) -> String {
         "/home/\(guestUser)/work/agent-s-attachments"
+    }
+
+    /// Remove staged batches no chat points at, plus the hidden batches earlier builds wrote.
+    /// A referenced batch is kept however old it is, so a sweep can't pull files out from under a
+    /// conversation that still names them.
+    static func sweep(parent: String, guestUser: String, keeping: [UUID]) -> String {
+        let quotedParent = quote(parent)
+        let home = quote("/home/\(guestUser)")
+        // Earlier builds staged into a dot-directory in the guest's home; nothing references it now.
+        let legacy = """
+        find \(home) -mindepth 1 -maxdepth 1 -type d -name '.agent-s-attachments-*' \\
+            -mtime +7 -exec rm -rf -- {} + 2>/dev/null
+        """
+        guard !keeping.isEmpty else {
+            // Without a list of live batches, only the age-based rule is safe to apply.
+            return legacy
+        }
+        // `sh -c` takes the keep list as $0, so every directory arrives in "$@" and none is lost.
+        let names = " " + keeping.prefix(60).map(\.uuidString).joined(separator: " ") + " "
+        let prune = """
+        for d do n=${d##*/}; case "$0" in *" $n "*) ;; *) rm -rf -- "$d";; esac; done
+        """
+        return """
+        find \(quotedParent) -mindepth 1 -maxdepth 1 -type d -mmin +1440 \\
+            -exec sh -c \(quote(prune)) \(quote(names)) {} + 2>/dev/null
+        \(legacy)
+        """
     }
 
     /// Keep every file staged for this conversation reachable on follow-up turns.

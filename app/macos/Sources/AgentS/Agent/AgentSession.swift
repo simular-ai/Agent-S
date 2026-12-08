@@ -100,6 +100,9 @@ struct SavedAgent: Codable {
     var sessions: [String: String]
     var openRouterSpendUSD: Decimal? = nil
     var individualTaskIndex: GroupChatTaskIndex? = nil
+    /// Files staged for this chat, so a follow-up after a relaunch still names them.
+    var stagedAttachmentPaths: [String]? = nil
+    var stagedAttachmentsAreLocal: Bool? = nil
 }
 
 /// The sender's identity and appearance when a handoff was delivered.
@@ -258,6 +261,8 @@ final class AgentSession: ObservableObject, Identifiable {
         boxSessions = stored.filter { $0.key.hasPrefix("box/") }
         openRouterSpendUSD = saved.openRouterSpendUSD
         individualTaskIndex = saved.individualTaskIndex ?? GroupChatTaskIndex()
+        stagedAttachmentPaths = saved.stagedAttachmentPaths ?? []
+        stagedAttachmentsAreLocal = saved.stagedAttachmentsAreLocal ?? false
     }
 
     var saved: SavedAgent {
@@ -266,7 +271,9 @@ final class AgentSession: ObservableObject, Identifiable {
         for (provider, id) in accountSessions { savedSessions[provider.rawValue] = id }
         for (key, id) in boxSessions { savedSessions[key] = id }
         return SavedAgent(config: config, items: items, sessions: savedSessions, openRouterSpendUSD: openRouterSpendUSD,
-                          individualTaskIndex: individualTaskIndex.decisions.isEmpty ? nil : individualTaskIndex)
+                          individualTaskIndex: individualTaskIndex.decisions.isEmpty ? nil : individualTaskIndex,
+                          stagedAttachmentPaths: stagedAttachmentPaths.isEmpty ? nil : stagedAttachmentPaths,
+                          stagedAttachmentsAreLocal: stagedAttachmentPaths.isEmpty ? nil : stagedAttachmentsAreLocal)
     }
 
     func recordOpenRouterSpend(_ amount: Decimal) {
@@ -387,8 +394,13 @@ final class AgentSession: ObservableObject, Identifiable {
     private var activeHandoffTurn: HandoffTurn?
     private var pendingChatAttachments: ChatAttachments?
     private var turnAttachments: ChatAttachments?
-    /// Files already staged in the sandbox for this conversation, so follow-up turns keep access.
-    private var stagedGuestAttachmentPaths: [String] = []
+    /// Files already staged for this conversation, so follow-up turns keep access. Group chat builds a
+    /// new session for every reply, so this is also restored from the room before each turn.
+    private var stagedAttachmentPaths: [String] = []
+    /// Whether those paths are on this Mac rather than on the agent's computer.
+    private var stagedAttachmentsAreLocal = false
+    /// Batch folders a room still points at. The sweep on the guest keeps these.
+    var guestAttachmentBatchesInUse: [UUID] = []
     private var turnPreparation: Task<Void, Never>?
 
     struct QueuedFollowUp: Identifiable {
@@ -587,6 +599,17 @@ final class AgentSession: ObservableObject, Identifiable {
         onHandoffDecision?(id, approve)
     }
 
+    /// The files this conversation has staged, and where they live.
+    var conversationAttachmentPaths: [String] { stagedAttachmentPaths }
+    var conversationAttachmentsAreLocal: Bool { stagedAttachmentsAreLocal }
+
+    /// Adopt files another turn already staged — used by group chat, where each reply is a new session.
+    func restoreConversationAttachments(_ paths: [String], isLocal: Bool) {
+        guard !paths.isEmpty else { return }
+        stagedAttachmentPaths = ChatAttachments.retaining(paths, in: [])
+        stagedAttachmentsAreLocal = isLocal
+    }
+
     func withChatAttachments(_ attachments: ChatAttachments, send: () -> Bool) -> Bool {
         pendingChatAttachments = attachments
         defer { pendingChatAttachments = nil }
@@ -655,11 +678,13 @@ final class AgentSession: ObservableObject, Identifiable {
         notice(message, isError: true)
     }
 
+    private var usesMacFiles: Bool { activeMemoryRoute?.privacy == .thisMac }
+
     private func modelPrompt(for item: ChatItem, attachmentPaths: [String] = [],
                              earlierPaths: [String] = []) -> String {
-        let usesMacFiles = activeMemoryRoute?.privacy == .thisMac
         let paths = usesMacFiles ? turnAttachments?.files.map(\.path) ?? [] : attachmentPaths
-        let earlier = usesMacFiles ? [] : earlierPaths
+        // Earlier files can only be read on the computer they were staged on.
+        let earlier = stagedAttachmentsAreLocal == usesMacFiles ? earlierPaths : []
         let text = item.text.isEmpty && turnAttachments != nil ? "Review the attached files." : item.text
         var request = ChatAttachments.prompt(text, paths: paths, earlierPaths: earlier)
         if !isTaskRun {
@@ -1004,7 +1029,8 @@ final class AgentSession: ObservableObject, Identifiable {
             let guestImages: [DeepSeekGuestImage]
             do {
                 let images = acceptsImages ? try turnAttachments?.deepSeekImages() ?? [] : []
-                paths = try await turnAttachments?.copyToSandbox(shell: shell, ip: ip) ?? []
+                paths = try await turnAttachments?.copyToSandbox(shell: shell, ip: ip,
+                                                              keeping: guestAttachmentBatchesInUse) ?? []
                 guestImages = images.map { index, image in
                     let hash = SHA256.hash(data: image.data).map { String(format: "%02x", $0) }.joined()
                     return DeepSeekGuestImage(path: paths[index], sha256: hash)
@@ -1017,8 +1043,14 @@ final class AgentSession: ObservableObject, Identifiable {
             }
             guard turn == turnID, isRunning, !Task.isCancelled else { return }
             let promptForModel = modelPrompt(for: item, attachmentPaths: paths,
-                                             earlierPaths: stagedGuestAttachmentPaths)
-            stagedGuestAttachmentPaths = ChatAttachments.retaining(paths, in: stagedGuestAttachmentPaths)
+                                             earlierPaths: stagedAttachmentPaths)
+            // Remember both kinds of path, so a follow-up on either route still names the files.
+            let current = usesMacFiles ? turnAttachments?.files.map(\.path) ?? [] : paths
+            if !current.isEmpty {
+                let previous = stagedAttachmentsAreLocal == usesMacFiles ? stagedAttachmentPaths : []
+                stagedAttachmentPaths = ChatAttachments.retaining(current, in: previous)
+                stagedAttachmentsAreLocal = usesMacFiles
+            }
             let message = screen.map { "[\($0)]\n\n\(promptForModel)" } ?? promptForModel
             start(message, harness: harness, shell: shell, ip: ip, model: model, ollamaURL: ollamaURL,
                   provider: provider, apiKey: apiKey, tunnel: tunnel, modelLimits: limits,
@@ -2019,7 +2051,8 @@ final class AgentSession: ObservableObject, Identifiable {
         memoryTurn = nil
         chatItemRequest = nil
         items = []
-        stagedGuestAttachmentPaths = []
+        stagedAttachmentPaths = []
+        stagedAttachmentsAreLocal = false
         individualTaskIndex = GroupChatTaskIndex()
         sessions = [:]
         sandboxSessions = [:]

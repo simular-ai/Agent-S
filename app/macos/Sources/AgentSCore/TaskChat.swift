@@ -73,6 +73,24 @@ public struct TaskChatMessage: Identifiable, Equatable, Codable, Sendable {
         self.replyToMessageID = replyToMessageID
         self.transcriptOrder = transcriptOrder
     }
+
+    /// A copy carrying an explicit position. Transcripts written before sequence numbers existed
+    /// are only in array order, so they need one assigned once instead of sorting on equal keys.
+    public func numbered(_ order: Int) -> TaskChatMessage {
+        TaskChatMessage(id: id, author: author, text: text, attachmentNames: attachmentNames,
+                        attachmentPreviews: attachmentPreviews, originalUserMessageID: originalUserMessageID,
+                        replyToMessageID: replyToMessageID, requestMessageID: requestMessageID,
+                        attachmentBatchID: attachmentBatchID, transcriptOrder: order,
+                        needsOpenRouterKey: needsOpenRouterKey, isPartialReply: isPartialReply,
+                        isSteering: isSteering, wasStopped: wasStopped, sentAt: sentAt)
+    }
+
+    /// Number messages in the order the transcript already stores them. Their visible order is what
+    /// the user has been reading, so it is preserved exactly; only the missing keys are filled in.
+    public static func numberingInStoredOrder(_ messages: [TaskChatMessage], startingAt start: Int = 1)
+        -> [TaskChatMessage] {
+        messages.enumerated().map { $0.element.numbered(start + $0.offset) }
+    }
 }
 
 public extension Array where Element == TaskChatMessage {

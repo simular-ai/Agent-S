@@ -69,6 +69,12 @@ extension AgentSession {
     }
 }
 
+/// What a member staged on its computer for a room, and whether those are paths on this Mac.
+struct TaskChatStagedAttachments: Codable, Equatable {
+    var paths: [String]
+    var isLocal: Bool
+}
+
 struct TaskChatRoom: Identifiable, Codable {
     let id: UUID
     var title: String
@@ -86,6 +92,9 @@ struct TaskChatRoom: Identifiable, Codable {
     fileprivate var reservedHandles: Set<String> = []
     fileprivate var saiSessions: [UUID: TaskSaiSession]?
     fileprivate var pausedReplies: [PausedTaskReply]?
+    /// Files each member staged on its computer for this room. Every reply gets a fresh session, so
+    /// the room — not the session — has to remember them for follow-up messages to keep access.
+    fileprivate var stagedAttachments: [UUID: TaskChatStagedAttachments]?
 
     func approvedCodexWorkspace(for memberID: UUID) -> URL? { routes[memberID]?.codexWorkspaceURL }
     func approvedCodexSandboxMode(for memberID: UUID) -> CodexSandboxMode? { routes[memberID]?.localCodexSandboxMode }
@@ -295,6 +304,7 @@ final class TaskChats: ObservableObject {
     private weak var model: AppModel?
     private var storageReadable = true
     private var recoveredInterruptedWork = false
+    private var normalizedTranscript = false
     @Published private var queue: [Request] = []
     private var rounds: [UUID: Round] = [:]
     @Published private var responderSelections: [UUID: ResponderSelection] = [:]
@@ -306,8 +316,19 @@ final class TaskChats: ObservableObject {
         self.files = files
         do {
             let data = try Data(contentsOf: storageURL)
-            rooms = try JSONDecoder().decode([TaskChatRoom].self, from: data)
-            transcriptOrder = rooms.lazy.flatMap(\.messages).map(\.orderInTranscript).max() ?? 0
+            var decoded = try JSONDecoder().decode([TaskChatRoom].self, from: data)
+            // Older transcripts carry no sequence numbers, so the sort that draws them compared
+            // equal keys and the reading order was undefined. Number them once, in stored order.
+            var highest = decoded.lazy.flatMap(\.messages).map(\.orderInTranscript).max() ?? 0
+            for index in decoded.indices
+            where decoded[index].messages.contains(where: { $0.orderInTranscript == 0 }) {
+                let messages = decoded[index].messages
+                decoded[index].messages = TaskChatMessage.numberingInStoredOrder(messages, startingAt: highest + 1)
+                highest += messages.count
+                normalizedTranscript = true
+            }
+            rooms = decoded
+            transcriptOrder = highest
             for index in rooms.indices where rooms[index].unfinishedRuns > 0 {
                 let notice = makeMessage(author: .notice,
                     text: "The app closed before the agents finished. Send a new message to continue.")
@@ -325,7 +346,7 @@ final class TaskChats: ObservableObject {
 
     func attach(to model: AppModel) {
         self.model = model
-        if recoveredInterruptedWork { _ = persist(rooms) }
+        if recoveredInterruptedWork || normalizedTranscript { _ = persist(rooms) }
     }
 
     func select(_ id: UUID) {
@@ -632,6 +653,18 @@ final class TaskChats: ObservableObject {
         running.filter { $0.run.taskID == roomID }.map(\.run)
     }
 
+    /// Batch folders a room can still point at. The sweep on the guest keeps these, so a live
+    /// conversation never loses the files under it.
+    private func liveAttachmentBatches() -> [UUID] {
+        var ids: Set<UUID> = []
+        for room in rooms {
+            for message in room.messages {
+                if let id = message.attachmentBatchID { ids.insert(id) }
+            }
+        }
+        return Array(ids)
+    }
+
     private func nextTranscriptOrder() -> Int {
         transcriptOrder += 1
         return transcriptOrder
@@ -882,6 +915,7 @@ final class TaskChats: ObservableObject {
             updated[index].members.removeAll { $0.id == id }
             updated[index].routes.removeValue(forKey: id)
             updated[index].assignmentMemory?.removeAll { $0.preferredResponderID == id }
+            updated[index].stagedAttachments?.removeValue(forKey: id)
             updated[index].saiSessions?.removeValue(forKey: id)
             updated[index].pausedReplies = updated[index].continuationOffers.map(\.reply)
             changed = true
@@ -1020,6 +1054,11 @@ final class TaskChats: ObservableObject {
             config.autoApproveActions = room.autoApproveActions
             config.askBeforeSandboxRuns = room.askBeforeSandboxRuns
             let session = AgentSession(config: config, isTaskRun: true, modelCredentialOwner: bot.id)
+            // A reply gets a fresh session every time, so the room carries the files forward.
+            if let staged = room.stagedAttachments?[member.id] {
+                session.restoreConversationAttachments(staged.paths, isLocal: staged.isLocal)
+            }
+            session.guestAttachmentBatchesInUse = liveAttachmentBatches()
             let run = TaskChatRun(taskID: room.id, originalUserMessageID: round.originalUserMessageID,
                                   member: member, session: session, cloneNumber: request.cloneNumber,
                                   transcriptOrder: nextTranscriptOrder())
@@ -1178,6 +1217,13 @@ final class TaskChats: ObservableObject {
         if let index = rooms.firstIndex(where: { $0.id == request.taskID }) {
             var updated = rooms
             updated[index].unfinishedRuns = max(0, updated[index].unfinishedRuns - 1)
+            if !session.conversationAttachmentPaths.isEmpty {
+                var staged = updated[index].stagedAttachments ?? [:]
+                staged[active.member.id] = TaskChatStagedAttachments(
+                    paths: session.conversationAttachmentPaths,
+                    isLocal: session.conversationAttachmentsAreLocal)
+                updated[index].stagedAttachments = staged
+            }
             let author = TaskChatMessage.Author.bot(id: active.member.id, name: session.config.name,
                 avatarColor: session.config.avatarColor, avatarImage: session.config.avatarImage)
             func record(for message: TaskChatMessage, failure: ChatItem? = nil) -> TaskChatRunRecord {
