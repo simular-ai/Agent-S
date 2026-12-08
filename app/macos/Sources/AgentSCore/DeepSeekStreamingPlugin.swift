@@ -54,7 +54,7 @@ public enum DeepSeekStreamingPlugin {
 
     function attachPromptImages(ctx, manifest) {
       const entries = JSON.parse(manifest)
-      const stagedPath = /^\/home\/sai\/\.agent-s-attachments-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\/\d+\/([^/\0]+)$/i
+      const stagedPath = /^\/home\/\#(GuestSetup.user)\/work\/agent-s-attachments\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\/\d+\/([^/\0]+)$/i
       if (!Array.isArray(entries) || entries.length === 0 || entries.some(entry => {
         const filename = typeof entry?.path === 'string' && stagedPath.exec(entry.path)?.[1]
         return !filename || filename === '.' || filename === '..'
