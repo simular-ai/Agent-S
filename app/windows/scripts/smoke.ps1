@@ -23,16 +23,16 @@ $checks = New-Object System.Collections.Generic.List[string]
 $process = $null
 $root = $null
 
-function Find-Element([string]$id) {
+function Find-Element([string]$id, [switch]$Visible) {
     $deadline = [DateTime]::UtcNow.AddSeconds(15)
     $condition = New-Object System.Windows.Automation.PropertyCondition(
         [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $id)
     while ([DateTime]::UtcNow -lt $deadline) {
         $element = $script:root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
-        if ($null -ne $element) { return $element }
+        if ($null -ne $element -and (-not $Visible -or -not $element.Current.IsOffscreen)) { return $element }
         Start-Sleep -Milliseconds 200
     }
-    throw "UI Automation element not found: $id"
+    throw "UI Automation element not found (Visible=$Visible): $id"
 }
 function Assert-State([bool]$condition, [string]$message) {
     if (-not $condition) { throw "FAIL: $message" }
@@ -224,11 +224,16 @@ try {
         $computerState = $computerTab.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
         Assert-State ($computerState.Current.ToggleState -eq 'On') 'Sidebar opens on Computer'
         $tasksTab.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
-        Assert-State (-not (Find-Element 'SidebarTasks').Current.IsOffscreen -and
-            $computerState.Current.ToggleState -eq 'Off') 'Tasks shows its own pane and deselects Computer'
+        Capture 'sidebar-tasks'
+        Assert-State ($computerState.Current.ToggleState -eq 'Off') 'Selecting Tasks deselects Computer'
+        $null = Find-Element 'SidebarActionItems' -Visible
+        Assert-State $true 'Tasks shows action items'
         $memoryTab.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
-        Assert-State (-not (Find-Element 'SidebarMemory').Current.IsOffscreen -and
-            $tasksTab.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq 'Off') 'Memory shows its own pane and deselects Tasks'
+        Capture 'sidebar-memory'
+        Assert-State ($tasksTab.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq 'Off') 'Selecting Memory deselects Tasks'
+        $null = Find-Element 'SidebarMemoryNotes' -Visible
+        $null = Find-Element 'SidebarSession' -Visible
+        Assert-State $true 'Memory shows notes and session information'
         $closeSidebar.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
         for ($attempt = 0; $attempt -lt 20; $attempt++) {
             $restoredPrompt = $promptText.Current.BoundingRectangle

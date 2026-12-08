@@ -367,12 +367,10 @@
           </StackPanel>
         </StackPanel>
       </ScrollViewer>
-      <ScrollViewer x:Name="TasksScroll" Grid.Row="1" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled"
-                    AutomationProperties.AutomationId="SidebarTasks">
+      <ScrollViewer x:Name="TasksScroll" Grid.Row="1" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled">
         <StackPanel x:Name="TaskSections" Padding="20" />
       </ScrollViewer>
-      <ScrollViewer x:Name="MemoryScroll" Grid.Row="1" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled"
-                    AutomationProperties.AutomationId="SidebarMemory">
+      <ScrollViewer x:Name="MemoryScroll" Grid.Row="1" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled">
         <StackPanel x:Name="MemorySections" Padding="20" Spacing="10" />
       </ScrollViewer>
     </Grid>

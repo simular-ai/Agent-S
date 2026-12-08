@@ -153,7 +153,7 @@ public sealed partial class MainWindow
         MemorySections.Children.Add(SessionSection(owner));
     }
 
-    private Expander Section(string header, UIElement content, bool expanded, Action<bool> remember)
+    private Expander Section(string header, UIElement content, bool expanded, Action<bool> remember, string automationId)
     {
         var expander = new Expander
         {
@@ -161,6 +161,7 @@ public sealed partial class MainWindow
             Content = content, IsExpanded = expanded,
             HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
         };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(expander, automationId);
         expander.Expanding += (_, _) => remember(true);
         expander.Collapsed += (_, _) => remember(false);
         return expander;
@@ -235,7 +236,7 @@ public sealed partial class MainWindow
             ShowActions();
             body.Children.Add(actions);
         }
-        return Section($"Action items ({requests.Length + work.Count})", body, showActionItems, open => showActionItems = open);
+        return Section($"Action items ({requests.Length + work.Count})", body, showActionItems, open => showActionItems = open, "SidebarActionItems");
     }
 
     /// <summary>Scrolls the chat to a pending approval ("Review").</summary>
@@ -266,7 +267,7 @@ public sealed partial class MainWindow
                 foreach (var note in notes) body.Children.Add(NoteRow(owner, note, route));
             }
         }
-        return Section("Memory", body, showMemory, open => showMemory = open);
+        return Section("Memory", body, showMemory, open => showMemory = open, "SidebarMemoryNotes");
     }
 
     private UIElement NoteRow(Conversation owner, AgentMemoryNote note, AgentMemoryRoute route)
@@ -399,7 +400,7 @@ public sealed partial class MainWindow
                 HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
             });
         }
-        return Section("Session and instructions", body, showSession, open => showSession = open);
+        return Section("Session and instructions", body, showSession, open => showSession = open, "SidebarSession");
     }
 
     /// <summary>What the harness is told, as macOS shows it: the system prompt, AGENTS.md, or Box's tools.</summary>
