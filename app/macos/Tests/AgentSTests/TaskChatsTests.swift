@@ -277,6 +277,44 @@ struct TaskChatsTests {
         #expect(!String(decoding: encoded, as: UTF8.self).contains(secret))
     }
 
+    @Test func aFailedRunCoolsDownTheSetupThatRanAndThePanelCanReadIt() throws {
+        let id = UUID()
+        let peer = AgentConfig(name: "Peer agent", privacy: .thisMac, harness: .deepSeek,
+                               provider: .ollama, ollamaModel: "", openRouterModel: "")
+        let files = try makeFixture([id], peers: [peer])
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+        try #require(chats.send("@test-agent Review the notes", to: id))
+        var running: AgentSession?
+        chats.advance(agents: [AgentSession(config: agent), AgentSession(config: peer)]) { _, session, _ in
+            running = session
+            return .started
+        }
+        let session = try #require(running)
+        session.noticeFromApp("Codex stopped: workspace routing discovery timed out")
+        session.onTurnEnded?(session, false)
+
+        // The record keeps what the stop was and where it happened, so health is not a guess.
+        let folder = files.root.appendingPathComponent("task-chat-runs").appendingPathComponent(id.uuidString)
+        let notice = try #require(chats.rooms.first?.messages.last { $0.author == .notice })
+        let data = try Data(contentsOf: folder.appendingPathComponent(notice.id.uuidString).appendingPathExtension("json"))
+        let record = try JSONDecoder().decode(TaskChatRunRecord.self, from: data)
+        #expect(record.outcome == .failed)
+        #expect(record.setup == TaskChats.setup(of: agent))
+        #expect(record.failure?.contains("timed out") == true)
+        #expect(record.healthSample.outcome == .failed)
+
+        let status = try #require(chats.health(in: id, memberID: agent.id, setup: TaskChats.setup(of: agent)))
+        #expect(status.failed == 1)
+        #expect(status.lastFailure == .timedOut)
+        #expect(status.isCoolingDown)
+        #expect(status.summary == "0 of 1 finished")
+        // The same member on another computer, and a member that never ran, are not held back.
+        #expect(chats.health(in: id, memberID: agent.id, setup: "other|setup")?.isCoolingDown == false)
+        #expect(chats.health(in: id, memberID: peer.id, setup: TaskChats.setup(of: peer))?.state == .untested)
+        #expect(chats.health(in: UUID(), memberID: agent.id, setup: nil) == nil)
+    }
+
     private func withRooms(_ roomIDs: [UUID], test: (TaskChats, GuestFiles) throws -> Void) throws {
         let files = try makeFixture(roomIDs)
         defer { try? FileManager.default.removeItem(at: files.root) }

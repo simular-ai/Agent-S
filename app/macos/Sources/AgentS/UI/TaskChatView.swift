@@ -1617,8 +1617,7 @@ struct TaskChatEditor: View {
                             Text("No members yet.").foregroundStyle(.secondary)
                         }
                         ForEach(sections.currentMembers) { profile in
-                            memberRow(profile, member: liveRoom?.members.first { $0.id == profile.id },
-                                      needsCodexAccessReview: codexAccessChanges.contains(profile.id))
+                            memberRow(profile, member: liveRoom?.members.first { $0.id == profile.id })
                         }
                     }
                 }
@@ -1696,8 +1695,7 @@ struct TaskChatEditor: View {
         })
     }
 
-    private func memberRow(_ profile: GroupMemberProfile, member: TaskChatMember? = nil,
-                           needsCodexAccessReview: Bool = false) -> some View {
+    private func memberRow(_ profile: GroupMemberProfile, member: TaskChatMember? = nil) -> some View {
         let session = model.agents.first { $0.id == profile.id }
         let isPresented = Binding(get: { presentedProfileID == profile.id }, set: { presented in
             if presented { presentedProfileID = profile.id }
@@ -1705,8 +1703,7 @@ struct TaskChatEditor: View {
         })
         return HStack(alignment: .top, spacing: 12) {
             Toggle(isOn: membership(profile.id)) {
-                TaskChatMemberLine(profile: profile, session: session,
-                                   needsCodexAccessReview: needsCodexAccessReview)
+                TaskChatMemberLine(profile: profile, session: session)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .toggleStyle(.checkbox)
@@ -1737,7 +1734,8 @@ struct TaskChatEditor: View {
         let members = (liveRoom?.members ?? []).map { member in
             memberProfile(id: member.id, name: member.name, handle: member.handle,
                           session: model.agents.first { $0.id == member.id }, model: model,
-                          needsCodexAccessReview: selectedCodexAccessChanges.contains(member.id), group: .currentMember)
+                          needsCodexAccessReview: selectedCodexAccessChanges.contains(member.id), group: .currentMember,
+                          health: health(of: member.id))
         }
         let currentMemberIDs = Set(room?.members.map(\.id) ?? [])
         let available = model.agents
@@ -1745,6 +1743,13 @@ struct TaskChatEditor: View {
             .map { memberProfile(id: $0.id, name: $0.config.name, handle: nil, session: $0,
                                  model: model, group: .available) }
         return GroupMemberSections(currentMembers: members, available: available)
+    }
+
+    /// The record the assignment panel shows, read from this group's runs on the member's setup.
+    private func health(of memberID: UUID) -> TaskChatHealth.Status? {
+        guard let roomID = liveRoom?.id ?? room?.id,
+              let config = model.agents.first(where: { $0.id == memberID })?.config else { return nil }
+        return taskChats.health(in: roomID, memberID: memberID, setup: TaskChats.setup(of: config))
     }
 
     /// Tall enough to show every row and the footer; a long member list scrolls instead.
@@ -1779,6 +1784,15 @@ private struct TaskChatProfileDetails: View {
                         .font(.caption).foregroundStyle(.secondary)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let health = row.health {
+                        TaskChatMemberStatusCard(health: health)
+                    }
+                    if let workspace = row.workspace {
+                        field("Works in", workspace.path)
+                    }
+                    ForEach(row.details, id: \.self) { detail in
+                        Text(verbatim: detail).font(.caption).foregroundStyle(.secondary)
+                    }
                     if let summary {
                         field("Can do", summary.canDo.joined(separator: ", "))
                         field("Good at", summary.goodAt.joined(separator: ", "))
@@ -1796,7 +1810,7 @@ private struct TaskChatProfileDetails: View {
                 .padding(16)
             }
         }
-        .frame(width: 420, height: 320)
+        .frame(width: 420, height: 400)
     }
 
     private func field(_ title: LocalizedStringKey, _ value: String) -> some View {
@@ -1935,7 +1949,8 @@ private struct GroupSubscriptionLimits: ViewModifier {
 private func memberProfile(id: UUID, name: String, handle: String?, session: AgentSession?,
                            model: AppModel,
                            needsCodexAccessReview: Bool = false,
-                           group: GroupMemberProfile.Group = .currentMember) -> GroupMemberProfile {
+                           group: GroupMemberProfile.Group = .currentMember,
+                           health: TaskChatHealth.Status? = nil) -> GroupMemberProfile {
     var details: [String] = []
     if let mode = session?.config.localCodexSandboxMode { details.append(mode.title) }
     if needsCodexAccessReview {
@@ -1943,48 +1958,48 @@ private func memberProfile(id: UUID, name: String, handle: String?, session: Age
     }
     let route = session.map { model.memoryRoute(for: $0).displayName } ?? "Agent unavailable"
     return GroupMemberProfile(id: id, name: name, handle: handle, route: route,
-                              workspace: session?.config.codexWorkspaceURL, details: details, group: group)
+                              workspace: session?.config.codexWorkspaceURL, details: details, group: group,
+                              health: health)
 }
 
 private struct TaskChatMemberLine: View {
     @EnvironmentObject private var model: AppModel
     let profile: GroupMemberProfile
     let session: AgentSession?
-    var needsCodexAccessReview = false
 
     var body: some View {
-        HStack(spacing: 8) {
-            if let session {
-                AgentAvatar(config: session.config, size: 24).accessibilityHidden(true)
-            } else {
-                AgentAvatar(name: profile.name, avatarImage: nil, avatarColor: nil, size: 24).accessibilityHidden(true)
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(verbatim: session?.config.name ?? profile.name).font(.callout.weight(.medium)).lineLimit(1)
-                    if let session {
-                        AgentComputerBadge(platform: model.computerPlatform(for: session.config))
-                    }
-                    if let session, let limit = model.weeklyLimit(for: session.config) {
-                        TimelineView(.explicit([.distantPast, limit.resetsAt])) { context in
-                            if context.date < limit.resetsAt {
-                                Text("Weekly limit · \(limit.remainingPercent)% left")
-                                    .font(.caption).foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .help("Resets \(limit.resetsAt.formatted(date: .abbreviated, time: .shortened))")
-                            }
+        VStack(alignment: .leading, spacing: 3) {
+            // One row per member: the agent on the left, its setup's health on the right.
+            HStack(spacing: 8) {
+                if let session {
+                    AgentAvatar(config: session.config, size: 24).accessibilityHidden(true)
+                } else {
+                    AgentAvatar(name: profile.name, avatarImage: nil, avatarColor: nil, size: 24)
+                        .accessibilityHidden(true)
+                }
+                Text(verbatim: session?.config.name ?? profile.name).font(.callout.weight(.medium)).lineLimit(1)
+                if let session {
+                    AgentComputerBadge(platform: model.computerPlatform(for: session.config))
+                }
+                if let session, let limit = model.weeklyLimit(for: session.config) {
+                    TimelineView(.explicit([.distantPast, limit.resetsAt])) { context in
+                        if context.date < limit.resetsAt {
+                            Text("Weekly limit · \(limit.remainingPercent)% left")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .help("Resets \(limit.resetsAt.formatted(date: .abbreviated, time: .shortened))")
                         }
-                        .layoutPriority(1)
                     }
+                    .layoutPriority(1)
                 }
-                Text(verbatim: profile.routeLine)
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                if let workspace = profile.workspace {
-                    TaskChatWorkspaceLabel(folder: workspace, showsFullPath: needsCodexAccessReview)
+                Spacer(minLength: 8)
+                if let health = profile.health {
+                    TaskChatMemberStatus(health: health, showsBar: false)
                 }
-                ForEach(profile.details, id: \.self) { detail in
-                    Text(verbatim: detail).font(.caption).foregroundStyle(.secondary)
-                }
+            }
+            // A pending Codex access change stays on its own line: saving the sheet applies it.
+            ForEach(profile.details, id: \.self) { detail in
+                Text(verbatim: detail).font(.caption).foregroundStyle(.secondary)
             }
         }
     }

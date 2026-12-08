@@ -64,9 +64,17 @@ struct TaskChatRunRecord: Codable {
     let endedAt: Date
     let outcome: Outcome
     let steps: [Step]
+    /// The harness and computer the run used, so a stop is charged to the setup rather than to the
+    /// member's skills. Nil on records saved before setups were recorded.
+    let setup: String?
+    /// What the run reported when it stopped. Read by the health record, never shown as its words.
+    let failure: String?
+    /// The stop was a missing model key, which the user has to clear before anyone can run.
+    let needsOpenRouterKey: Bool?
 
     init(messageID: UUID, memberID: UUID, handle: String, originalUserMessageID: UUID, requestMessageID: UUID,
-         startedAt: Date, endedAt: Date, outcome: Outcome, items: [ChatItem]) {
+         startedAt: Date, endedAt: Date, outcome: Outcome, items: [ChatItem],
+         setup: String? = nil, failure: String? = nil, needsOpenRouterKey: Bool? = nil) {
         self.messageID = messageID
         self.memberID = memberID
         self.handle = handle
@@ -75,7 +83,18 @@ struct TaskChatRunRecord: Codable {
         self.startedAt = startedAt
         self.endedAt = endedAt
         self.outcome = outcome
+        self.setup = setup
+        self.failure = failure
+        self.needsOpenRouterKey = needsOpenRouterKey
         steps = Array(items.reversed().lazy.compactMap(Step.init).prefix(Self.retainedSteps).reversed())
+    }
+
+    /// The same run, as the health record reads it.
+    var healthSample: TaskChatHealth.Sample {
+        TaskChatHealth.Sample(memberID: memberID, setup: setup,
+                              outcome: TaskChatHealth.Outcome(rawValue: outcome.rawValue) ?? .failed,
+                              failure: failure, needsOpenRouterKey: needsOpenRouterKey == true,
+                              endedAt: endedAt)
     }
 
     var digest: String {

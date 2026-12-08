@@ -92,13 +92,16 @@ struct GroupMemberListTests {
         #expect(GroupMemberSheetLayout.sheetHeight(for: sections) == GroupMemberSheetLayout.minimumHeight)
     }
 
-    @Test func theWorkspaceLineCountsTowardTheRowHeight() {
+    @Test func theRowStaysOneLineAndTheWorkspaceMovesToTheProfile() {
         let folder = URL(fileURLWithPath: "/Users/ang/work/agent-s")
-        let without = GroupMemberProfile(id: codex, name: "codex local", route: "This Mac", group: .currentMember)
+        let plain = GroupMemberProfile(id: codex, name: "codex local", route: "This Mac", group: .currentMember)
+        // The workspace and the setup's health share the member's row instead of adding lines to it.
         let with = GroupMemberProfile(id: codex, name: "codex local", route: "This Mac",
                                       workspace: folder, group: .currentMember)
-        #expect(GroupMemberSheetLayout.rowHeight(with) - GroupMemberSheetLayout.rowHeight(without)
-                == GroupMemberSheetLayout.detailLineHeight)
+        #expect(GroupMemberSheetLayout.rowHeight(with) == GroupMemberSheetLayout.rowHeight(plain))
+        let health = GroupMemberProfile(id: codex, name: "codex local", route: "This Mac", group: .currentMember,
+                                        health: TaskChatHealth.Status(completed: 3, failed: 1))
+        #expect(GroupMemberSheetLayout.rowHeight(health) == GroupMemberSheetLayout.rowHeight(plain))
     }
 
     @Test func detailLinesAddHeight() {
