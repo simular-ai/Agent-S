@@ -307,24 +307,16 @@ struct TaskChatView: View {
             .accessibilityLabel("Group members")
             .accessibilityValue(memberCount == 1 ? "1 member" : "\(memberCount) members")
             .help("Manage group members")
-            Button { editing = .assignmentMemory(room.id) } label: {
-                headerControl("brain")
-            }
-            .buttonStyle(.plain)
-            .modifier(ChatButtonHover())
-            .fixedSize()
-            .accessibilityLabel("Assignment memory")
-            .help("Review assignment memory")
 
         }
         .fixedSize()
     }
 
-    private func headerControl(_ symbol: String, active: Bool = false) -> some View {
+    private func headerControl(_ symbol: String) -> some View {
         Image(systemName: symbol)
             .font(.callout.weight(.medium))
             .padding(.horizontal, 11).padding(.vertical, 7)
-            .background(active ? Theme.bubble.opacity(2) : Theme.card, in: Capsule())
+            .background(Theme.card, in: Capsule())
             .overlay { Capsule().strokeBorder(Theme.hairline).allowsHitTesting(false) }
             .contentShape(Capsule())
     }
@@ -1357,13 +1349,11 @@ private struct TaskChatLiveRun: View {
 private enum TaskChatEditSheet: Identifiable {
     case rename(TaskChatRoom)
     case members(TaskChatRoom)
-    case assignmentMemory(UUID)
     case assignmentCorrection(UUID, UUID)
 
     var id: UUID {
         switch self {
         case let .rename(room), let .members(room): room.id
-        case let .assignmentMemory(roomID): roomID
         case let .assignmentCorrection(_, messageID): messageID
         }
     }
@@ -1372,7 +1362,6 @@ private enum TaskChatEditSheet: Identifiable {
         switch self {
         case let .rename(room): TaskChatRenameSheet(room: room)
         case let .members(room): TaskChatEditor(room: room)
-        case let .assignmentMemory(roomID): TaskChatAssignmentMemorySheet(roomID: roomID)
         case let .assignmentCorrection(roomID, messageID):
             TaskChatAssignmentCorrectionSheet(roomID: roomID, messageID: messageID)
         }
@@ -1438,97 +1427,6 @@ private struct TaskChatAssignmentCorrectionSheet: View {
     }
 }
 
-private struct TaskChatAssignmentMemorySheet: View {
-    @EnvironmentObject private var taskChats: TaskChats
-    @Environment(\.dismiss) private var dismiss
-    @State private var confirmClear = false
-    @State private var failure: String?
-    let roomID: UUID
-
-    var body: some View {
-        let room = taskChats.rooms.first { $0.id == roomID }
-        let lessons = room?.assignmentMemory ?? []
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Assignment memory").font(.headline)
-            if lessons.isEmpty {
-                Text("Agent S remembers clear agent matches after a reply finishes. You can change or remove them here.")
-                    .foregroundStyle(.secondary)
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 12) {
-                        ForEach(lessons.reversed()) { lesson in
-                            let candidates = if let room, let message = room.messages.first(where: { $0.id == lesson.id }) {
-                                taskChats.assignmentCandidates(for: message, in: room)
-                            } else {
-                                [TaskChatMember]()
-                            }
-                            let member = room?.members.first { $0.id == lesson.preferredResponderID }
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack {
-                                    Menu {
-                                        ForEach(candidates) { candidate in
-                                            Button {
-                                                let saved = taskChats.rememberAssignment(for: lesson.id,
-                                                    responderID: candidate.id, in: roomID)
-                                                failure = saved ? nil : taskChats.error ?? "Couldn’t save the assignment."
-                                            } label: {
-                                                if candidate.id == lesson.preferredResponderID {
-                                                    Label(candidate.name, systemImage: "checkmark")
-                                                } else {
-                                                    Text(verbatim: candidate.name)
-                                                }
-                                            }
-                                        }
-                                    } label: {
-                                        Text(verbatim: member.map { "\($0.name) (@\($0.handle))" } ?? "Unavailable agent")
-                                    }
-                                    .fixedSize()
-                                    .disabled(candidates.isEmpty)
-                                    Spacer()
-                                    Button("Remove", role: .destructive) {
-                                        let removed = taskChats.removeAssignment(lesson.id, in: roomID)
-                                        failure = removed ? nil : taskChats.error ?? "Couldn’t remove the assignment."
-                                    }
-                                }
-                                Text(verbatim: lesson.request).foregroundStyle(.secondary)
-                                    .textSelection(.enabled)
-                                if lesson.automaticallyLearned == true {
-                                    Text("Learned automatically").font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(maxHeight: 260)
-            }
-            if let failure {
-                Text(verbatim: failure).font(.caption).foregroundStyle(.red)
-            }
-            HStack {
-                Button("Clear Memory…") { confirmClear = true }
-                    .disabled(lessons.isEmpty)
-                Spacer()
-                Button("Done") { dismiss() }
-                    .keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding(16)
-        .frame(width: 440)
-        .alert("Clear assignment memory?", isPresented: $confirmClear) {
-            Button("Cancel", role: .cancel) {}
-            Button("Clear", role: .destructive) {
-                if !taskChats.clearAssignmentMemory(in: roomID) {
-                    failure = taskChats.error ?? "Couldn’t clear assignment memory."
-                } else {
-                    failure = nil
-                }
-            }
-        } message: {
-            Text("This removes all saved assignment preferences for this group.")
-        }
-    }
-}
 
 private struct TaskChatRenameSheet: View {
     @EnvironmentObject private var taskChats: TaskChats
