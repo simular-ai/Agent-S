@@ -6,9 +6,12 @@ import Foundation
 public enum MacAgent {
     public static let mcpCommandTool = "mcp__agent_s__mac_command"
 
-    public static func instructions(macToolPath: String) -> String {
+    /// The rules, and — when the caller has one — the card describing the project this agent is
+    /// working in. The card travels in the prompt because Claude Code and the DeepSeek harness don't
+    /// read `AGENTS.md` from their folder, and because Claude Code's folder is `$HOME` on some routes.
+    public static func instructions(macToolPath: String, projectCard: WorkspaceCard? = nil) -> String {
         let shellTool = mcpCommandTool
-        return """
+        let base = """
         You are Sai. You work on this person's own Mac: its apps, its Terminal and its files. \
         Every action you take waits for the person to approve it, so do one clear step at a time \
         and say in a few words what each step is for. They may deny a step; then ask what they \
@@ -35,6 +38,8 @@ public enum MacAgent {
         - Never claim something worked without checking it (tree or screenshot).
         - When done, say briefly what you did and what you found.
         """
+        guard let projectCard else { return base }
+        return base + "\n\n" + projectCard.promptSection
     }
 
     /// Recognizes a direct invocation of Agent S's Mac UI tool for the activity panel.
@@ -269,9 +274,13 @@ public struct MacClaudeCommand: Equatable, Sendable {
     public var baseURL: String
     public var macToolPath: String
     public var modelLimits: ModelTokenLimits?
+    /// The project this agent is working in, passed through the prompt: the folder Claude Code
+    /// starts in is not always the folder the app prepared.
+    public var projectCard: WorkspaceCard?
 
     public init(prompt: String, resume: String?, model: String, provider: ModelProvider, apiKey: String,
-                baseURL: String, macToolPath: String, modelLimits: ModelTokenLimits? = nil) {
+                baseURL: String, macToolPath: String, modelLimits: ModelTokenLimits? = nil,
+                projectCard: WorkspaceCard? = nil) {
         self.prompt = prompt
         self.resume = resume
         self.model = model
@@ -280,6 +289,7 @@ public struct MacClaudeCommand: Equatable, Sendable {
         self.baseURL = baseURL
         self.macToolPath = macToolPath
         self.modelLimits = modelLimits
+        self.projectCard = projectCard
     }
 
     public func arguments(mcpConfig: String, streamInput: Bool = false) -> [String] {
@@ -293,7 +303,7 @@ public struct MacClaudeCommand: Equatable, Sendable {
             "--disable-slash-commands",
             "--permission-mode", "dontAsk",
             "--no-chrome",
-            "--system-prompt", MacAgent.instructions(macToolPath: macToolPath),
+            "--system-prompt", MacAgent.instructions(macToolPath: macToolPath, projectCard: projectCard),
         ]
         if usesAccount { args += ["--settings", ModelProvider.claudeAccountSettings] }
         if let resume { args += ["--resume", resume] }

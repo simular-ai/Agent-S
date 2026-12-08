@@ -8,12 +8,15 @@ Latest attachment regression: [a remembered copy was used without asking the com
 
 Latest group chat regression: [the newest upload won a race against the quoted lineage](docs/lessons/group-chat.md#2026-12-08--the-newest-upload-won-a-race-against-the-quoted-lineage).
 
+Latest workspace-instructions regression: [every working folder was described as Agent S](docs/lessons/workspace.md#2026-12-08--every-working-folder-was-described-as-agent-s).
+
 Latest process mistake: [the fixture performed the production steps itself](docs/lessons/process.md#2026-12-08--the-fixture-performed-the-production-steps-itself).
 
 | Area | Read when touching these paths or behaviors |
 | --- | --- |
 | [Attachments and staging](docs/lessons/macos-attachments.md) | `AgentS/Agent/ChatAttachments.swift`, `AgentSession.turnAttachments` / `stagedAttachmentPaths`, the guest staging and sweep commands, the Files panel; attaching files, follow-up turns, relaunch, room deletion, retention. |
 | [Group chat state](docs/lessons/group-chat.md) | `AgentS/Agent/TaskChats.swift`, `AgentSCore/TaskChat.swift`, `AgentSCore/TaskChatResponder.swift`, `UI/TaskChatTranscriptScroll.swift`, `UI/ChatView.swift`; per-reply sessions, transcript order, assignment lessons, task records, the responder picker. |
+| [Workspace instructions](docs/lessons/workspace.md) | `AgentSCore/WorkspaceCard.swift`, `AgentSCore/MacAgent.swift`, the `AGENTS.md` migration in `AgentSCore/GuestTools.swift`, `CodexAccountTurn.run`, `DeepSeekRuntime`, `AgentSession.startClaudeInApp`; what an agent is told about its folder, what is written into it, and which harness reads it. |
 | [Process](docs/lessons/process.md) | Anything about how a change is verified, reviewed and merged here. Read it before opening a PR. |
 
 Paths are relative to `app/macos/` unless stated otherwise. They are discovery hints, not exclusive

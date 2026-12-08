@@ -1308,6 +1308,11 @@ final class AgentSession: ObservableObject, Identifiable {
         let legacyResume = usesAccount ? accountSessions[.claudeAccount] : sessions[.claudeCode]
         allowRestOfTurn = false
         let folder = dataFolder.appendingPathComponent("mac-agents/\(config.id.uuidString)", isDirectory: true)
+        // Claude Code reads no `AGENTS.md` and, on the local-model route, starts in `$HOME` rather than
+        // in this folder — so the card describing this folder travels in its system prompt instead.
+        if config.computer == nil {
+            command.projectCard = WorkspaceCard.discover(in: folder.appendingPathComponent("work", isDirectory: true))
+        }
         runClaudeInApp(prompt, claude: claude, folder: folder, provider: command.provider,
                        accountProfile: usesAccount ? ClaudeAccount.profile(in: dataFolder) : nil,
                        workingDirectory: usesAccount ? nil : FileManager.default.homeDirectoryForCurrentUser,
@@ -1633,7 +1638,6 @@ final class AgentSession: ObservableObject, Identifiable {
         let work = folder.appendingPathComponent("work", isDirectory: true)
         do {
             for dir in [configDir, work] { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
-            if config.computer == nil { WorkspaceCard.installThisMacProjectCard(in: work) }
             let images = try attachments?.claudeImages() ?? []
             let input = images.isEmpty ? nil : try ClaudePromptImage.streamMessage(prompt: prompt, images: images)
             let (arguments, environment) = try prepare(configDir, prompt, resume, modelLimits, boxToken, input != nil)
