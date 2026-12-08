@@ -1633,6 +1633,7 @@ final class AgentSession: ObservableObject, Identifiable {
         let work = folder.appendingPathComponent("work", isDirectory: true)
         do {
             for dir in [configDir, work] { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
+            if config.computer == nil { WorkspaceCard.installThisMacProjectCard(in: work) }
             let images = try attachments?.claudeImages() ?? []
             let input = images.isEmpty ? nil : try ClaudePromptImage.streamMessage(prompt: prompt, images: images)
             let (arguments, environment) = try prepare(configDir, prompt, resume, modelLimits, boxToken, input != nil)

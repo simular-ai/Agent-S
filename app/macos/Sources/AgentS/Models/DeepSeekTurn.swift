@@ -276,6 +276,7 @@ final class DeepSeekRuntime {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
         }
+        if configuration.target == .mac { WorkspaceCard.installThisMacProjectCard(in: work) }
     }
 
     private func start() async throws {
