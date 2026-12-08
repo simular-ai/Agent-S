@@ -258,6 +258,13 @@ that on This Mac it asks before an action such as opening an app.
   still get the work. Stop the same member twice and the wait should grow; let it run out and
   the row should return to **Ready**. A member that has never run should read **Untested**
   and should not be held back.
+- Close the right sidebar. The conversation header should offer one round **Computer**
+  button, not one per panel. Open it: the panel's header should show **Computer**,
+  **Tasks** and, in a group, **Memory** as tabs, with the close button last, all against
+  the panel's right edge. Hovering the close button should tint it like a tab, and
+  clicking it should collapse the panel. **Memory** should list the group's remembered
+  assignments and still change or clear them; a single agent's panel should have no
+  **Memory** tab.
 
 ### Regression checks for Box sign-in
 

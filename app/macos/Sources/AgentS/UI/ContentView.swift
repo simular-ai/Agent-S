@@ -2,8 +2,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 import AgentSCore
 
-/// One window: conversations on the left, the chat in the middle, and the computer's screen in a
-/// sidebar on the right for the computer and tasks. Setup lives in a settings sheet.
+/// One window: conversations on the left, the chat in the middle, and a sidebar on the right
+/// for the computer, a group's tasks and its assignment memory. Setup lives in a settings sheet.
 struct ContentView: View {
     @EnvironmentObject private var model: AppModel
     @AppStorage("openAgentComputerPanels") private var agentSidebars = ChatSidebarPreferences()
@@ -105,8 +105,9 @@ private struct ConversationWorkspace: View {
         }
     }
 
-    private func sidebarControls(_ selection: ChatSidebarTab?, group: Bool) -> ChatSidebarControls {
-        ChatSidebarControls(selection: selection, group: group,
+    private func sidebarControls(_ selection: ChatSidebarTab?, group: Bool,
+                                 tabs: [ChatSidebarTab] = ChatSidebarTab.allCases) -> ChatSidebarControls {
+        ChatSidebarControls(selection: selection, group: group, tabs: tabs,
             select: { tab in
                 if group { selectGroupTab(tab) }
                 else { selectAgentTab(tab) }
@@ -199,7 +200,8 @@ private struct ConversationWorkspace: View {
             HSplitView {
                 // Split panes host their own views and reapply the window's title bar inset.
                 ZStack {
-                    ChatView(sidebarControls: sidebarControls(nil, group: false), showsSidebar: agentTab != nil,
+                    ChatView(sidebarControls: sidebarControls(nil, group: false, tabs: ChatSidebarTab.headerTabs),
+                             showsSidebar: agentTab != nil,
                              selectedTask: $selectedIndividualTask, newTask: $newIndividualTask,
                              showTasks: { selectAgentTab(.tasks) })
                         .opacity(showsAgentChat ? 1 : 0)
@@ -209,7 +211,8 @@ private struct ConversationWorkspace: View {
                     if showsBoxSetup {
                         BoxAgentSetupView()
                     }
-                    TaskChatView(sidebarControls: sidebarControls(nil, group: true), showsSidebar: groupTab != nil,
+                    TaskChatView(sidebarControls: sidebarControls(nil, group: true, tabs: ChatSidebarTab.headerTabs),
+                                 showsSidebar: groupTab != nil,
                                  selectedTask: $selectedGroupTask, sourceMessage: $groupSourceMessage,
                                  newTask: $newGroupTask, showTasks: { selectGroupTab(.tasks) })
                         .opacity(showsTask ? 1 : 0)
@@ -223,10 +226,14 @@ private struct ConversationWorkspace: View {
                 // Its height must stay flexible so the empty pane doesn't constrain the chat.
                 ZStack {
                     if let selection, taskRoom == nil {
-                        rightSidebar(selection) {
+                        rightSidebar(selection, tabs: groupRoom == nil ? ChatSidebarTab.agentTabs
+                                                                       : ChatSidebarTab.groupTabs) {
                             if showsAgentComputer {
                                 ComputerPanel(showSettings: $showSettings, maximized: $maximized,
                                               takeOver: $takeOverSandbox)
+                            } else if let room = groupRoom, selection == .memory {
+                                TaskChatAssignmentMemory(roomID: room.id)
+                                    .id(room.id)
                             } else if let room = groupRoom {
                                 GroupChatTasksSidebar(room: room, selectedTask: $selectedGroupTask,
                                     revealSource: { groupSourceMessage = $0 },
@@ -255,7 +262,7 @@ private struct ConversationWorkspace: View {
         .overlay(alignment: .trailing) {
             if let taskRoom {
                 // Keep the native divider in place and resize the same live computer panel.
-                rightSidebar(.computer, showsHeader: !taskScreenIsExpanded) {
+                rightSidebar(.computer, tabs: ChatSidebarTab.groupTabs, showsHeader: !taskScreenIsExpanded) {
                     TaskComputerPanel(room: taskRoom, expandedComputer: $expandedTaskComputer)
                         .id(taskRoom.id)
                 }
@@ -268,18 +275,21 @@ private struct ConversationWorkspace: View {
     }
 
     private func rightSidebar<Content: View>(
-        _ selection: ChatSidebarTab, showsHeader: Bool = true, @ViewBuilder content: () -> Content
+        _ selection: ChatSidebarTab, tabs: [ChatSidebarTab], showsHeader: Bool = true,
+        @ViewBuilder content: () -> Content
     ) -> some View {
         VStack(spacing: 0) {
             if showsHeader {
-                HStack {
-                    sidebarControls(selection, group: showsTask)
+                HStack(spacing: 8) {
+                    // The tabs and the close button share the panel's trailing edge, so the
+                    // controls stay in one place however wide the panel gets.
                     Spacer(minLength: 8)
-                    CircleButton(systemImage: "sidebar.right", help: "Close right sidebar") {
+                    sidebarControls(selection, group: showsTask, tabs: tabs)
+                    CircleButton(systemImage: "sidebar.right", help: "Hide sidebar") {
                         if showsTask { selectGroupTab(nil) }
                         else { selectAgentTab(nil) }
                     }
-                    .accessibilityLabel("Close right sidebar")
+                    .accessibilityLabel("Hide sidebar")
                 }
                 .padding(.horizontal, 12)
                 .frame(height: Theme.titleBarHeight)
@@ -379,20 +389,39 @@ struct SaiAvatar: View {
 enum ChatSidebarTab: String, CaseIterable {
     case computer = "Computer"
     case tasks = "Tasks"
+    case memory = "Memory"
 
-    var symbol: String { self == .computer ? "display" : "checklist" }
+    var symbol: String {
+        switch self {
+        case .computer: return "display"
+        case .tasks: return "checklist"
+        case .memory: return "brain"
+        }
+    }
+
+    /// What the conversation header offers: the computer is the one panel you reach for while
+    /// reading, so the rest moved into the panel's own header.
+    static let headerTabs: [ChatSidebarTab] = [.computer]
+    /// The panel's tabs for one conversation. Assignment memory belongs to a group, not to a
+    /// single agent.
+    static let agentTabs: [ChatSidebarTab] = [.computer, .tasks]
+    static let groupTabs: [ChatSidebarTab] = [.computer, .tasks, .memory]
 }
 
-/// Both buttons move together between the conversation header and the sidebar.
+/// The conversation header keeps one button; the sidebar's own header carries every tab it can
+/// show, so the panel is the only place that navigates panels.
 struct ChatSidebarControls: View {
     @EnvironmentObject private var model: AppModel
     let selection: ChatSidebarTab?
     let group: Bool
+    /// The conversation header offers only the Computer button; the panel's own header offers
+    /// every tab it can show.
+    var tabs: [ChatSidebarTab] = ChatSidebarTab.allCases
     let select: (ChatSidebarTab) -> Void
 
     var body: some View {
         HStack(spacing: 6) {
-            ForEach(ChatSidebarTab.allCases, id: \.self) { tab in
+            ForEach(tabs, id: \.self) { tab in
                 Button { select(tab) } label: {
                     Image(systemName: tab.symbol)
                         .font(.system(size: 15, weight: .medium))
@@ -468,8 +497,10 @@ struct CircleButton: View {
                 .frame(width: 34, height: 34)
                 .background(Circle().fill(filled ? Theme.accent : Theme.card))
                 .overlay(Circle().stroke(filled ? Color.clear : Theme.hairline))
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .modifier(ChatButtonHover())
         .help(help)
     }
 }
