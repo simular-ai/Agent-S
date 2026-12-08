@@ -190,3 +190,59 @@ inventory could not be taken and an empty array means nothing is referenced and 
 **Check.** `SandboxAttachmentPathTests.anEmptyKeepListStillSweepsTheManagedRoot`,
 `theGeneratedSweepRemovesAnOldBatchWhenNoChatPointsAtIt` and
 `theGeneratedSweepLeavesTheManagedRootAloneWhenTheListIsUnknown` run the generated script in `/bin/sh`.
+
+## 2026-12-08 — a remembered copy was used without asking the computer
+
+**Symptom.** After a guest folder disappeared, every later turn kept naming a file that was not
+there, and the room could never stage its own surviving copy again.
+
+**Cause.** `TaskChats` treated a hit in `stagedAttachments` as proof: it restored the paths and set
+`attachments = nil`, which is the only thing that makes `AgentSession` stage. The room's metadata
+outlives the guest folder, and the guest can lose a batch independently of the room, so the cache was
+being trusted as a fact about a computer it had never asked.
+
+**Cost.** A reply that names a missing file, which reads to the user as the agent ignoring the
+attachment, and no way to recover without a new upload.
+
+**Rule.** Validate at the destination. A remembered guest path is a claim to check, not a fact: run
+`ChatAttachments.guestPathsExist` before reusing it, and keep the room's own batch
+(`AgentSession.rememberedAttachmentSource`) so a lost copy can be staged again. When neither exists,
+clear the paths and tell the user to attach the files again instead of naming them.
+
+**Check.** `SandboxAttachmentPathTests.theGuestPathCheckOnlyPassesWhenEveryFileIsStillThere` runs the
+generated command in `/bin/sh` against a real file and a missing one.
+`TaskChatsTests.aRememberedCopyKeepsTheRoomsFilesAvailableForRestaging` asserts the follow-up reuses
+the copy and still carries the room's batch as a fallback.
+
+## 2026-12-08 — copies saved by an earlier build were unreachable
+
+**Symptom.** A room upgraded from an earlier build lost access to files that were still on disk.
+
+**Cause.** Resolution went only through `TaskChatRoom.sourceAttachments`, a dictionary added in this
+PR. Rooms written before it decode with `nil`, so every reply resolved to nothing even though
+`TaskChatMessage.attachmentBatchID`, `attachmentNames` and `savedAttachment(for:at:in:)` could still
+locate the copies.
+
+**Rule.** When a lookup moves to a new structure, keep a recovery path for data the old one left
+behind, and verify it against the disk rather than assuming. A message that names files nobody can
+find must say so — "attach them again" — instead of failing silently.
+
+**Check.** `TaskChatsTests.filesSavedByAnEarlierBuildAreRecoveredForAFollowUp` strips
+`sourceAttachments` and `attachmentSourceMessageID` from the store, reloads, and reads the file.
+
+## 2026-12-08 — two replies staged the same upload because neither waited for the other
+
+**Symptom.** Two members on the same computer copied the same files twice.
+
+**Cause.** The staged copy was recorded at staging time, but two replies that launched before either
+transfer returned both read an empty cache and both created a guest batch. Recording earlier does not
+help when the second reader arrives before the first write.
+
+**Rule.** Share the transfer while it is in flight, not only after it lands. Reserve the staging key
+(`TaskChats.stagingInFlight`) before launching, let the second reply wait in the queue, and release
+the reservation on record, on turn end, and on any path that skips or defers the reply — otherwise a
+failed turn leaves the next reply waiting forever.
+
+**Check.** `TaskChatsTests.aSecondReplyWaitsForTheTransferThatIsAlreadyInFlight` launches the first
+reply, finishes no transfer, and asserts a second advance started exactly one transfer before the
+copy existed and reused it after.

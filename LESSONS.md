@@ -4,11 +4,11 @@ Start here before changing code. Choose the topic matching the code **and the be
 change, read its entries, and follow their rules and checks. Cross-area work needs every affected
 topic; do not load all of them into context by default.
 
-Latest attachment regression: [the room's copy was deleted at the end of the turn](docs/lessons/macos-attachments.md#2026-12-08--the-rooms-copy-was-deleted-at-the-end-of-the-turn-that-used-it).
+Latest attachment regression: [a remembered copy was used without asking the computer](docs/lessons/macos-attachments.md#2026-12-08--a-remembered-copy-was-used-without-asking-the-computer).
 
-Latest group chat regression: [the newest attachment was handed to a follow-up about an older one](docs/lessons/group-chat.md#2026-12-08--the-newest-attachment-was-handed-to-a-follow-up-about-an-older-one).
+Latest group chat regression: [the newest upload won a race against the quoted lineage](docs/lessons/group-chat.md#2026-12-08--the-newest-upload-won-a-race-against-the-quoted-lineage).
 
-Latest process mistake: [the tests stopped before the turn ran](docs/lessons/process.md#2026-12-08--the-tests-stopped-before-the-turn-ran).
+Latest process mistake: [the fixture performed the production steps itself](docs/lessons/process.md#2026-12-08--the-fixture-performed-the-production-steps-itself).
 
 | Area | Read when touching these paths or behaviors |
 | --- | --- |

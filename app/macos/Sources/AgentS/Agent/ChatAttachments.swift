@@ -90,6 +90,25 @@ extension ChatAttachments {
         let paths: [String]
     }
 
+    /// Whether every one of these paths is still a regular file on the agent's computer. A copy this
+    /// Mac remembers is only worth reusing once the computer confirms it is still there, because a
+    /// guest folder can disappear without the room that points at it ever knowing.
+    static func guestPathsExist(_ paths: [String], shell: GuestShell, ip: String) async throws -> Bool {
+        guard let command = guestPathCheckCommand(paths) else { return true }
+        let output = try await shell.run(command, on: ip, timeout: 20)
+        return output.contains(guestPathCheckMarker)
+    }
+
+    static let guestPathCheckMarker = "agent-s-present"
+
+    /// The command that answers "are all of these still files here". Every path is quoted, and the
+    /// marker is only printed when the whole chain succeeds, so one missing file fails the check.
+    static func guestPathCheckCommand(_ paths: [String]) -> String? {
+        guard !paths.isEmpty else { return nil }
+        let tests = paths.map { "test -f \(quote($0))" }.joined(separator: " && ")
+        return "\(tests) && echo \(guestPathCheckMarker)"
+    }
+
     /// `keeping` lists the batches a chat can still point at. Their folders are never swept, so a
     /// long conversation keeps its files; everything else that no chat references is removed once it
     /// is a day old. An empty list is authoritative — it means no chat points at anything, so every

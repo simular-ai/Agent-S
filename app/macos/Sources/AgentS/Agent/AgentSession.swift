@@ -423,6 +423,10 @@ final class AgentSession: ObservableObject, Identifiable {
     /// Batch folders every chat still points at, so the sweep on the guest keeps them. Nil means the
     /// inventory could not be taken, which is different from an authoritative empty list.
     var guestAttachmentBatchesInUse: [UUID]?
+    /// The room's own copies, kept as a fallback for a remembered copy the agent's computer no longer
+    /// has. Set by the room when it restores remembered paths, so a lost folder can be staged again
+    /// instead of the prompt naming a file that is gone.
+    var rememberedAttachmentSource: ChatAttachments?
     /// Called as soon as this turn's files are staged, so a room can record the copy while the turn
     /// is still running and a second reply on the same computer reuses it. The flag says whether the
     /// paths are on this Mac; a room only records copies made on another computer.
@@ -636,6 +640,24 @@ final class AgentSession: ObservableObject, Identifiable {
         stagedAttachmentPaths = ChatAttachments.retaining(paths, in: [])
         stagedAttachmentsAreLocal = isLocal
         stagedAttachmentBatchIDs = isLocal ? [] : ChatAttachments.retaining(batchIDs, in: [])
+    }
+
+    /// The files this turn should have on the agent's computer. A copy the room remembers is used
+    /// only once that computer confirms it still has it; otherwise the room's own copy is staged
+    /// again, because a guest folder can disappear without the room that points at it ever knowing.
+    private func attachmentsToStage(shell: GuestShell, ip: String) async throws -> ChatAttachments? {
+        if let turnAttachments { return turnAttachments }
+        guard !stagedAttachmentPaths.isEmpty, !stagedAttachmentsAreLocal else { return nil }
+        if try await ChatAttachments.guestPathsExist(stagedAttachmentPaths, shell: shell, ip: ip) { return nil }
+        // The remembered copy is gone, so stop naming it and stage the room's own files instead.
+        stagedAttachmentPaths = []
+        stagedAttachmentBatchIDs = []
+        let source = rememberedAttachmentSource
+        rememberedAttachmentSource = nil
+        if source == nil {
+            notice("The files from earlier in this conversation are no longer on \(config.taskComputerName). Attach them again to share them.", isError: true)
+        }
+        return source
     }
 
     func withChatAttachments(_ attachments: ChatAttachments, send: () -> Bool) -> Bool {
@@ -1087,9 +1109,10 @@ final class AgentSession: ObservableObject, Identifiable {
             let paths: [String]
             let guestImages: [DeepSeekGuestImage]
             do {
-                let images = acceptsImages ? try turnAttachments?.deepSeekImages() ?? [] : []
-                let staged = try await turnAttachments?.copyToSandbox(shell: shell, ip: ip,
-                                                                     keeping: guestAttachmentBatchesInUse)
+                let batch = try await attachmentsToStage(shell: shell, ip: ip)
+                let images = acceptsImages ? try batch?.deepSeekImages() ?? [] : []
+                let staged = try await batch?.copyToSandbox(shell: shell, ip: ip,
+                                                            keeping: guestAttachmentBatchesInUse)
                 paths = staged?.paths ?? []
                 if let staged {
                     stagedAttachmentBatchIDs = ChatAttachments.retaining([staged.id], in: stagedAttachmentBatchIDs)

@@ -59,3 +59,28 @@ the only way production reaches the room, invoke that callback in the test — a
 `reusingInPlace()`, `discard()`, rebuilds `TaskChats` from the same folder, and asserts the file can
 still be read. `twoMembersOnTheSameComputerStageTheFilesOnce` counts staging operations rather than
 asserting that a path was passed.
+
+## 2026-12-08 — the fixture performed the production steps itself
+
+**Symptom.** A review round passed 38 focused tests and still shipped three defects: a This Mac
+follow-up that named a file the turn had already deleted, a second member that copied the same
+upload twice, and a cached copy trusted after the guest lost it.
+
+**Cause.** Two fixtures stood in for production instead of driving it. The This Mac test called
+`ChatAttachments.reusingInPlace()` and `discard()` itself and never invoked `finalizeTurn` or a
+harness dispatch, so it proved the room chose the right batch and nothing about what survives a real
+turn. The concurrent test completed staging synchronously *inside* the launch closure, so the second
+launch always saw a finished transfer; the case where both launches happen before either transfer
+returns was never executed.
+
+**Cost.** A third review round, and two of the five findings were about behaviour the tests were
+supposed to cover.
+
+**Rule.** A stand-in may not perform a step the production path performs. If the room only learns
+something through a callback, call that callback. If the bug is about two things happening at once,
+hold the first one open — a synchronous stand-in cannot represent an in-flight operation.
+
+**Check.** `TaskChatsTests.aFollowUpStillWorksAfterTheTurnEndsThroughItsOwnCallback` ends the turn
+through `session.onTurnEnded` and reloads from disk. `aSecondReplyWaitsForTheTransferThatIsAlreadyInFlight`
+launches the first reply, leaves its transfer unfinished, and asserts only one transfer started.
+Neither test performs the cleanup or the staging itself.

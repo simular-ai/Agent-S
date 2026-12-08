@@ -162,3 +162,40 @@ staged path it cannot name.
 
 **Check.** `TaskChatsTests.aSaiFollowUpGetsTheRoomsFiles` expects two uploads — the attachment turn
 and the follow-up.
+
+## 2026-12-08 — the newest upload won a race against the quoted lineage
+
+**Symptom.** A reply that quoted an older message about one set of files was handed a newer upload
+instead, and every handoff on that round got the same wrong files.
+
+**Cause.** `TaskChats.sourceMessageID` put four starting points in one first-in-first-out queue: the
+message itself, the round's original, the quoted parent, and the upload immediately before the
+message. `.followUp` parents were appended to the *back* of that queue, so the implicit
+previous-upload candidate was dequeued before the quoted message's own lineage was expanded. Ordering
+by insertion, rather than by how explicit the link is, is what inverted it.
+
+**Cost.** Two review rounds; the first fix added the persisted source and still resolved in the wrong
+order.
+
+**Rule.** Expand stated lineage — the message, the round's original, the quoted parent, and the
+transitive `.followUp` chain — completely before considering anything implicit. Resolve once, when the
+user sends, and store the answer on the message (`TaskChatMessage.attachmentSourceMessageID`), because
+a reply that starts later resolves against a room that has moved on.
+
+**Check.** `TaskChatsTests.aQuotedReplyAboutAnOlderUploadGetsThatUploadNotTheNewestOne` attaches A,
+replies about A, uploads B, then quotes the reply and expects A.
+
+## 2026-12-08 — a source was forgotten while messages still pointed at it
+
+**Symptom.** With 13 uploads in a room, a reply that was still waiting lost its files, and quoting an
+older message no longer resolved to the copy that was still on disk.
+
+**Cause.** `TaskChats.send` pruned `sourceAttachments` to the newest 12 whenever a 13th arrived. Age is
+not a reason to forget: a queued reply can name an old upload, and any message still on screen can be
+quoted.
+
+**Rule.** Keep a source while a message in the room still points at it. What bounds the data is the
+guest sweep, which only removes batches no chat references — not a count in the room.
+
+**Check.** `TaskChatsTests.anUploadStaysResolvableAfterManyNewerOnes` sends 13 uploads and expects the
+first one to still resolve.

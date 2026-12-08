@@ -570,6 +570,231 @@ struct TaskChatsTests {
         #expect(TaskChats.stagedForRestore(nil, sourceBatchID: source, destination: "localVM") == nil)
     }
 
+    @Test func aQuotedReplyAboutAnOlderUploadGetsThatUploadNotTheNewestOne() throws {
+        let roomID = UUID()
+        let files = try makeFixture([roomID])
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+        let notes = files.root.appendingPathComponent("notes.txt")
+        let report = files.root.appendingPathComponent("report.pdf")
+        try Data("Notes".utf8).write(to: notes)
+        try Data("Report".utf8).write(to: report)
+
+        try #require(chats.send("@test-agent Review the notes", to: roomID, attachmentURLs: [notes]))
+        let notesMessage = try #require(chats.rooms.first?.messages.last?.id)
+        // A reply about the notes that carries no files of its own.
+        try #require(chats.send("@test-agent Run the notes file", to: roomID, replyTo: notesMessage))
+        let aboutNotes = try #require(chats.rooms.first?.messages.last?.id)
+        // A newer upload arrives before that reply is quoted.
+        try #require(chats.send("@test-agent Review the report", to: roomID, attachmentURLs: [report]))
+        let reportMessage = try #require(chats.rooms.first?.messages.last?.id)
+        // Quoting the reply resolves through it to the notes. Considering the newer upload before the
+        // quoted message's own lineage is what used to hand this reply the report instead.
+        try #require(chats.send("@test-agent What did that produce", to: roomID, replyTo: aboutNotes))
+        let quoted = try #require(chats.rooms.first?.messages.last?.id)
+
+        #expect(chats.resolvedSourceMessageID(forMessage: quoted, in: roomID) == notesMessage)
+        #expect(chats.resolvedSourceMessageID(forMessage: reportMessage, in: roomID) == reportMessage)
+    }
+
+    @Test func aMessageThatNamesSomeoneElseDoesNotInheritTheUploadItFollows() throws {
+        let roomID = UUID()
+        let first = AgentConfig(name: "First agent", privacy: .localVM, harness: .deepSeek,
+                                provider: .openRouter, ollamaModel: "", openRouterModel: "")
+        let second = AgentConfig(name: "Second agent", privacy: .localVM, harness: .deepSeek,
+                                 provider: .openRouter, ollamaModel: "", openRouterModel: "")
+        let files = try makeFixture([roomID], peers: [second], primary: first)
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+        let notes = files.root.appendingPathComponent("notes.txt")
+        let report = files.root.appendingPathComponent("report.pdf")
+        try Data("Notes".utf8).write(to: notes)
+        try Data("Report".utf8).write(to: report)
+
+        try #require(chats.send("@first-agent Review the notes", to: roomID, attachmentURLs: [notes]))
+        let upload = try #require(chats.rooms.first?.messages.last?.id)
+        // The same audience continues the work, so it keeps the files.
+        try #require(chats.send("@first-agent Now run it", to: roomID))
+        let continuation = try #require(chats.rooms.first?.messages.last?.id)
+        #expect(chats.resolvedSourceMessageID(forMessage: continuation, in: roomID) == upload)
+
+        // Naming somebody else makes it a new request. Sitting directly after an upload is not
+        // enough to inherit it — that is what used to hand the files to an unrelated ask.
+        try #require(chats.send("@first-agent Review the report", to: roomID, attachmentURLs: [report]))
+        try #require(chats.send("@second-agent What is the weather", to: roomID))
+        let unrelated = try #require(chats.rooms.first?.messages.last?.id)
+        #expect(chats.resolvedSourceMessageID(forMessage: unrelated, in: roomID) == nil)
+    }
+
+    @Test func anUploadStaysResolvableAfterManyNewerOnes() throws {
+        let roomID = UUID()
+        let files = try makeFixture([roomID])
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+        var firstUpload: UUID?
+        for index in 0 ..< 13 {
+            let file = files.root.appendingPathComponent("file-\(index).txt")
+            try Data("File \(index)".utf8).write(to: file)
+            try #require(chats.send("@test-agent Review file \(index)", to: roomID, attachmentURLs: [file]))
+            if index == 0 { firstUpload = chats.rooms.first?.messages.last?.id }
+        }
+        // A queued reply can still be about the first upload, and the user can still quote its
+        // message, so a newer upload is no reason to forget it.
+        let first = try #require(firstUpload)
+        #expect(chats.sourceAttachments(forMessage: first, in: roomID) != nil)
+        #expect(chats.resolvedSourceMessageID(forMessage: first, in: roomID) == first)
+    }
+
+    @Test func filesSavedByAnEarlierBuildAreRecoveredForAFollowUp() throws {
+        let roomID = UUID()
+        let files = try makeFixture([roomID])
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let note = files.root.appendingPathComponent("notes.txt")
+        try Data("Notes".utf8).write(to: note)
+        let original = TaskChats(files: files)
+        try #require(original.send("@test-agent Review the notes", to: roomID, attachmentURLs: [note]))
+        // Rewrite the store the way an earlier build left it: the message keeps the batch id and the
+        // names, the folder is on disk, and there is no source dictionary to resolve through.
+        try stripSourceAttachments(from: files)
+
+        let reloaded = TaskChats(files: files)
+        try #require(reloaded.send("@test-agent Now run it", to: roomID))
+        var handed: ChatAttachments?
+        reloaded.advance(agents: [AgentSession(config: agent)]) { _, _, attachments in
+            handed = attachments
+            return .started
+        }
+        let batch = try #require(handed)
+        let reused = try batch.reusingInPlace()
+        #expect(try String(contentsOfFile: try #require(reused.files.first?.path), encoding: .utf8) == "Notes")
+    }
+
+    @Test func aRememberedCopyKeepsTheRoomsFilesAvailableForRestaging() throws {
+        let roomID = UUID()
+        let guest = AgentConfig(name: "Guest agent", privacy: .localVM, harness: .deepSeek,
+                                provider: .openRouter, ollamaModel: "", openRouterModel: "")
+        let files = try makeFixture([roomID], primary: guest)
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+        let note = files.root.appendingPathComponent("notes.txt")
+        try Data("Notes".utf8).write(to: note)
+        try #require(chats.send("@guest-agent Review the notes", to: roomID, attachmentURLs: [note]))
+
+        var running: AgentSession?
+        chats.advance(agents: [AgentSession(config: guest)]) { _, session, _ in
+            running = session
+            return .started
+        }
+        let batch = UUID()
+        let path = "/home/sai/work/agent-s-attachments/\(batch.uuidString)/0/notes.txt"
+        let first = try #require(running)
+        first.onStagedAttachments?([path], false, [batch])
+        first.onTurnEnded?(first, true)
+
+        try #require(chats.send("@guest-agent Now run it", to: roomID))
+        var followUp: AgentSession?
+        var handed: ChatAttachments?
+        chats.advance(agents: [AgentSession(config: guest)]) { _, session, attachments in
+            followUp = session
+            handed = attachments
+            return .started
+        }
+        // The remembered copy is used, so nothing is staged again...
+        #expect(handed == nil)
+        #expect(followUp?.conversationAttachmentPaths == [path])
+        // ...and the room's own files stay reachable, so a copy the guest lost can be staged again.
+        #expect(followUp?.rememberedAttachmentSource != nil)
+    }
+
+    @Test func aSecondReplyWaitsForTheTransferThatIsAlreadyInFlight() throws {
+        let roomID = UUID()
+        let first = AgentConfig(name: "First agent", privacy: .localVM, harness: .deepSeek,
+                                provider: .openRouter, ollamaModel: "", openRouterModel: "")
+        let second = AgentConfig(name: "Second agent", privacy: .localVM, harness: .deepSeek,
+                                 provider: .openRouter, ollamaModel: "", openRouterModel: "")
+        let files = try makeFixture([roomID], peers: [second], primary: first)
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+        let note = files.root.appendingPathComponent("notes.txt")
+        try Data("Notes".utf8).write(to: note)
+        try #require(chats.send("@first-agent @second-agent Review the notes", to: roomID, attachmentURLs: [note]))
+
+        var sessions: [UUID: AgentSession] = [:]
+        var transfers = 0
+        let launch: (String, AgentSession, ChatAttachments?) -> TaskChatLaunchResult = { _, session, attachments in
+            sessions[session.modelCredentialID] = session
+            if attachments != nil { transfers += 1 }
+            return .started
+        }
+        chats.advance(agents: [AgentSession(config: first), AgentSession(config: second)], launch: launch)
+        // The first reply is still transferring, so the second waits instead of writing a duplicate.
+        #expect(transfers == 1)
+        #expect(sessions.count == 1)
+
+        let running = try #require(sessions.values.first)
+        let batch = UUID()
+        let path = "/home/sai/work/agent-s-attachments/\(batch.uuidString)/0/notes.txt"
+        running.onStagedAttachments?([path], false, [batch])
+
+        chats.advance(agents: [AgentSession(config: first), AgentSession(config: second)], launch: launch)
+        #expect(transfers == 1)
+        #expect(sessions.count == 2)
+        let waiting = try #require(sessions.values.first { $0 !== running })
+        #expect(waiting.conversationAttachmentPaths == [path])
+    }
+
+    @Test func aFollowUpStillWorksAfterTheTurnEndsThroughItsOwnCallback() throws {
+        let roomID = UUID()
+        let files = try makeFixture([roomID])
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        var chats: TaskChats? = TaskChats(files: files)
+        let note = files.root.appendingPathComponent("notes.txt")
+        try Data("Notes".utf8).write(to: note)
+        try #require(chats?.send("@test-agent Review the notes", to: roomID, attachmentURLs: [note]))
+
+        var session: AgentSession?
+        var handed: ChatAttachments?
+        chats?.advance(agents: [AgentSession(config: agent)]) { _, started, attachments in
+            session = started
+            handed = attachments
+            return .started
+        }
+        let reused = try #require(handed).reusingInPlace()
+        let path = try #require(reused.files.first?.path)
+        // End the turn the way the app does, so the cleanup the harness runs is part of the test
+        // rather than a launch closure that never finishes.
+        let running = try #require(session)
+        running.onTurnEnded?(running, true)
+        #expect(FileManager.default.fileExists(atPath: path))
+
+        chats = nil
+        let reloaded = TaskChats(files: files)
+        try #require(reloaded.send("@test-agent Now run it", to: roomID))
+        var followUp: ChatAttachments?
+        reloaded.advance(agents: [AgentSession(config: agent)]) { _, _, attachments in
+            followUp = attachments
+            return .started
+        }
+        let again = try #require(followUp).reusingInPlace()
+        #expect(try String(contentsOfFile: try #require(again.files.first?.path), encoding: .utf8) == "Notes")
+    }
+
+    /// Leave the store as an earlier build wrote it: the message names its batch, and no room keeps a
+    /// source dictionary.
+    private func stripSourceAttachments(from files: GuestFiles) throws {
+        let url = files.root.appendingPathComponent("task-chats.json")
+        guard var rooms = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]] else {
+            return
+        }
+        for index in rooms.indices {
+            rooms[index].removeValue(forKey: "sourceAttachments")
+            guard var messages = rooms[index]["messages"] as? [[String: Any]] else { continue }
+            for message in messages.indices { messages[message].removeValue(forKey: "attachmentSourceMessageID") }
+            rooms[index]["messages"] = messages
+        }
+        try JSONSerialization.data(withJSONObject: rooms).write(to: url)
+    }
+
     private func withRooms(_ roomIDs: [UUID], test: (TaskChats, GuestFiles) throws -> Void) throws {
         let files = try makeFixture(roomIDs)
         defer { try? FileManager.default.removeItem(at: files.root) }

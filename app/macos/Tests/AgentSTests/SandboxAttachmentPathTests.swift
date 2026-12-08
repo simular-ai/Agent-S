@@ -51,6 +51,31 @@ struct SandboxAttachmentPathTests {
         #expect(script.contains("-mtime +7"))
     }
 
+    @Test func theGuestPathCheckOnlyPassesWhenEveryFileIsStillThere() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let present = folder.appendingPathComponent("notes with space.txt")
+        let missing = folder.appendingPathComponent("gone.txt")
+        try Data("Notes".utf8).write(to: present)
+
+        // The generated command is what runs on the agent's computer, so run that, not a rewrite of it.
+        func run(_ paths: [String]) throws -> String {
+            let command = try #require(ChatAttachments.guestPathCheckCommand(paths))
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", command]
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            try process.run()
+            process.waitUntilExit()
+            return String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        }
+        #expect(try run([present.path]).contains(ChatAttachments.guestPathCheckMarker))
+        #expect(!(try run([present.path, missing.path]).contains(ChatAttachments.guestPathCheckMarker)))
+        #expect(ChatAttachments.guestPathCheckCommand([]) == nil)
+    }
+
     @Test func theKeepListCarriesEveryLiveBatch() {
         // Truncating the list would silently drop a conversation's folder from the sweep's keep set.
         let ids = (0..<70).map { _ in UUID() }
