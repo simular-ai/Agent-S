@@ -2881,8 +2881,16 @@ final class AppModel: ObservableObject {
         if let attachments {
             guard Self.canAttachFiles(to: config) else { return .unavailable("This agent can’t receive attachments.") }
             do {
-                let turnAttachments = try attachments.stageForTurn(in: files.root, agentID: session.id,
-                                                                   allowLocalReferences: Self.canReceiveLocalFileReferences(config))
+                // This Mac already has the room's own copies, so they are handed over in place and
+                // survive the turn. Another computer gets a copy it owns, discarded when it ends.
+                let turnAttachments: ChatAttachments
+                if config.privacy == .thisMac {
+                    turnAttachments = try attachments.reusingInPlace()
+                } else {
+                    turnAttachments = try attachments.stageForTurn(
+                        in: files.root, agentID: session.id,
+                        allowLocalReferences: Self.canReceiveLocalFileReferences(config))
+                }
                 if session.withChatAttachments(turnAttachments, send: dispatch) { return .started }
                 turnAttachments.discard()
             } catch {

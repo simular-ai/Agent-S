@@ -4,11 +4,11 @@ Start here before changing code. Choose the topic matching the code **and the be
 change, read its entries, and follow their rules and checks. Cross-area work needs every affected
 topic; do not load all of them into context by default.
 
-Latest attachment regression: [a second member was never given the room's files](docs/lessons/macos-attachments.md#2026-12-07--a-second-member-was-never-given-the-rooms-files).
+Latest attachment regression: [the room's copy was deleted at the end of the turn](docs/lessons/macos-attachments.md#2026-12-08--the-rooms-copy-was-deleted-at-the-end-of-the-turn-that-used-it).
 
-Latest group chat regression: [staged paths outlived the route that wrote them](docs/lessons/group-chat.md#2026-12-07--staged-paths-outlived-the-route-that-wrote-them).
+Latest group chat regression: [the newest attachment was handed to a follow-up about an older one](docs/lessons/group-chat.md#2026-12-08--the-newest-attachment-was-handed-to-a-follow-up-about-an-older-one).
 
-Latest process mistake: [merging past the review requirement](docs/lessons/process.md#2026-12-07--merging-past-the-review-requirement).
+Latest process mistake: [the tests stopped before the turn ran](docs/lessons/process.md#2026-12-08--the-tests-stopped-before-the-turn-ran).
 
 | Area | Read when touching these paths or behaviors |
 | --- | --- |

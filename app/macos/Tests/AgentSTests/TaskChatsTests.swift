@@ -353,65 +353,176 @@ struct TaskChatsTests {
         #expect(AgentSession(config: agent).saved.stagedAttachmentPaths == nil)
     }
 
-    @Test func aFollowUpHandsAnotherMemberTheRoomsFiles() throws {
+    @Test func aThisMacFollowUpReadsTheRoomsFilesAfterTurnCleanupAndReload() throws {
         let roomID = UUID()
-        let peer = AgentConfig(name: "Peer agent", privacy: .thisMac, harness: .codex,
-                               provider: .codexAccount, ollamaModel: "", openRouterModel: "")
-        let files = try makeFixture([roomID], peers: [peer])
+        let files = try makeFixture([roomID])
         defer { try? FileManager.default.removeItem(at: files.root) }
-        let chats = TaskChats(files: files)
+        var chats: TaskChats? = TaskChats(files: files)
         let note = files.root.appendingPathComponent("notes.txt")
         try Data("Notes".utf8).write(to: note)
-        try #require(chats.send("@test-agent Review the notes", to: roomID, attachmentURLs: [note]))
-        #expect(chats.sourceAttachments(in: roomID)?.names == ["notes.txt"])
+        try #require(chats?.send("@test-agent Review the notes", to: roomID, attachmentURLs: [note]))
 
-        // The first member replies and records where its own copy went.
-        var first: AgentSession?
-        chats.advance(agents: [AgentSession(config: agent), AgentSession(config: peer)]) { _, session, _ in
-            first = session
+        var handed: ChatAttachments?
+        var session: AgentSession?
+        chats?.advance(agents: [AgentSession(config: agent)]) { _, started, attachments in
+            session = started
+            handed = attachments
             return .started
         }
-        let session = try #require(first)
-        let staged = "/Users/ang/work/agent-s-attachments/A/0/notes.txt"
-        session.restoreConversationAttachments([staged], isLocal: true)
-        session.onTurnEnded?(session, true)
-        #expect(chats.stagedAttachments(for: agent.id, in: roomID)?.paths == [staged])
+        let batch = try #require(handed)
+        // This Mac is handed the room's own files, and the cleanup at the end of the turn must not
+        // delete them — that cleanup is what used to leave the recorded paths pointing at nothing.
+        let reused = try batch.reusingInPlace()
+        let path = try #require(reused.files.first?.path)
+        #expect(try String(contentsOfFile: path, encoding: .utf8) == "Notes")
+        reused.discard()
+        #expect(FileManager.default.fileExists(atPath: path))
 
-        // A text-only follow-up addressed to the other member still gets the room's copies, even
-        // though that member never staged them itself.
-        try #require(chats.send("@peer-agent Now run it", to: roomID))
-        var handed: ChatAttachments?
-        chats.advance(agents: [AgentSession(config: agent), AgentSession(config: peer)]) { _, session, attachments in
-            if session.modelCredentialID == peer.id { handed = attachments }
-            return .wait("Fixture")
+        // The turn reports what it staged. Paths on this Mac are the room's own copy, so nothing is
+        // recorded for them — otherwise the next turn would think it already had a copy and name
+        // nothing at all.
+        let source = try #require(chats?.sourceAttachments(in: roomID))
+        session?.onStagedAttachments?(reused.files.map(\.path), true, [])
+        #expect(chats?.stagedAttachments(sourceBatchID: source.batchID, destination: "thisMac",
+                                         in: roomID) == nil)
+
+        // The room survives a relaunch, and a follow-up still resolves to a file that can be read.
+        chats = nil
+        let reloaded = TaskChats(files: files)
+        try #require(reloaded.send("@test-agent Now run it", to: roomID))
+        var followUp: ChatAttachments?
+        reloaded.advance(agents: [AgentSession(config: agent)]) { _, _, attachments in
+            followUp = attachments
+            return .started
         }
-        #expect(handed != nil)
+        let again = try #require(followUp)
+        let reread = try again.reusingInPlace()
+        #expect(try String(contentsOfFile: try #require(reread.files.first?.path), encoding: .utf8) == "Notes")
     }
 
-    @Test func twoRepliesForTheSameMemberKeepBothSetsOfFiles() throws {
+    @Test func aFollowUpAboutAnEarlierAttachmentGetsThatAttachment() throws {
         let roomID = UUID()
         let files = try makeFixture([roomID])
         defer { try? FileManager.default.removeItem(at: files.root) }
         let chats = TaskChats(files: files)
-        let first = "/Users/ang/work/agent-s-attachments/A/0/notes.txt"
-        let second = "/Users/ang/work/agent-s-attachments/B/0/report.pdf"
+        let notes = files.root.appendingPathComponent("notes.txt")
+        let report = files.root.appendingPathComponent("report.pdf")
+        try Data("Notes".utf8).write(to: notes)
+        try Data("Report".utf8).write(to: report)
+        try #require(chats.send("@test-agent Review the notes", to: roomID, attachmentURLs: [notes]))
+        let notesMessage = try #require(chats.rooms.first?.messages.last?.id)
+        try #require(chats.send("@test-agent Review the report", to: roomID, attachmentURLs: [report]))
 
-        func complete(recording path: String, message: String) throws {
-            try #require(chats.send("@test-agent \(message)", to: roomID))
-            var running: AgentSession?
-            chats.advance(agents: [AgentSession(config: agent)]) { _, session, _ in
-                running = session
-                return .started
-            }
-            let session = try #require(running)
-            session.restoreConversationAttachments([path], isLocal: true)
-            session.onTurnEnded?(session, true)
+        // A reply to the message that carried the notes gets the notes, not the newer report.
+        try #require(chats.send("@test-agent Run the notes file", to: roomID, replyTo: notesMessage))
+        var handed: ChatAttachments?
+        chats.advance(agents: [AgentSession(config: agent)]) { _, _, attachments in
+            handed = attachments
+            return .started
         }
+        let batch = try #require(handed)
+        #expect(batch.files.map(\.lastPathComponent) == ["notes.txt"])
 
-        try complete(recording: first, message: "Review the notes")
-        try complete(recording: second, message: "Review the report")
-        // Two replies for one member merge into the latest room state instead of replacing it.
-        #expect(chats.stagedAttachments(for: agent.id, in: roomID)?.paths == [first, second])
+        // A message about something else is not given the room's files at all.
+        try #require(chats.send("@test-agent What is the weather", to: roomID))
+        var unrelated: ChatAttachments?
+        chats.advance(agents: [AgentSession(config: agent)]) { _, _, attachments in
+            unrelated = attachments
+            return .started
+        }
+        #expect(unrelated == nil)
+    }
+
+    @Test func aReplacedOversizedFileIsRefusedOnAFollowUp() throws {
+        let roomID = UUID()
+        let files = try makeFixture([roomID])
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+        let big = files.root.appendingPathComponent("big.bin")
+        FileManager.default.createFile(atPath: big.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: big)
+        try handle.truncate(atOffset: UInt64(ChatAttachments.maximumFileBytes) + 1)
+        try handle.close()
+        try #require(chats.send("@test-agent Review the big file", to: roomID, attachmentURLs: [big]))
+
+        // The identity is recorded when the file is attached, so the check can be a real comparison.
+        let source = try #require(chats.sourceAttachments(in: roomID))
+        #expect(source.hasLocalReferences)
+        #expect(source.localReferenceIdentities?["0"] != nil)
+
+        // A different file now sits at the same path.
+        try FileManager.default.removeItem(at: big)
+        try Data("different".utf8).write(to: big)
+
+        var handed: ChatAttachments?
+        chats.advance(agents: [AgentSession(config: agent)]) { _, _, attachments in
+            handed = attachments
+            return .started
+        }
+        let batch = try #require(handed)
+        #expect(throws: (any Error).self) { try batch.reusingInPlace() }
+    }
+
+    @Test func twoMembersOnTheSameComputerStageTheFilesOnce() throws {
+        let roomID = UUID()
+        let first = AgentConfig(name: "First agent", privacy: .localVM, harness: .deepSeek,
+                                provider: .openRouter, ollamaModel: "", openRouterModel: "")
+        let second = AgentConfig(name: "Second agent", privacy: .localVM, harness: .deepSeek,
+                                 provider: .openRouter, ollamaModel: "", openRouterModel: "")
+        let files = try makeFixture([roomID], peers: [second], primary: first)
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+        let note = files.root.appendingPathComponent("notes.txt")
+        try Data("Notes".utf8).write(to: note)
+        try #require(chats.send("@first-agent @second-agent Review the notes", to: roomID, attachmentURLs: [note]))
+
+        // Both replies are in flight at once: the first stages the files, and the second must reuse
+        // that copy instead of copying the same batch onto the same computer again.
+        var stagingOperations = 0
+        var secondPaths: [String] = []
+        chats.advance(agents: [AgentSession(config: first), AgentSession(config: second)]) { _, session, attachments in
+            if attachments != nil {
+                stagingOperations += 1
+                let batch = UUID()
+                session.onStagedAttachments?(
+                    ["/home/sai/work/agent-s-attachments/\(batch.uuidString)/0/notes.txt"], false, [batch])
+            } else if session.modelCredentialID == second.id {
+                secondPaths = session.conversationAttachmentPaths
+            }
+            return .started
+        }
+        #expect(stagingOperations == 1)
+        #expect(secondPaths.count == 1)
+    }
+
+    @Test func aSaiFollowUpGetsTheRoomsFiles() throws {
+        let roomID = UUID()
+        let sai = AgentConfig(name: "Sai agent", privacy: .remote, harness: .sai,
+                              provider: .openRouter, ollamaModel: "", openRouterModel: "")
+        let files = try makeFixture([roomID], primary: sai)
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+        let note = files.root.appendingPathComponent("notes.txt")
+        try Data("Notes".utf8).write(to: note)
+        try #require(chats.send("@sai-agent Review the notes", to: roomID, attachmentURLs: [note]))
+
+        // The cloud computer keeps nothing between runs, so the follow-up uploads the room's copy too.
+        var uploads = 0
+        var first: AgentSession?
+        chats.advance(agents: [AgentSession(config: sai)]) { _, session, attachments in
+            if attachments != nil { uploads += 1 }
+            first = session
+            return .started
+        }
+        let running = try #require(first)
+        running.onTurnEnded?(running, true)
+
+        try #require(chats.send("@sai-agent Now run it", to: roomID))
+        chats.advance(agents: [AgentSession(config: sai)]) { _, _, attachments in
+            if attachments != nil { uploads += 1 }
+            return .started
+        }
+        #expect(uploads == 2)
     }
 
     @Test func theKeepListUsesTheStagedFolderNotTheUploadId() throws {
@@ -433,6 +544,8 @@ struct TaskChatsTests {
         }
         let batch = UUID()
         let session = try #require(running)
+        session.onStagedAttachments?(["/home/sai/work/agent-s-attachments/\(batch.uuidString)/0/notes.txt"],
+                                     false, [batch])
         session.restoreConversationAttachments(
             ["/home/sai/work/agent-s-attachments/\(batch.uuidString)/0/notes.txt"], isLocal: false, batchIDs: [batch])
         session.onTurnEnded?(session, true)
@@ -442,13 +555,19 @@ struct TaskChatsTests {
         #expect(!chats.attachmentBatchesInUse.contains(uploadID))
     }
 
-    @Test func stagedFilesAreOnlyReusedOnTheSameComputer() {
-        let staged = TaskChatStagedAttachments(paths: ["/home/sai/work/agent-s-attachments/A/0/notes.txt"],
-                                               isLocal: false, destination: "localVM", batchIDs: [UUID()])
-        #expect(TaskChats.stagedForRestore(staged, destination: "localVM")?.paths.count == 1)
-        #expect(TaskChats.stagedForRestore(staged, destination: "remote:box:") == nil)
-        #expect(TaskChats.stagedForRestore(staged, destination: "thisMac") == nil)
-        #expect(TaskChats.stagedForRestore(nil, destination: "localVM") == nil)
+    @Test func aStagedCopyIsReusedOnlyOnTheComputerThatMadeIt() {
+        let source = UUID()
+        let other = UUID()
+        let copy = TaskChatStagedAttachments(sourceBatchID: source, destination: "localVM",
+                                             paths: ["/home/sai/work/agent-s-attachments/A/0/notes.txt"],
+                                             batchIDs: [UUID()])
+        let staged = [TaskChats.stagingKey(sourceBatchID: source, destination: "localVM"): copy]
+        #expect(TaskChats.stagedForRestore(staged, sourceBatchID: source, destination: "localVM")?.paths.count == 1)
+        #expect(TaskChats.stagedForRestore(staged, sourceBatchID: source, destination: "remote:box:") == nil)
+        #expect(TaskChats.stagedForRestore(staged, sourceBatchID: source, destination: "thisMac") == nil)
+        // A different attachment message is a different source, so its follow-up stages separately.
+        #expect(TaskChats.stagedForRestore(staged, sourceBatchID: other, destination: "localVM") == nil)
+        #expect(TaskChats.stagedForRestore(nil, sourceBatchID: source, destination: "localVM") == nil)
     }
 
     private func withRooms(_ roomIDs: [UUID], test: (TaskChats, GuestFiles) throws -> Void) throws {

@@ -60,10 +60,62 @@ struct SandboxAttachmentPathTests {
 
     @Test func withoutAListOfLiveBatchesTheSweepOnlyClearsTheOldHiddenFolders() {
         let script = ChatAttachments.sweep(parent: ChatAttachments.sandboxDirectory(guestUser: "sai"),
-                                           guestUser: "sai", keeping: [])
+                                           guestUser: "sai", keeping: nil)
         // Deleting by reference needs a list; deleting by age alone could remove a live batch.
         #expect(!script.contains("-mmin +1440"))
         #expect(script.contains("'.agent-s-attachments-*'"))
+    }
+
+    @Test func anEmptyKeepListStillSweepsTheManagedRoot() {
+        // An authoritative empty set means no chat points at anything — deleting the last room or
+        // chat — so the managed root has to be swept, not skipped until some later turn.
+        let script = ChatAttachments.sweep(parent: ChatAttachments.sandboxDirectory(guestUser: "sai"),
+                                           guestUser: "sai", keeping: [])
+        #expect(script.contains("-mmin +1440"))
+    }
+
+    @Test func theGeneratedSweepRemovesAnOldBatchWhenNoChatPointsAtIt() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let orphan = UUID(), fresh = UUID()
+        for name in [orphan, fresh] {
+            try FileManager.default.createDirectory(at: root.appendingPathComponent(name.uuidString),
+                                                    withIntermediateDirectories: true)
+        }
+        let old = Date().addingTimeInterval(-25 * 60 * 60)
+        try FileManager.default.setAttributes([.modificationDate: old],
+                                              ofItemAtPath: root.appendingPathComponent(orphan.uuidString).path)
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", ChatAttachments.sweep(parent: root.path, guestUser: "sai", keeping: [])]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+
+        #expect(process.terminationStatus == 0)
+        #expect(Set(try FileManager.default.contentsOfDirectory(atPath: root.path)) == [fresh.uuidString])
+    }
+
+    @Test func theGeneratedSweepLeavesTheManagedRootAloneWhenTheListIsUnknown() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let old = UUID()
+        try FileManager.default.createDirectory(at: root.appendingPathComponent(old.uuidString),
+                                                withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-25 * 60 * 60)],
+                                              ofItemAtPath: root.appendingPathComponent(old.uuidString).path)
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", ChatAttachments.sweep(parent: root.path, guestUser: "sai", keeping: nil)]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+
+        #expect(Set(try FileManager.default.contentsOfDirectory(atPath: root.path)) == [old.uuidString])
     }
 
     @Test func theGeneratedSweepRemovesOnlyBatchesNothingPointsAt() throws {

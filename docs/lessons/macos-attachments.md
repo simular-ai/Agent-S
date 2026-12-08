@@ -132,5 +132,61 @@ restore, and `round.attachments` is nil on a text-only follow-up.
 a member that has no copy on its destination. A clone finishing later must merge into the latest
 room state, not replace it.
 
-**Check.** `TaskChatsTests.aFollowUpHandsAnotherMemberTheRoomsFiles` and
-`twoRepliesForTheSameMemberKeepBothSetsOfFiles`.
+**Check.** `TaskChatsTests.aFollowUpAboutAnEarlierAttachmentGetsThatAttachment` and
+`twoMembersOnTheSameComputerStageTheFilesOnce`.
+
+## 2026-12-08 — the room's copy was deleted at the end of the turn that used it
+
+**Symptom.** In a group chat, the message that carried the file worked. The *next* message in the
+same room — "now run it" — named no file, even though the file was still on the computer.
+
+**Cause.** `AppModel.launchTaskRun` called `ChatAttachments.stageForTurn` for every route, including
+This Mac, which copied the room's batch into a fresh per-reply folder under
+`chat-attachments/<session.id>/`. `AgentSession.finalizeTurn` then called
+`turnAttachments?.discard()` because the run is a task run. `modelPrompt` had already recorded those
+per-reply paths as `stagedAttachmentPaths`, so `TaskChats.complete` saved paths into the room that
+had just been deleted. The non-empty cache then suppressed recovery from the room's own source.
+
+**Cost.** The whole point of the previous fix — a follow-up keeps access — was false for every
+This Mac member, and true only by accident for the local VM, where the *guest* copy was recorded
+rather than the Mac one.
+
+**Rule.** A room owns its batch for the room's lifetime. A turn that reads files already on its own
+computer must adopt them in place (`ChatAttachments.reusingInPlace()`, `discardable: false`) rather
+than copy and delete. Only a copy made for another computer is discarded with the turn, and only
+that copy is recorded as staged.
+
+**Check.** `TaskChatsTests.aThisMacFollowUpReadsTheRoomsFilesAfterTurnCleanupAndReload` reads the
+file's contents after `discard()`, after a reload, and after a follow-up resolves the source again.
+
+## 2026-12-08 — the identity check compared a file with itself
+
+**Symptom.** None yet — found in review. Reopening a room whose attachment was an oversized file
+would accept a *different* file that had since been written at the same path.
+
+**Cause.** `TaskChatSourceAttachments` saved only the path. `ChatAttachments(adopting:files:
+localReferences:)` then recorded the identity of whatever file it found, and `stageForTurn` compared
+the file against the identity just recorded — always equal. The check existed and could never fail.
+
+**Rule.** Record the identity (`LocalReferenceIdentity`, device and inode) at the moment the user
+attaches the file, persist it beside the path, and pass it into the adopting initializer. A
+comparison must have one operand that predates the check.
+
+**Check.** `TaskChatsTests.aReplacedOversizedFileIsRefusedOnAFollowUp` replaces the file after
+attaching it and expects `reusingInPlace()` to throw.
+
+## 2026-12-08 — an empty keep list skipped the folder it was meant to sweep
+
+**Symptom.** None yet — found in review. Deleting the last room or chat could leave its guest copies
+on the disk indefinitely.
+
+**Cause.** `ChatAttachments.sweep(parent:guestUser:keeping:)` took `[UUID]` and treated an empty list
+as "no information", returning only the legacy age rule. An empty list is also what an authoritative
+inventory looks like when nothing points at anything — the two cases were the same value.
+
+**Rule.** Model "unknown" and "empty" as different values: `keeping: [UUID]?`, where `nil` means the
+inventory could not be taken and an empty array means nothing is referenced and everything may go.
+
+**Check.** `SandboxAttachmentPathTests.anEmptyKeepListStillSweepsTheManagedRoot`,
+`theGeneratedSweepRemovesAnOldBatchWhenNoChatPointsAtIt` and
+`theGeneratedSweepLeavesTheManagedRootAloneWhenTheListIsUnknown` run the generated script in `/bin/sh`.

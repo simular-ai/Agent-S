@@ -80,7 +80,7 @@ say *which* computer.
 reuse it only on that destination. Drop staged entries in the group editor when the route changes or
 the member is removed, the same way `saiSessions` is dropped.
 
-**Check.** `TaskChatsTests.stagedFilesAreOnlyReusedOnTheSameComputer` and
+**Check.** `TaskChatsTests.aStagedCopyIsReusedOnlyOnTheComputerThatMadeIt` and
 `AgentSessionAttachmentPathTests.twoCloudComputersAreDifferentDestinations`.
 
 ## 2026-12-07 — the first scroll gesture was clamped before it was tracked
@@ -110,3 +110,55 @@ own choice and is never filtered.
 
 **Check.** `TaskChatResponderTests.anExplicitCorrectionIsAllowedForAMessageThatIsNotAutomaticWork`
 and `aQuestionAboutTheGroupIsNotLearnedEvenWhenItNamesAWorkVerb`.
+
+## 2026-12-08 — the newest attachment was handed to a follow-up about an older one
+
+**Symptom.** None yet — found in review. A follow-up about one attachment could receive a later,
+different one, and a member that already had the first file was never given the second.
+
+**Cause.** `TaskChatRoom.sourceAttachments` was a single value holding the most recent attachment
+message, and `advance` only resolved a source when the member had no cached paths. So the room
+answered "which files?" with "the newest" instead of "the ones this request is about", and a member
+with one copy skipped resolution entirely.
+
+**Rule.** Key sources by the message that carried them (`sourceAttachments: [UUID:
+TaskChatSourceAttachments]`) and resolve the reply's own message: a handoff keeps the round's root, a
+continuation names the original, a quoted reply points at what it answers, and a message that
+directly follows the attachment message is about it. A standalone message about something else
+resolves to nothing. Resolve per request, never from a cache.
+
+**Check.** `TaskChatsTests.aFollowUpAboutAnEarlierAttachmentGetsThatAttachment` covers A → B →
+follow-up on A, and an unrelated text-only message receiving nothing.
+
+## 2026-12-08 — two members on one computer staged the same batch twice
+
+**Symptom.** None yet — found in review. Two members on the same local VM each copied the room's
+batch into their own Mac folder and then each created a separate guest folder for the same files.
+
+**Cause.** `TaskChatStagedAttachments` was keyed by member, so the room could not see that the
+computer already had a copy. Staging was also recorded in `complete`, at the end of the turn, so an
+overlapping reply could not see it at all.
+
+**Rule.** Key a staged copy by source batch and destination (`TaskChats.stagingKey`), not by member,
+and record it as soon as staging succeeds (`AgentSession.onStagedAttachments`) so a reply already in
+flight reuses it. Assert the number of staging operations, not just that the second member got paths.
+
+**Check.** `TaskChatsTests.twoMembersOnTheSameComputerStageTheFilesOnce` launches both replies in one
+`advance` pass and expects exactly one staging operation.
+
+## 2026-12-08 — the cloud Sai follow-up had no attachment path at all
+
+**Symptom.** None yet — found in review. A group member running on cloud Sai received the room's
+files on the attachment turn and nothing on a follow-up.
+
+**Cause.** `TaskChats.canRestage` allowed only `usesLocalComputer` and `privacy == .thisMac`, while
+the original upload path allows `harness == .sai` too (`AppModel.canAttachFiles`). The two checks had
+drifted apart, so a supported route was silently excluded.
+
+**Rule.** Derive the follow-up check from the same predicate that let the files in
+(`canRestage` calls `AppModel.canAttachFiles`), and decide the per-route behaviour explicitly. Cloud
+Sai keeps nothing between runs, so every turn uploads the room's copy again rather than recording a
+staged path it cannot name.
+
+**Check.** `TaskChatsTests.aSaiFollowUpGetsTheRoomsFiles` expects two uploads — the attachment turn
+and the follow-up.

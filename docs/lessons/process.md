@@ -35,3 +35,27 @@ report.
 **Rule.** State when a count was taken, and what could have changed it since.
 
 **Check.** Every count in a report carries the time it was read.
+
+## 2026-12-08 — the tests stopped before the turn ran
+
+**Symptom.** Two review rounds in a row, the tests passed and the production path was still broken.
+The second-member test stopped at the launch callback; nothing ever ended a turn, so nothing ever ran
+`finalizeTurn` — which is exactly where the room's files were being deleted.
+
+**Cause.** Every group-chat attachment test was written against `TaskChats.advance(agents:launch:)`
+with a closure that returned `.started` and did nothing else. That proves which attachments the room
+*chose*, and proves nothing about what survives the turn. The stand-in also hid a real bug the first
+time: a fix that recorded local paths as guest copies would have made the next turn name no file.
+
+**Cost.** Two review cycles, and a fix reported as done that a real reply would have failed.
+
+**Rule.** Cover the lifecycle the user hits, not the decision point that is easy to call: stage the
+files, hand them over, run the cleanup the real turn runs (`ChatAttachments.discard`,
+`restoreConversationAttachments`), reload from disk, and read the file's contents. When a callback is
+the only way production reaches the room, invoke that callback in the test — a closure that returns
+`.started` never will.
+
+**Check.** `TaskChatsTests.aThisMacFollowUpReadsTheRoomsFilesAfterTurnCleanupAndReload` calls
+`reusingInPlace()`, `discard()`, rebuilds `TaskChats` from the same folder, and asserts the file can
+still be read. `twoMembersOnTheSameComputerStageTheFilesOnce` counts staging operations rather than
+asserting that a path was passed.

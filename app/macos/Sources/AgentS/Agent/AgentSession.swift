@@ -420,8 +420,13 @@ final class AgentSession: ObservableObject, Identifiable {
     private var stagedAttachmentsAreLocal = false
     /// Folders the paths were written to on the agent's computer, so the sweep keeps them.
     private var stagedAttachmentBatchIDs: [UUID] = []
-    /// Batch folders a room still points at. The sweep on the guest keeps these.
-    var guestAttachmentBatchesInUse: [UUID] = []
+    /// Batch folders every chat still points at, so the sweep on the guest keeps them. Nil means the
+    /// inventory could not be taken, which is different from an authoritative empty list.
+    var guestAttachmentBatchesInUse: [UUID]?
+    /// Called as soon as this turn's files are staged, so a room can record the copy while the turn
+    /// is still running and a second reply on the same computer reuses it. The flag says whether the
+    /// paths are on this Mac; a room only records copies made on another computer.
+    var onStagedAttachments: (([String], Bool, [UUID]) -> Void)?
     private var turnPreparation: Task<Void, Never>?
 
     struct QueuedFollowUp: Identifiable {
@@ -737,6 +742,7 @@ final class AgentSession: ObservableObject, Identifiable {
             stagedAttachmentPaths = resolved.remembered
             stagedAttachmentsAreLocal = resolved.rememberedAreLocal
             if usesMacFiles { stagedAttachmentBatchIDs = [] }
+            onStagedAttachments?(stagedAttachmentPaths, stagedAttachmentsAreLocal, stagedAttachmentBatchIDs)
         }
         let text = item.text.isEmpty && turnAttachments != nil ? "Review the attached files." : item.text
         var request = ChatAttachments.prompt(text, paths: resolved.current, earlierPaths: resolved.earlier)

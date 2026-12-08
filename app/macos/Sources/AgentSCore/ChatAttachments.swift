@@ -5,6 +5,18 @@ import Darwin
 import Glibc
 #endif
 
+/// The identity of one oversized file that stayed at the user's original path. Recording it when the
+/// file is attached is what lets a later turn notice that a different file now sits at that path.
+public struct LocalReferenceIdentity: Codable, Equatable, Sendable {
+    public let device: Int64
+    public let inode: Int64
+
+    public init(device: Int64, inode: Int64) {
+        self.device = device
+        self.inode = inode
+    }
+}
+
 /// Stages copies for transport and keeps oversized files on disk when the turn runs on This Mac.
 public struct ChatAttachments {
     public static let maximumFileBytes = 25_000_000
@@ -12,6 +24,9 @@ public struct ChatAttachments {
     public let folder: URL
     public let files: [URL]
     private let references: [Int: FileIdentity]
+    /// A room owns its batch for the room's lifetime, so a turn that hands those files over must not
+    /// delete them when the turn ends.
+    private let discardable: Bool
 
     private struct FileIdentity: Equatable {
         let device: dev_t
@@ -21,33 +36,72 @@ public struct ChatAttachments {
             device = details.st_dev
             inode = details.st_ino
         }
+
+        init(_ identity: LocalReferenceIdentity) {
+            device = dev_t(identity.device)
+            inode = ino_t(identity.inode)
+        }
+
+        var recorded: LocalReferenceIdentity {
+            LocalReferenceIdentity(device: Int64(device), inode: Int64(inode))
+        }
     }
 
     public var containsLocalReferences: Bool { !references.isEmpty }
 
     public func isLocalReference(at index: Int) -> Bool { references[index] != nil }
 
+    /// The identities to persist beside a room's copy of the files, so the check survives a reload.
+    public var localReferenceIdentities: [Int: LocalReferenceIdentity] {
+        references.mapValues(\.recorded)
+    }
+
     /// Adopt files that are already on disk — a batch the room staged earlier — so a later turn can
     /// hand the same files to another destination without copying them again on the Mac side.
     /// `localReferences` marks indices that point at the user's original file rather than a copy.
-    public init(adopting folder: URL, files: [URL], localReferences: Set<Int> = []) {
+    /// `identities` are the identities recorded when the files were first attached; passing them is
+    /// what makes the later check a real comparison instead of a file against itself.
+    public init(adopting folder: URL, files: [URL], localReferences: Set<Int> = [],
+                identities: [Int: LocalReferenceIdentity] = [:], discardable: Bool = true) {
         self.folder = folder
         self.files = files
-        var identities: [Int: FileIdentity] = [:]
+        self.discardable = discardable
+        var recorded: [Int: FileIdentity] = [:]
         for index in localReferences where files.indices.contains(index) {
+            if let identity = identities[index] {
+                recorded[index] = FileIdentity(identity)
+                continue
+            }
             var details = stat()
             if stat(files[index].path, &details) == 0, details.st_mode & S_IFMT == S_IFREG {
-                identities[index] = FileIdentity(details)
+                recorded[index] = FileIdentity(details)
             }
         }
-        references = identities
+        references = recorded
     }
 
     /// The memberwise initializer the staging code uses, kept explicit now that another one exists.
-    private init(folder: URL, files: [URL], references: [Int: FileIdentity]) {
+    private init(folder: URL, files: [URL], references: [Int: FileIdentity], discardable: Bool = true) {
         self.folder = folder
         self.files = files
         self.references = references
+        self.discardable = discardable
+    }
+
+    /// Hand these exact files to a turn without copying them again, because they are already on the
+    /// computer the turn runs on and the caller owns them. Oversized references are re-checked against
+    /// the identity recorded when the user attached them, so a replaced file is refused here.
+    public func reusingInPlace() throws -> Self {
+        for (index, expected) in references where files.indices.contains(index) {
+            var details = stat()
+            guard stat(files[index].path, &details) == 0, details.st_mode & S_IFMT == S_IFREG else {
+                throw Failure(message: "\(files[index].lastPathComponent) is no longer available. Attach it again.")
+            }
+            guard FileIdentity(details) == expected else {
+                throw Failure(message: "\(files[index].lastPathComponent) changed. Attach it again to share its current version.")
+            }
+        }
+        return Self(folder: folder, files: files, references: references, discardable: false)
     }
 
     public static func folder(in dataFolder: URL, agentID: UUID) -> URL {
@@ -123,7 +177,12 @@ public struct ChatAttachments {
         }
     }
 
-    public func discard() { try? FileManager.default.removeItem(at: folder) }
+    /// Removes the batch this turn created. A batch the caller owns — the room's own copies — is left
+    /// alone, because other replies still point at it.
+    public func discard() {
+        guard discardable else { return }
+        try? FileManager.default.removeItem(at: folder)
+    }
 
     private static func tooLarge(_ name: String) -> Failure { Failure(message: "\(name) exceeds the 25 MB attachment limit. A This Mac agent can receive it by path.") }
 

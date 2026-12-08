@@ -92,8 +92,10 @@ extension ChatAttachments {
 
     /// `keeping` lists the batches a chat can still point at. Their folders are never swept, so a
     /// long conversation keeps its files; everything else that no chat references is removed once it
-    /// is a day old.
-    func copyToSandbox(shell: GuestShell, ip: String, keeping: [UUID] = []) async throws -> StagedBatch? {
+    /// is a day old. An empty list is authoritative — it means no chat points at anything, so every
+    /// unreferenced folder goes. Nil means the inventory could not be taken, and then only the
+    /// age-based legacy rule is safe to apply.
+    func copyToSandbox(shell: GuestShell, ip: String, keeping: [UUID]?) async throws -> StagedBatch? {
         guard !containsLocalReferences else { throw CocoaError(.fileReadTooLarge) }
         guard !files.isEmpty else { return nil }
         try Task.checkCancellation()
@@ -180,16 +182,20 @@ extension ChatAttachments {
     /// Remove staged batches no chat points at, plus the hidden batches earlier builds wrote.
     /// A referenced batch is kept however old it is, so a sweep can't pull files out from under a
     /// conversation that still names them.
-    static func sweep(parent: String, guestUser: String, keeping: [UUID]) -> String {
+    static func sweep(parent: String, guestUser: String, keeping: [UUID]?) -> String {
         let quotedParent = quote(parent)
         let home = quote("/home/\(guestUser)")
         // Earlier builds staged into a dot-directory in the guest's home; nothing references it now.
+        // The directory is only there on a guest, so the check keeps a successful sweep from
+        // reporting the failure of a `find` against a path that does not exist.
         let legacy = """
-        find \(home) -mindepth 1 -maxdepth 1 -type d -name '.agent-s-attachments-*' \\
-            -mtime +7 -exec rm -rf -- {} + 2>/dev/null
+        if [ -d \(home) ]; then
+            find \(home) -mindepth 1 -maxdepth 1 -type d -name '.agent-s-attachments-*' \\
+                -mtime +7 -exec rm -rf -- {} + 2>/dev/null
+        fi
         """
-        guard !keeping.isEmpty else {
-            // Without a list of live batches, only the age-based rule is safe to apply.
+        guard let keeping else {
+            // The inventory could not be taken, so only the age-based rule is safe to apply.
             return legacy
         }
         // `sh -c` takes the keep list as $0, so every directory arrives in "$@" and none is lost.

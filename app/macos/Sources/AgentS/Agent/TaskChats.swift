@@ -69,25 +69,29 @@ extension AgentSession {
     }
 }
 
-/// What a member staged on its computer for a room, and whether those are paths on this Mac.
+/// A copy of one room source that a particular computer already has. Keyed by source and computer,
+/// not by member, so two members on the same computer share one copy instead of staging it twice.
 struct TaskChatStagedAttachments: Codable, Equatable {
-    var paths: [String]
-    var isLocal: Bool
+    var sourceBatchID: UUID
     /// Which computer the paths are on. A route that now points at another computer must not reuse
     /// them, even though both are "not this Mac".
-    var destination: String? = nil
+    var destination: String
+    var paths: [String]
     /// Folders on that computer, so the guest sweep never removes one a live chat still names.
     var batchIDs: [UUID]? = nil
 }
 
-/// The room's own copies of the files from its most recent attachment message. A follow-up reply
-/// on another computer can stage the same files from here instead of asking the user to attach them
-/// again.
+/// The room's own copy of one attachment message, kept on this Mac for the room's lifetime. A
+/// follow-up reply on any computer can be given these files instead of asking the user to attach
+/// them again, and the room's copy is never discarded when a turn ends.
 struct TaskChatSourceAttachments: Codable, Equatable {
     var batchID: UUID
     var names: [String]
     /// Indices that stayed at the user's original path because the file was too large to copy.
     var localReferencePaths: [String: String]? = nil
+    /// What those files were when the user attached them. Recorded so a later turn compares the file
+    /// against the original rather than against itself.
+    var localReferenceIdentities: [String: LocalReferenceIdentity]? = nil
 
     var hasLocalReferences: Bool { localReferencePaths?.isEmpty == false }
 }
@@ -109,12 +113,12 @@ struct TaskChatRoom: Identifiable, Codable {
     fileprivate var reservedHandles: Set<String> = []
     fileprivate var saiSessions: [UUID: TaskSaiSession]?
     fileprivate var pausedReplies: [PausedTaskReply]?
-    /// Files each member staged on its computer for this room. Every reply gets a fresh session, so
-    /// the room — not the session — has to remember them for follow-up messages to keep access.
-    fileprivate var stagedAttachments: [UUID: TaskChatStagedAttachments]?
-    /// The files from the most recent attachment message, kept at room scope so every member can
-    /// be given them on a follow-up, not just the member that happened to reply first.
-    fileprivate var sourceAttachments: TaskChatSourceAttachments?
+    /// One copy of a room source per computer. Every reply gets a fresh session, so the room — not
+    /// the session — has to remember them for follow-up messages to keep access.
+    fileprivate var stagedAttachments: [String: TaskChatStagedAttachments]?
+    /// Each attachment message's own copies, keyed by the message that carried it, so a follow-up
+    /// about one attachment never receives a later, different one.
+    fileprivate var sourceAttachments: [UUID: TaskChatSourceAttachments]?
 
     func approvedCodexWorkspace(for memberID: UUID) -> URL? { routes[memberID]?.codexWorkspaceURL }
     func approvedCodexSandboxMode(for memberID: UUID) -> CodexSandboxMode? { routes[memberID]?.localCodexSandboxMode }
@@ -520,10 +524,12 @@ final class TaskChats: ObservableObject {
             updated[index].saiSessions = updated[index].saiSessions?.filter {
                 routes[$0.key] != nil && routes[$0.key] == oldRoutes[$0.key]
             }
-            // Staged paths belong to the computer that wrote them, so a removed member or a changed
-            // route invalidates them. Otherwise a re-added member would recover stale paths.
+            // Staged paths belong to the computer that wrote them. Keep a copy only while some
+            // member's route still points at that computer, so a changed route re-stages instead of
+            // recovering files from a computer nobody can reach any more.
+            let destinations = Set(routes.values.map(\.attachmentDestination))
             updated[index].stagedAttachments = updated[index].stagedAttachments?.filter {
-                routes[$0.key] != nil && routes[$0.key] == oldRoutes[$0.key]
+                destinations.contains($0.value.destination)
             }
             updated[index].pausedReplies = updated[index].continuationOffers.map(\.reply)
             guard persist(updated) else { return false }
@@ -618,13 +624,27 @@ final class TaskChats: ObservableObject {
         updated[index].messages.append(message)
         if let attachments, let batchID = UUID(uuidString: attachments.folder.lastPathComponent) {
             var localReferencePaths: [String: String] = [:]
+            var localReferenceIdentities: [String: LocalReferenceIdentity] = [:]
             for (index, file) in attachments.files.enumerated() where attachments.isLocalReference(at: index) {
                 localReferencePaths[String(index)] = file.path
+                if let identity = attachments.localReferenceIdentities[index] {
+                    localReferenceIdentities[String(index)] = identity
+                }
             }
-            updated[index].sourceAttachments = TaskChatSourceAttachments(
+            var sources = updated[index].sourceAttachments ?? [:]
+            sources[message.id] = TaskChatSourceAttachments(
                 batchID: batchID,
                 names: attachments.files.map(\.lastPathComponent),
-                localReferencePaths: localReferencePaths.isEmpty ? nil : localReferencePaths)
+                localReferencePaths: localReferencePaths.isEmpty ? nil : localReferencePaths,
+                localReferenceIdentities: localReferenceIdentities.isEmpty ? nil : localReferenceIdentities)
+            // Only recent attachment messages can still be continued, so keep the newest and drop the
+            // rest rather than growing the room forever.
+            if sources.count > 12 {
+                let recent = updated[index].messages.suffix(400).map(\.id).filter { sources[$0] != nil }.suffix(12)
+                let keep = Set(recent)
+                sources = sources.filter { keep.contains($0.key) }
+            }
+            updated[index].sourceAttachments = sources
         }
         let resumedRequests = Set(offers.map(\.reply.originalUserMessageID))
         let resumedTriggers = Set(offers.flatMap(\.reply.triggerIDs))
@@ -703,46 +723,93 @@ final class TaskChats: ObservableObject {
     /// Every staged batch a group room can still point at, for the app-wide keep list.
     var attachmentBatchesInUse: [UUID] { liveAttachmentBatches() }
 
-    /// Staged files may only be reused on the computer that wrote them. A route that now points at
-    /// another computer has to stage the room's own copies again instead.
-    static func stagedForRestore(_ staged: TaskChatStagedAttachments?, destination: String)
-        -> TaskChatStagedAttachments? {
-        guard let staged, staged.destination == destination else { return nil }
+    /// One copy of one room source belongs to one computer. Members on the same computer share it.
+    static func stagingKey(sourceBatchID: UUID, destination: String) -> String {
+        "\(sourceBatchID.uuidString)|\(destination)"
+    }
+
+    /// The copy a computer already has of one source, or nil when it has never staged it.
+    static func stagedForRestore(_ staged: [String: TaskChatStagedAttachments]?, sourceBatchID: UUID,
+                                 destination: String) -> TaskChatStagedAttachments? {
+        guard let staged = staged?[stagingKey(sourceBatchID: sourceBatchID, destination: destination)],
+              staged.destination == destination else { return nil }
         return staged
     }
 
-    /// What a member has staged on its computer for a room. Read by tests and diagnostics.
-    func stagedAttachments(for memberID: UUID, in roomID: UUID) -> TaskChatStagedAttachments? {
-        rooms.first { $0.id == roomID }?.stagedAttachments?[memberID]
+    /// What a computer has staged of one source for a room. Read by tests and diagnostics.
+    func stagedAttachments(sourceBatchID: UUID, destination: String, in roomID: UUID) -> TaskChatStagedAttachments? {
+        rooms.first { $0.id == roomID }.flatMap {
+            Self.stagedForRestore($0.stagedAttachments, sourceBatchID: sourceBatchID, destination: destination)
+        }
     }
 
-    /// The room's own copies of its most recent attachment message. Read by tests and diagnostics.
+    /// The room's own copy of one attachment message. Read by tests and diagnostics.
+    func sourceAttachments(forMessage messageID: UUID, in roomID: UUID) -> TaskChatSourceAttachments? {
+        rooms.first { $0.id == roomID }?.sourceAttachments?[messageID]
+    }
+
+    /// The room's most recent attachment message. Read by tests and diagnostics.
     func sourceAttachments(in roomID: UUID) -> TaskChatSourceAttachments? {
-        rooms.first { $0.id == roomID }?.sourceAttachments
+        guard let room = rooms.first(where: { $0.id == roomID }) else { return nil }
+        return room.messages.reversed().lazy.compactMap { room.sourceAttachments?[$0.id] }.first
     }
 
-    /// Rebuild the room's attachment batch for a member's turn, using the copies the room already
-    /// owns. Only routes that read files from a computer can use it, and an oversized local file is
-    /// only offered to a This Mac agent that is allowed to read it in place.
-    /// Whether a member can be given the room's own attachment copies on a later turn.
+    /// Whether a member can be given the room's own attachment copies on a later turn. This mirrors
+    /// the check that let the files into the room in the first place, so a route that could not have
+    /// received them originally never gets them on a follow-up either.
     static func canRestage(_ config: AgentConfig, hasLocalReferences: Bool) -> Bool {
-        (config.usesLocalComputer || config.privacy == .thisMac)
+        AppModel.canAttachFiles(to: config)
             && (!hasLocalReferences || AppModel.canReceiveLocalFileReferences(config))
     }
 
-    private func sourceAttachments(for room: TaskChatRoom, config: AgentConfig) -> ChatAttachments? {
-        guard let source = room.sourceAttachments,
-              Self.canRestage(config, hasLocalReferences: source.hasLocalReferences) else { return nil }
+    /// The attachment message a reply belongs to. A handoff keeps the round's root, a continuation
+    /// names the original message, and a quoted reply points at the message it answers — so each of
+    /// those can be followed back to the message that actually carried the files. A standalone
+    /// message about something else resolves to nothing.
+    private func sourceMessageID(for rootID: UUID, in room: TaskChatRoom) -> UUID? {
+        var queue: [UUID] = [rootID]
+        if let round = rounds[rootID] { queue.append(round.originalUserMessageID) }
+        if let quoted = room.messages.first(where: { $0.id == rootID })?.replyToMessageID,
+           let parent = room.messages.first(where: { $0.id == quoted }) {
+            queue.append(room.taskIndex?.requestID(for: parent) ?? parent.id)
+        }
+        // The user's next message after attaching files is about those files — "now run it". A
+        // message that comes after other user messages is not, so it never inherits them.
+        if let position = room.messages.firstIndex(where: { $0.id == rootID }),
+           let previous = room.messages[..<position].last(where: { $0.author == .user }),
+           room.sourceAttachments?[previous.id] != nil {
+            queue.append(previous.id)
+        }
+        var visited: Set<UUID> = []
+        while !queue.isEmpty {
+            let current = queue.removeFirst()
+            guard visited.insert(current).inserted else { continue }
+            if room.sourceAttachments?[current] != nil { return current }
+            if case let .followUp(parent)? = room.taskIndex?.decisions[current] {
+                queue.append(parent.requestID)
+            }
+        }
+        return nil
+    }
+
+    /// The room's own files, rebuilt as an attachment batch. The folder is the room's, so the turn
+    /// must not delete it, and oversized files keep the identity recorded when the user attached
+    /// them so a replaced file is refused instead of silently accepted.
+    private func roomAttachmentBatch(_ source: TaskChatSourceAttachments, in room: TaskChatRoom,
+                                    config: AgentConfig) -> ChatAttachments? {
+        guard Self.canRestage(config, hasLocalReferences: source.hasLocalReferences) else { return nil }
         let batch = ChatAttachments.folder(in: files.root, agentID: room.id)
             .appendingPathComponent(source.batchID.uuidString, isDirectory: true)
         var urls: [URL] = []
         var localReferences: Set<Int> = []
+        var identities: [Int: LocalReferenceIdentity] = [:]
         for (index, name) in source.names.enumerated() {
             guard !name.isEmpty, !name.contains("/"), name != ".", name != ".." else { return nil }
             if let path = source.localReferencePaths?[String(index)] {
                 guard FileManager.default.fileExists(atPath: path) else { return nil }
                 urls.append(URL(fileURLWithPath: path))
                 localReferences.insert(index)
+                if let identity = source.localReferenceIdentities?[String(index)] { identities[index] = identity }
             } else {
                 let url = batch.appendingPathComponent(String(index), isDirectory: true)
                     .appendingPathComponent(name, isDirectory: false)
@@ -751,7 +818,26 @@ final class TaskChats: ObservableObject {
             }
         }
         guard !urls.isEmpty else { return nil }
-        return ChatAttachments(adopting: batch, files: urls, localReferences: localReferences)
+        return ChatAttachments(adopting: batch, files: urls, localReferences: localReferences,
+                               identities: identities, discardable: false)
+    }
+
+    /// Record what one computer now has of one source, as soon as it is known. Recording at staging
+    /// time rather than at turn end is what lets a second reply on the same computer reuse the copy
+    /// instead of staging the same batch again.
+    private func recordStaged(_ paths: [String], batchIDs: [UUID], sourceBatchID: UUID?,
+                              destination: String, in roomID: UUID) {
+        guard let sourceBatchID, !paths.isEmpty else { return }
+        guard let index = rooms.firstIndex(where: { $0.id == roomID }) else { return }
+        var updated = rooms
+        var staged = updated[index].stagedAttachments ?? [:]
+        let key = Self.stagingKey(sourceBatchID: sourceBatchID, destination: destination)
+        staged[key] = TaskChatStagedAttachments(
+            sourceBatchID: sourceBatchID, destination: destination,
+            paths: ChatAttachments.retaining(paths, in: staged[key]?.paths ?? []),
+            batchIDs: ChatAttachments.retaining(batchIDs, in: staged[key]?.batchIDs ?? []))
+        updated[index].stagedAttachments = staged
+        if !persist(updated) { rooms = updated }
     }
 
     private func nextTranscriptOrder() -> Int {
@@ -1004,7 +1090,10 @@ final class TaskChats: ObservableObject {
             updated[index].members.removeAll { $0.id == id }
             updated[index].routes.removeValue(forKey: id)
             updated[index].assignmentMemory?.removeAll { $0.preferredResponderID == id }
-            updated[index].stagedAttachments?.removeValue(forKey: id)
+            let destinations = Set(updated[index].routes.values.map(\.attachmentDestination))
+            updated[index].stagedAttachments = updated[index].stagedAttachments?.filter {
+                destinations.contains($0.value.destination)
+            }
             updated[index].saiSessions?.removeValue(forKey: id)
             updated[index].pausedReplies = updated[index].continuationOffers.map(\.reply)
             changed = true
@@ -1143,25 +1232,36 @@ final class TaskChats: ObservableObject {
             config.autoApproveActions = room.autoApproveActions
             config.askBeforeSandboxRuns = room.askBeforeSandboxRuns
             let session = AgentSession(config: config, isTaskRun: true, modelCredentialOwner: bot.id)
-            // A reply gets a fresh session every time, so the room carries the files forward.
-            let destination = bot.config.attachmentDestination
-            if let staged = Self.stagedForRestore(room.stagedAttachments?[member.id], destination: destination) {
-                session.restoreConversationAttachments(staged.paths, isLocal: staged.isLocal,
-                                                       batchIDs: staged.batchIDs ?? [])
+            // A reply gets a fresh session every time, so the room carries the files forward. The
+            // files belong to the attachment message this reply is about, not to the newest one.
+            let destination = config.attachmentDestination
+            let sourceID = sourceMessageID(for: request.rootID, in: room)
+            let source = sourceID.flatMap { room.sourceAttachments?[$0] }
+            if let source, let staged = Self.stagedForRestore(room.stagedAttachments, sourceBatchID: source.batchID,
+                                                              destination: destination) {
+                session.restoreConversationAttachments(staged.paths, isLocal: false, batchIDs: staged.batchIDs ?? [])
             }
-            session.guestAttachmentBatchesInUse = model?.liveAttachmentBatches() ?? liveAttachmentBatches()
+            session.guestAttachmentBatchesInUse = model?.liveAttachmentBatches()
             let run = TaskChatRun(taskID: room.id, originalUserMessageID: round.originalUserMessageID,
                                   member: member, session: session, cloneNumber: request.cloneNumber,
                                   transcriptOrder: nextTranscriptOrder())
             running.append(RunningRequest(run: run, request: request))
             session.onTurnEnded = { [weak self] session, success in self?.complete(session, success: success) }
+            session.onStagedAttachments = { [weak self] paths, isLocal, batchIDs in
+                // This Mac reads the room's own copies in place, so there is nothing to record: the
+                // source itself is the copy, and recording it as a guest copy would make the next
+                // turn think it had already staged files it cannot name.
+                guard !isLocal else { return }
+                self?.recordStaged(paths, batchIDs: batchIDs, sourceBatchID: source?.batchID,
+                                   destination: destination, in: request.taskID)
+            }
             let attachments: ChatAttachments?
-            if request.includesAttachments {
-                attachments = round.attachments
-            } else if session.conversationAttachmentPaths.isEmpty {
-                // A text-only follow-up on a member that hasn't staged these files yet: hand it the
-                // room's copies so a second member on the same computer still sees them.
-                attachments = sourceAttachments(for: room, config: config)
+            if let source, let batch = roomAttachmentBatch(source, in: room, config: config),
+               session.conversationAttachmentPaths.isEmpty {
+                // The room's own copies. On This Mac they are handed over in place and never deleted
+                // with the turn; on another computer they are staged once and reused by every member
+                // on that computer.
+                attachments = batch
             } else {
                 attachments = nil
             }
@@ -1317,21 +1417,20 @@ final class TaskChats: ObservableObject {
         if let index = rooms.firstIndex(where: { $0.id == request.taskID }) {
             var updated = rooms
             updated[index].unfinishedRuns = max(0, updated[index].unfinishedRuns - 1)
-            if !session.conversationAttachmentPaths.isEmpty {
+            // The staging callback already recorded this copy. Recording again with the turn's final
+            // state keeps a reply that finished without staging anything from losing an earlier one.
+            if !session.conversationAttachmentPaths.isEmpty, !session.conversationAttachmentsAreLocal,
+               let sourceID = sourceMessageID(for: request.rootID, in: updated[index]),
+               let sourceBatchID = updated[index].sourceAttachments?[sourceID]?.batchID {
                 let destination = session.config.attachmentDestination
                 var staged = updated[index].stagedAttachments ?? [:]
-                // A clone can finish after another reply for the same member. Merge into the latest
-                // room state instead of replacing whatever that reply recorded.
-                let existing = staged[active.member.id]
-                let sameDestination = existing?.destination == destination
-                staged[active.member.id] = TaskChatStagedAttachments(
-                    paths: ChatAttachments.retaining(session.conversationAttachmentPaths,
-                                                     in: sameDestination ? existing?.paths ?? [] : []),
-                    isLocal: session.conversationAttachmentsAreLocal,
-                    destination: destination,
-                    batchIDs: session.conversationAttachmentsAreLocal ? []
-                        : ChatAttachments.retaining(session.conversationAttachmentBatchIDs,
-                                                    in: sameDestination ? existing?.batchIDs ?? [] : []))
+                let key = Self.stagingKey(sourceBatchID: sourceBatchID, destination: destination)
+                let existing = staged[key]
+                staged[key] = TaskChatStagedAttachments(
+                    sourceBatchID: sourceBatchID, destination: destination,
+                    paths: ChatAttachments.retaining(session.conversationAttachmentPaths, in: existing?.paths ?? []),
+                    batchIDs: ChatAttachments.retaining(session.conversationAttachmentBatchIDs,
+                                                        in: existing?.batchIDs ?? []))
                 updated[index].stagedAttachments = staged
             }
             let author = TaskChatMessage.Author.bot(id: active.member.id, name: session.config.name,
@@ -1585,8 +1684,9 @@ final class TaskChats: ObservableObject {
             else { "The user asked the group to review attachments." }
         // Say the files are unavailable only when this member really can't be given them.
         let memberConfig = model?.agents.first(where: { $0.id == member.id })?.config
-        let roomFilesAvailable = room.sourceAttachments != nil && memberConfig.map {
-            Self.canRestage($0, hasLocalReferences: room.sourceAttachments?.hasLocalReferences ?? false)
+        let source = sourceMessageID(for: request.rootID, in: room).flatMap { room.sourceAttachments?[$0] }
+        let roomFilesAvailable = source != nil && memberConfig.map {
+            Self.canRestage($0, hasLocalReferences: source?.hasLocalReferences ?? false)
         } == true
         let attachmentContext = original.attachmentNames != nil && !request.includesAttachments && !roomFilesAvailable
             ? "\nThe original message included attachments. Use the group's written context if you need details from them."
