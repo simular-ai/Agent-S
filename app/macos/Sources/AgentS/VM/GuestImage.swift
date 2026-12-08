@@ -12,7 +12,8 @@ enum GuestImage {
     static let imageURL = URL(string: "https://cloud.debian.org/images/cloud/trixie/\(imageRelease)/debian-13-generic-arm64-\(imageRelease).tar.xz")!
     // The generic ARM64 archive entry in this release's SHA512SUMS.
     private static let imageSHA512 = "800e63be2901b32689ea00a4a6eaab0df5b7ef43eb543cf59627b575cd9c279d93d791be96ba9306617d28e1973f9222d3ab490138117ee41eb7432f61e5f55f"
-    static let diskSize: UInt64 = 32 * 1024 * 1024 * 1024
+    /// Sparse on the Mac: the file takes only what the guest has written.
+    static let diskSize: UInt64 = 64 * 1024 * 1024 * 1024
 
     enum PreparationStep: Equatable {
         case working(String)
@@ -66,6 +67,17 @@ enum GuestImage {
             await report(.working("Writing the computer's first-boot setup…"))
             try writeSeed(files: files)
         }
+    }
+
+    /// Grows a disk made with an earlier, smaller size. Only before a cold boot: a saved
+    /// checkpoint expects the disk it was saved with. cloud-init grows the root partition and
+    /// its filesystem at every boot.
+    static func growDiskIfSmaller(_ disk: URL) throws {
+        let size = try FileManager.default.attributesOfItem(atPath: disk.path)[.size] as? UInt64 ?? 0
+        guard size > 0, size < diskSize else { return }
+        let handle = try FileHandle(forWritingTo: disk)
+        defer { try? handle.close() }
+        try handle.truncate(atOffset: diskSize)
     }
 
     /// The cloud-init NoCloud seed: a small ISO labelled `cidata` with `user-data` and `meta-data`.

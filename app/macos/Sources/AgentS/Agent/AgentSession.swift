@@ -995,6 +995,11 @@ final class AgentSession: ObservableObject, Identifiable {
                 completeTurn(success: false, stoppedSafely: true)
                 return
             }
+            guard await ensureSandboxDiskSpace(shell: shell, ip: ip) else {
+                if turn == turnID { completeTurn(success: false, stoppedSafely: true) }
+                return
+            }
+            guard turn == turnID, isRunning, !Task.isCancelled else { return }
             let paths: [String]
             let guestImages: [DeepSeekGuestImage]
             do {
@@ -1019,6 +1024,24 @@ final class AgentSession: ObservableObject, Identifiable {
                   provider: provider, apiKey: apiKey, tunnel: tunnel, modelLimits: limits,
                   acceptsImages: acceptsImages, guestImages: guestImages)
         }
+    }
+
+    /// Frees sandbox disk space when it runs low, before the turn writes anything. Returns false
+    /// when there is too little left for the turn to start.
+    private func ensureSandboxDiskSpace(shell: GuestShell, ip: String) async -> Bool {
+        let output: String
+        do {
+            output = try await shell.run(GuestDiskSpace.ensureCommand, on: ip,
+                                         timeout: TimeInterval(GuestDiskSpace.ensureTimeoutSeconds + 15))
+        } catch {
+            // A guest without the script yet, or a cleanup that ran out of time: the turn itself
+            // reports a full disk if it meets one.
+            NSLog("Agent S: checking the sandbox's disk space failed: %@", "\(error)")
+            return true
+        }
+        guard let report = GuestDiskSpace.Report.parse(output), let message = report.message else { return true }
+        notice(message, isError: report.isCritical)
+        return !report.isCritical
     }
 
     private func start(_ prompt: String, harness: Harness, shell: GuestShell, ip: String, model: String, ollamaURL: String,
@@ -2112,6 +2135,8 @@ final class AgentSession: ObservableObject, Identifiable {
             let message: String
             if sandboxTurn, let recovery = SandboxTurnFailure.outOfMemoryMessage(for: reason) {
                 message = recovery
+            } else if sandboxTurn, SandboxTurnFailure.isOutOfDisk(reason) {
+                message = SandboxTurnFailure.outOfDiskMessage
             } else if sandboxTurn, status == 255 {
                 message = reason.contains("remote port forwarding failed")
                     ? "The sandbox couldn't open the model connection. A previous connection may still be closing."
