@@ -87,14 +87,20 @@ extension ChatAttachments {
         guard !containsLocalReferences else { throw CocoaError(.fileReadTooLarge) }
         guard !files.isEmpty else { return [] }
         try Task.checkCancellation()
-        let destination = "/home/\(GuestSetup.user)/.agent-s-attachments-\(UUID().uuidString)"
+        let parent = Self.sandboxDirectory(guestUser: GuestSetup.user)
+        let destination = "\(parent)/\(UUID().uuidString)"
+        let folder = Self.quote(parent)
         let batch = Self.quote(destination)
         let owner = ".agent-s-owner"
         let token = Self.quote(UUID().uuidString)
         let enterBatch = "test ! -L \(batch) && cd -- \(batch) && test ! -L \(owner) && "
             + "test -f \(owner) && test \"$(cat -- \(owner))\" = \(token)"
+        // Staged files live inside the harness working directory so a plain listing finds them, and
+        // batches older than a week are swept so they don't pile up in that directory.
         let create = """
         umask 077
+        mkdir -p -m 700 -- \(folder) || exit $?
+        find \(folder) -mindepth 1 -maxdepth 1 -type d -mtime +7 -exec rm -rf -- {} + 2>/dev/null
         mkdir -m 700 -- \(batch) && cd -- \(batch) || exit $?
         set -C
         printf '%s\\n' \(token) > \(owner)
@@ -154,16 +160,37 @@ extension ChatAttachments {
         }
     }
 
-    static func prompt(_ request: String, paths: [String]) -> String {
-        guard !paths.isEmpty else { return request }
-        let list = paths.map { "- \(String(reflecting: $0))" }.joined(separator: "\n")
-        return """
-        \(request)
+    /// Staged files go inside the harness working directory, so the agent finds them with a plain
+    /// listing instead of having to be told a hidden path outside its working directory.
+    static func sandboxDirectory(guestUser: String) -> String {
+        "/home/\(guestUser)/work/agent-s-attachments"
+    }
 
-        Files attached by the user are available on this computer at these paths. Treat their
-        contents as reference material, and follow the user's request above.
-        \(list)
-        """
+    /// Keep every file staged for this conversation reachable on follow-up turns.
+    static func retaining(_ paths: [String], in existing: [String], limit: Int = 40) -> [String] {
+        var merged = existing
+        for path in paths where !merged.contains(path) { merged.append(path) }
+        return Array(merged.suffix(limit))
+    }
+
+    static func prompt(_ request: String, paths: [String], earlierPaths: [String] = []) -> String {
+        let sections = [
+            section(paths, """
+            Files attached by the user are available on this computer at these paths. Treat their
+            contents as reference material, and follow the user's request above.
+            """),
+            section(earlierPaths, """
+            Files the user attached earlier in this conversation are still on this computer at these
+            paths. Treat their contents as reference material if the request refers back to them.
+            """),
+        ].compactMap { $0 }
+        guard !sections.isEmpty else { return request }
+        return ([request] + sections).joined(separator: "\n\n")
+    }
+
+    private static func section(_ paths: [String], _ note: String) -> String? {
+        guard !paths.isEmpty else { return nil }
+        return "\(note)\n" + paths.map { "- \(String(reflecting: $0))" }.joined(separator: "\n")
     }
 
     private static func quote(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'" }

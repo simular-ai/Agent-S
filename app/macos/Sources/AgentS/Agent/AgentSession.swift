@@ -387,6 +387,8 @@ final class AgentSession: ObservableObject, Identifiable {
     private var activeHandoffTurn: HandoffTurn?
     private var pendingChatAttachments: ChatAttachments?
     private var turnAttachments: ChatAttachments?
+    /// Files already staged in the sandbox for this conversation, so follow-up turns keep access.
+    private var stagedGuestAttachmentPaths: [String] = []
     private var turnPreparation: Task<Void, Never>?
 
     struct QueuedFollowUp: Identifiable {
@@ -653,10 +655,13 @@ final class AgentSession: ObservableObject, Identifiable {
         notice(message, isError: true)
     }
 
-    private func modelPrompt(for item: ChatItem, attachmentPaths: [String] = []) -> String {
-        let paths = activeMemoryRoute?.privacy == .thisMac ? turnAttachments?.files.map(\.path) ?? [] : attachmentPaths
+    private func modelPrompt(for item: ChatItem, attachmentPaths: [String] = [],
+                             earlierPaths: [String] = []) -> String {
+        let usesMacFiles = activeMemoryRoute?.privacy == .thisMac
+        let paths = usesMacFiles ? turnAttachments?.files.map(\.path) ?? [] : attachmentPaths
+        let earlier = usesMacFiles ? [] : earlierPaths
         let text = item.text.isEmpty && turnAttachments != nil ? "Review the attached files." : item.text
-        var request = ChatAttachments.prompt(text, paths: paths)
+        var request = ChatAttachments.prompt(text, paths: paths, earlierPaths: earlier)
         if !isTaskRun {
             let draftContext = latestEditedDraft(before: item).map {
                 "The user edited the previous email draft. If asked to revise it, use this version as reference:\n\(String(reflecting: $0))\n\n"
@@ -1006,7 +1011,9 @@ final class AgentSession: ObservableObject, Identifiable {
                 return
             }
             guard turn == turnID, isRunning, !Task.isCancelled else { return }
-            let promptForModel = modelPrompt(for: item, attachmentPaths: paths)
+            let promptForModel = modelPrompt(for: item, attachmentPaths: paths,
+                                             earlierPaths: stagedGuestAttachmentPaths)
+            stagedGuestAttachmentPaths = ChatAttachments.retaining(paths, in: stagedGuestAttachmentPaths)
             let message = screen.map { "[\($0)]\n\n\(promptForModel)" } ?? promptForModel
             start(message, harness: harness, shell: shell, ip: ip, model: model, ollamaURL: ollamaURL,
                   provider: provider, apiKey: apiKey, tunnel: tunnel, modelLimits: limits,
@@ -1989,6 +1996,7 @@ final class AgentSession: ObservableObject, Identifiable {
         memoryTurn = nil
         chatItemRequest = nil
         items = []
+        stagedGuestAttachmentPaths = []
         individualTaskIndex = GroupChatTaskIndex()
         sessions = [:]
         sandboxSessions = [:]
