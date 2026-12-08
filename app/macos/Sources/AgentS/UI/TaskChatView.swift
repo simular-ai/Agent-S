@@ -1243,18 +1243,16 @@ private struct TaskChatLiveRun: View {
 
     var body: some View {
         let approvals = session.pendingActionItems
-        let approvalIDs = Set(approvals.map(\.id))
-        let transcript = ChatTranscript(session.items)
         let status = if session.isStopping {
             String(localized: "Stopping…")
         } else if !approvals.isEmpty {
             String(localized: "Needs approval")
         } else {
-            activityStatus(in: transcript)
+            TaskChatLiveStatus.status(in: session.items, isRunning: session.isRunning)
         }
         let avatar = AgentAvatar(config: session.config, size: TaskChatMessageLayout.avatarSize)
         TaskChatAgentRow(avatar: avatar) {
-            content(transcript: transcript, approvalIDs: approvalIDs, status: status)
+            content(approvals: approvals, status: status)
         }
         .task(id: showsActivity) {
             guard showsActivity else { return }
@@ -1270,8 +1268,9 @@ private struct TaskChatLiveRun: View {
         }
     }
 
-    private func content(transcript: ChatTranscript, approvalIDs: Set<String>, status: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func content(approvals: [ChatItem], status: String) -> some View {
+        let approvalIDs = Set(approvals.map(\.id))
+        return VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
                     Text(verbatim: name).font(.callout.weight(.semibold)).lineLimit(1).help(name)
@@ -1308,40 +1307,27 @@ private struct TaskChatLiveRun: View {
                     }
                 }
             }
-            ForEach(transcript.rows) { row in
-                switch row.content {
-                case let .activity(steps):
-                    if showsActivity {
+            if showsActivity {
+                ForEach(ChatTranscript(session.items).rows) { row in
+                    switch row.content {
+                    case let .activity(steps):
                         ChatActivitySteps(steps: steps, isCurrentTurnRunning: session.isRunning && row.isCurrentTurn,
                                           expandedStepSelection: $expandedStepID)
                             .background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
                             .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.hairline).allowsHitTesting(false) }
-                    }
-                case let .message(item):
-                    // The .user row contains the generated group prompt. The reply itself is added to the
-                    // transcript when the turn ends, so this row stays one line while it is written.
-                    if approvalIDs.contains(item.id) {
-                        ChatRow(item: item).environmentObject(session)
-                            .id(TaskChatView.ScrollAnchor.approval(item.id))
+                    case let .message(item):
+                        if approvalIDs.contains(item.id) { approvalRow(item) }
                     }
                 }
+            } else {
+                ForEach(approvals) { item in approvalRow(item) }
             }
         }
     }
 
-    private func activityStatus(in transcript: ChatTranscript) -> String {
-        for row in transcript.rows.reversed() {
-            guard row.isCurrentTurn else { break }
-            switch row.content {
-            case let .activity(steps):
-                let summary = ChatActivityBar.Summary(steps: steps, isCurrentTurnRunning: session.isRunning,
-                                                      showsWorking: false, didCompleteTurn: row.didCompleteTurn)
-                return summary.isWorking ? summary.title : String(localized: "Thinking…")
-            case let .message(item):
-                if item.kind == .agent { return TaskChatLiveStatus.line(in: item.text) }
-            }
-        }
-        return String(localized: "Thinking…")
+    private func approvalRow(_ item: ChatItem) -> some View {
+        ChatRow(item: item).environmentObject(session)
+            .id(TaskChatView.ScrollAnchor.approval(item.id))
     }
 }
 
