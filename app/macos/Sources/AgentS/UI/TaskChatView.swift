@@ -1245,7 +1245,6 @@ private struct TaskChatLiveRun: View {
         let approvals = session.pendingActionItems
         let approvalIDs = Set(approvals.map(\.id))
         let transcript = ChatTranscript(session.items)
-        let latestReplyID = session.taskProgressMessages.last?.id
         let status = if session.isStopping {
             String(localized: "Stopping…")
         } else if !approvals.isEmpty {
@@ -1255,7 +1254,7 @@ private struct TaskChatLiveRun: View {
         }
         let avatar = AgentAvatar(config: session.config, size: TaskChatMessageLayout.avatarSize)
         TaskChatAgentRow(avatar: avatar) {
-            content(transcript: transcript, latestReplyID: latestReplyID, approvalIDs: approvalIDs, status: status)
+            content(transcript: transcript, approvalIDs: approvalIDs, status: status)
         }
         .task(id: showsActivity) {
             guard showsActivity else { return }
@@ -1271,8 +1270,7 @@ private struct TaskChatLiveRun: View {
         }
     }
 
-    private func content(transcript: ChatTranscript, latestReplyID: String?, approvalIDs: Set<String>,
-                         status: String) -> some View {
+    private func content(transcript: ChatTranscript, approvalIDs: Set<String>, status: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
@@ -1298,6 +1296,10 @@ private struct TaskChatLiveRun: View {
                 .help(status)
                 .accessibilityHint(showsActivity ? "Hide activity" : "Show activity")
             }
+            // The message this member is answering stays in view; only its reply waits for the end of the turn.
+            if let quote {
+                TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal)
+            }
             if showsActivity {
                 HStack(spacing: 8) {
                     AgentComputerBadge(platform: model.computerPlatform(for: session.config))
@@ -1316,12 +1318,9 @@ private struct TaskChatLiveRun: View {
                             .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.hairline).allowsHitTesting(false) }
                     }
                 case let .message(item):
-                    // The .user row contains the generated group prompt.
-                    if item.id == latestReplyID {
-                        TaskChatAgentReply(text: item.text, mentionFormatting: mentionFormatting,
-                                           quote: quote, revealOriginal: revealOriginal)
-                            .padding(.vertical, 2)
-                    } else if approvalIDs.contains(item.id) {
+                    // The .user row contains the generated group prompt. The reply itself is added to the
+                    // transcript when the turn ends, so this row stays one line while it is written.
+                    if approvalIDs.contains(item.id) {
                         ChatRow(item: item).environmentObject(session)
                             .id(TaskChatView.ScrollAnchor.approval(item.id))
                     }
@@ -1339,7 +1338,7 @@ private struct TaskChatLiveRun: View {
                                                       showsWorking: false, didCompleteTurn: row.didCompleteTurn)
                 return summary.isWorking ? summary.title : String(localized: "Thinking…")
             case let .message(item):
-                if item.kind == .agent { return String(localized: "Writing reply…") }
+                if item.kind == .agent { return TaskChatLiveStatus.line(in: item.text) }
             }
         }
         return String(localized: "Thinking…")

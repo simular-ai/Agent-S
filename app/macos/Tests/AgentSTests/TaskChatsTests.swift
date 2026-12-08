@@ -231,6 +231,31 @@ struct TaskChatsTests {
         #expect(chats.rooms.first?.messages.contains { $0.text.contains("is taking over") } == false)
     }
 
+    @Test func aRunThatEndsLandsUnderRequestsThatArrivedWhileItRan() throws {
+        let id = UUID()
+        let files = try makeFixture([id])
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+        try #require(chats.send("Review the notes", to: id))
+        var running: AgentSession?
+        chats.advance(agents: [AgentSession(config: agent)]) { _, session, _ in
+            running = session
+            return .started
+        }
+        let session = try #require(running)
+        // A second request arrives while the first member is still working.
+        try #require(chats.send("Review the follow-up", to: id))
+
+        session.noticeFromApp("Codex stopped: workspace routing discovery timed out")
+        session.onTurnEnded?(session, false)
+
+        // The end of the run is written under the request that arrived while it was working, so the
+        // reader is never pulled up to a line that appeared above the one they were watching.
+        let messages = try #require(chats.rooms.first).messages
+        #expect(messages.last?.text.contains("couldn’t finish") == true)
+        #expect(messages.dropLast().last?.text == "Review the follow-up")
+    }
+
     @Test func trajectoryRetentionRemovesOldFilesWithoutRemovingMessages() throws {
         let id = UUID()
         try withRooms([id]) { chats, files in
