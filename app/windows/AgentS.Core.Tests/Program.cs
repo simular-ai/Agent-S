@@ -101,6 +101,7 @@ await PrivateAgentTests.OpenRouter(Check);
 await HarnessTests.Run(Check);
 await HarnessRulesTests.Run(Check);
 await ThisPcTests.Run(Check);
+await WorkspaceCardTests.Run(Check);
 MarkdownTests.Run(Check);
 await BoxTests.Run(Check);
 await BoxAgentToolsTests.Run(Check);

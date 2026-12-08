@@ -21,6 +21,7 @@ internal static class HostCodex
         var work = Path.Combine(root, "work", agentId.ToString("N"));
         Directory.CreateDirectory(profile);
         Directory.CreateDirectory(work);
+        if (tools is CommandHostTools) WorkspaceCard.Install(work);
         var start = ThisPcRpc.StartInfo(executable, work, profile);
         string provider = usesAccount ? "openai" : "agent_s_this_pc";
         start.Environment["CODEX_HOME"] = profile;
@@ -94,10 +95,16 @@ internal static class HostCodex
             ["sandboxPolicy"] = new { type = "readOnly", networkAccess = false },
         };
         if (tools is CommandHostTools)
-            turnOptions["additionalContext"] = new Dictionary<string, object>
+        {
+            var context = new Dictionary<string, object>
             {
                 ["agent-s-this-pc"] = new { kind = "application", value = ThisPcCommand.CodexHostGuidance },
             };
+            // This PC turns have no Codex execution environment, so Codex cannot discover the file itself.
+            if (WorkspaceCard.Read(work) is { } card)
+                context["agent-s-workspace-card"] = new { kind = "application", value = card };
+            turnOptions["additionalContext"] = context;
+        }
         if (!usesAccount) turnOptions["model"] = model;
         var turn = await rpc.Request("turn/start", turnOptions, token);
         var turnId = turn.Get("turn").String("id") ?? throw new PrivateComputerException("Codex did not start a turn.");
