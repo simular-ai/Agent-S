@@ -1131,6 +1131,8 @@ final class AppModel: ObservableObject {
         if let data = try? Data(contentsOf: agentsFile),
            let saved = try? JSONDecoder().decode([SavedAgent].self, from: data), !saved.isEmpty {
             saved.forEach { adopt(AgentSession(saved: $0)) }
+            // A chat that recovered its task titles from their own requests has to keep them.
+            if agents.contains(where: { $0.retitledLegacyTasks > 0 }) { saveAgents() }
             // Agents saved before headshots get a color each.
             for (index, session) in agents.enumerated() where session.config.avatarColor == nil {
                 session.config.avatarColor = index % AgentAvatar.palette.count

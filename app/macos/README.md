@@ -251,6 +251,10 @@ that on This Mac it asks before an action such as opening an app.
   member is taking over, and that the new member's reply accounts for what the
   first one left. Name a member with `@` and stop it the same way: it should keep
   its own stop and no one should take over.
+- Open **Tasks** in a room saved by a build from before #441, where many rows
+  read "Fix local VM clipboard". After relaunching, each of those rows should read
+  the request it was created from, and a task that already had its own title
+  should be unchanged. The same check applies to **Tasks** in an individual chat.
 - Make a member stop on a timeout, then open **Manage members**. Each member should stay on one
   row, with the agent on the left and an orange **Cooling down · N min** pill on the right. The
   **Profile** popover should show the bar of runs that finished and name the stop. Ask a request two members fit equally: the
