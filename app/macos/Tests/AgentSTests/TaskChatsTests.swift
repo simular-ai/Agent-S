@@ -349,6 +349,45 @@ struct TaskChatsTests {
         #expect(AgentSession(saved: mac.saved).conversationAttachmentsAreLocal)
     }
 
+    @Test func aSavedRoomRecoversTaskTitlesThatCopiedTheClassifierExample() throws {
+        let roomID = UUID()
+        try withRooms([roomID]) { chats, files in
+            try #require(chats.send("prepare a kick off for december", to: roomID))
+            let request = try #require(chats.rooms.first?.messages.first)
+            let storage = files.root.appendingPathComponent("task-chats.json")
+            var rooms = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: storage)) as? [[String: Any]])
+            var index = GroupChatTaskIndex()
+            index.tasks = [GroupChatTask(id: request.id, title: GroupChatTaskRecognition.copiedExampleTitle),
+                           GroupChatTask(id: UUID(), title: "Draft release notes")]
+            rooms[0]["taskIndex"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(index))
+            try JSONSerialization.data(withJSONObject: rooms).write(to: storage)
+
+            let reopened = TaskChats(files: files)
+            #expect(reopened.rooms.first?.taskIndex?.tasks.map(\.title)
+                == ["prepare a kick off for december", "Draft release notes"])
+
+            // The recovered title is what the next save writes, so the room never reads the example again.
+            try #require(reopened.updateTask(request.id, in: roomID, status: .done))
+            let stored = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: storage)) as? [[String: Any]])
+            let titles = (stored[0]["taskIndex"] as? [String: Any])?["tasks"] as? [[String: Any]]
+            #expect(titles?.first?["title"] as? String == "prepare a kick off for december")
+        }
+    }
+
+    @Test func aSavedChatRecoversTaskTitlesThatCopiedTheClassifierExample() {
+        let request = ChatItem(id: UUID().uuidString, kind: .user,
+                               text: "@codex-local create PRs for the latest updates")
+        let taskID = IndividualTaskTranscript.messageID(for: request.id)
+        var index = GroupChatTaskIndex()
+        index.tasks = [GroupChatTask(id: taskID, title: GroupChatTaskRecognition.copiedExampleTitle)]
+        index.assign(to: taskID, requestID: taskID)
+        let saved = SavedAgent(config: agent, items: [request], sessions: [:], individualTaskIndex: index)
+        let restored = AgentSession(saved: saved)
+        #expect(restored.retitledLegacyTasks == 1)
+        #expect(restored.individualTaskIndex.tasks.map(\.title) == ["create PRs for the latest updates"])
+        #expect(restored.saved.individualTaskIndex?.tasks.first?.title == "create PRs for the latest updates")
+    }
+
     @Test func aSessionWithoutStagedFilesSavesNothingExtra() {
         #expect(AgentSession(config: agent).saved.stagedAttachmentPaths == nil)
     }

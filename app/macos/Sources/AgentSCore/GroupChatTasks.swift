@@ -190,6 +190,35 @@ public struct GroupChatTaskIndex: Codable, Sendable {
         tasks.removeAll { $0.id == id }
     }
 
+    /// The classifier used to copy the example title out of its own prompt, so tasks written by an
+    /// older build all share one title (#441 stopped it). A task created from a request keeps that
+    /// request's id, so its real title can be recovered from the text the user actually sent.
+    /// Returns how many titles changed; a task with no matching request is left alone.
+    @discardableResult
+    public mutating func retitleCopiedExampleTasks(requestTexts: [UUID: String]) -> Int {
+        var changed = 0
+        for position in tasks.indices {
+            let task = tasks[position]
+            guard GroupChatTaskRecognition.isCopiedExampleTitle(task.title),
+                  let text = requestTexts[task.id],
+                  let title = GroupChatTaskRecognition.title(fromRequest: text),
+                  title.caseInsensitiveCompare(task.title) != .orderedSame else { continue }
+            tasks[position].title = title
+            changed += 1
+        }
+        return changed
+    }
+
+    /// The same recovery for a group room, which keeps its requests in the transcript.
+    @discardableResult
+    public mutating func retitleCopiedExampleTasks(in messages: [TaskChatMessage]) -> Int {
+        var texts: [UUID: String] = [:]
+        for message in messages where message.author == .user {
+            if texts[message.id] == nil { texts[message.id] = message.text }
+        }
+        return retitleCopiedExampleTasks(requestTexts: texts)
+    }
+
     public mutating func create(title: String, for requestID: UUID) -> UUID {
         markManual(requestID)
         let id = UUID()
@@ -413,6 +442,21 @@ public enum GroupChatTaskRecognition {
         }
         return (Candidate(taskID: task.id, title: task.title, request: request, excerpt: excerpt),
                 base.count + max(0, bestScore))
+    }
+
+    /// The example the classifier's own prompt used to name new work, and the title every task
+    /// written by that build carries. Kept only so those saved tasks can be recognised and re-titled.
+    public static let copiedExampleTitle = "Fix local VM clipboard"
+
+    public static func isCopiedExampleTitle(_ title: String) -> Bool {
+        cleanTitle(title).caseInsensitiveCompare(copiedExampleTitle) == .orderedSame
+    }
+
+    /// The title a request gets today, using the same derivation a new task goes through, so a
+    /// re-titled task reads like one created after #441.
+    public static func title(fromRequest text: String) -> String? {
+        guard case let .new(title)? = newTask(from: text) else { return nil }
+        return title
     }
 
     public static func cleanTitle(_ text: String) -> String {

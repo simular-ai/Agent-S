@@ -216,6 +216,8 @@ final class AgentSession: ObservableObject, Identifiable {
     }
     @Published private(set) var items: [ChatItem] = []
     @Published private(set) var individualTaskIndex = GroupChatTaskIndex()
+    /// How many saved task titles this chat had recovered from their own requests on load.
+    private(set) var retitledLegacyTasks = 0
     @Published private(set) var isRecognizingIndividualTasks = false
     @Published private(set) var isRunning = false
     @Published private(set) var canSteer = false
@@ -278,6 +280,14 @@ final class AgentSession: ObservableObject, Identifiable {
         boxSessions = stored.filter { $0.key.hasPrefix("box/") }
         openRouterSpendUSD = saved.openRouterSpendUSD
         individualTaskIndex = saved.individualTaskIndex ?? GroupChatTaskIndex()
+        // Same recovery the group rooms get: a task written before #441 carries the classifier's
+        // example title, and its id is the user message that created it.
+        var requests: [UUID: String] = [:]
+        for item in items where item.kind == .user {
+            let id = IndividualTaskTranscript.messageID(for: item.id)
+            if requests[id] == nil { requests[id] = item.text }
+        }
+        retitledLegacyTasks = individualTaskIndex.retitleCopiedExampleTasks(requestTexts: requests)
         stagedAttachmentPaths = saved.stagedAttachmentPaths ?? []
         stagedAttachmentsAreLocal = saved.stagedAttachmentsAreLocal ?? false
         stagedAttachmentBatchIDs = saved.stagedAttachmentBatchIDs ?? []

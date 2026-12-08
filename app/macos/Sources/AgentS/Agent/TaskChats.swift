@@ -329,6 +329,8 @@ final class TaskChats: ObservableObject {
     private var storageReadable = true
     private var recoveredInterruptedWork = false
     private var normalizedTranscript = false
+    /// How many saved task titles were recovered from their own requests on this launch.
+    private var retitledLegacyTasks = 0
     @Published private var queue: [Request] = []
     private var rounds: [UUID: Round] = [:]
     @Published private var responderSelections: [UUID: ResponderSelection] = [:]
@@ -356,6 +358,16 @@ final class TaskChats: ObservableObject {
             }
             rooms = decoded
             transcriptOrder = highest
+            // Before #441 the classifier copied its own example title into every new task, so saved
+            // rooms can hold rows that all read the same. Each task keeps the id of the request that
+            // created it, so read the title back from that request instead of showing the duplicate.
+            for index in rooms.indices {
+                guard var taskIndex = rooms[index].taskIndex else { continue }
+                let changed = taskIndex.retitleCopiedExampleTasks(in: rooms[index].messages)
+                guard changed > 0 else { continue }
+                rooms[index].taskIndex = taskIndex
+                retitledLegacyTasks += changed
+            }
             for index in rooms.indices where rooms[index].unfinishedRuns > 0 {
                 let notice = makeMessage(author: .notice,
                     text: "The app closed before the agents finished. Send a new message to continue.")
@@ -373,7 +385,7 @@ final class TaskChats: ObservableObject {
 
     func attach(to model: AppModel) {
         self.model = model
-        if recoveredInterruptedWork || normalizedTranscript { _ = persist(rooms) }
+        if recoveredInterruptedWork || normalizedTranscript || retitledLegacyTasks > 0 { _ = persist(rooms) }
     }
 
     func select(_ id: UUID) {

@@ -31,6 +31,46 @@ struct GroupChatTasksTests {
         #expect(Recognition.result(from: copiedTitleResponse, in: ambiguous) == .conversation)
     }
 
+    @Test func recoversTaskTitlesThatCopiedTheClassifierExample() {
+        var index = GroupChatTaskIndex()
+        let pr = UUID()
+        let release = UUID()
+        let unrecoverable = UUID()
+        let kept = UUID()
+        index.tasks = [
+            GroupChatTask(id: pr, title: Recognition.copiedExampleTitle),
+            GroupChatTask(id: release, title: "  fix local vm CLIPBOARD "),
+            GroupChatTask(id: unrecoverable, title: Recognition.copiedExampleTitle),
+            GroupChatTask(id: kept, title: "Draft release notes"),
+        ]
+        var texts = [pr: "@codex-local create PRs for the latest updates",
+                     release: "what's needed to do a new release?",
+                     kept: "Draft release notes"]
+        #expect(index.retitleCopiedExampleTasks(requestTexts: texts) == 2)
+        #expect(index.tasks.map(\.title) == ["create PRs for the latest updates",
+                                             "what's needed to do a new release?",
+                                             Recognition.copiedExampleTitle,
+                                             "Draft release notes"])
+        // A request that reads like the example keeps its title, and a second pass changes nothing.
+        texts[unrecoverable] = Recognition.copiedExampleTitle
+        #expect(index.retitleCopiedExampleTasks(requestTexts: texts) == 0)
+        #expect(index.tasks[2].title == Recognition.copiedExampleTitle)
+    }
+
+    @Test func recoversTaskTitlesFromTheRoomRequestRatherThanAReply() {
+        var index = GroupChatTaskIndex()
+        let request = UUID()
+        let reply = UUID()
+        index.tasks = [GroupChatTask(id: request, title: Recognition.copiedExampleTitle)]
+        let author = TaskChatMessage.Author.bot(id: UUID(), name: "Codex", avatarColor: nil, avatarImage: nil)
+        let messages = [
+            TaskChatMessage(id: reply, author: author, text: Recognition.copiedExampleTitle, requestMessageID: request),
+            TaskChatMessage(id: request, author: .user, text: "fix the clipboard regression in the local VM"),
+        ]
+        #expect(index.retitleCopiedExampleTasks(in: messages) == 1)
+        #expect(index.tasks.first?.title == "fix the clipboard regression in the local VM")
+    }
+
     @Test func deduplicatesAutomaticTasksAndAllowsManualTasksWithTheSameTitle() {
         var index = GroupChatTaskIndex()
         let original = UUID()
