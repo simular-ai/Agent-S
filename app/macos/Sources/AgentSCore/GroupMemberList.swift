@@ -78,8 +78,8 @@ public enum GroupMemberSheetLayout {
     static let slack: Double = 24
     /// Height of the compact row. The profile opens in a separate popover.
     public static func rowHeight(_ profile: GroupMemberProfile) -> Double {
-        let detailLines = profile.details.count + (profile.workspace == nil ? 0 : 1)
-            + (profile.health == nil ? 0 : 1)
+        // One row per member: the name and its health share a line, so only the warnings add one.
+        let detailLines = profile.details.count
         return rowPadding + nameLineHeight + detailLineHeight
             + detailLineHeight * Double(detailLines)
     }

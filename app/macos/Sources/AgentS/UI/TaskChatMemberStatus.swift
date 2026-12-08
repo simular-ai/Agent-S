@@ -7,10 +7,14 @@ import SwiftUI
 struct TaskChatMemberStatus: View {
     let health: TaskChatHealth.Status
     var now: Date = Date()
+    /// The member row keeps one line per agent, so the bar lives in the profile popover.
+    var showsBar = true
 
     var body: some View {
         HStack(spacing: 6) {
-            TaskChatHealthBar(health: health)
+            if showsBar {
+                TaskChatHealthBar(health: health)
+            }
             TaskChatStatePill(state: health.state, text: stateText)
         }
         .accessibilityElement(children: .ignore)
