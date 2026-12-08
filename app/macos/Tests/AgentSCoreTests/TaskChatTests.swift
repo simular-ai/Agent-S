@@ -12,6 +12,29 @@ struct TaskChatTests {
         TaskChatRouting.members(for: [(lead, "Lead"), (analyst, "Data Analyst"), (reviewer, "Reviewer")])
     }
 
+    @Test func storedOrderBecomesAnExplicitOrderWithoutLosingAnything() throws {
+        let author = TaskChatMessage.Author.bot(id: lead, name: "Lead", avatarColor: 3, avatarImage: nil)
+        let messages = [
+            TaskChatMessage(author: .user, text: "first", attachmentNames: ["notes.txt"]),
+            TaskChatMessage(author: author, text: "second", originalUserMessageID: UUID()),
+            TaskChatMessage(author: .notice, text: "third", needsOpenRouterKey: true),
+        ]
+        // Every message saved by an older build has no order at all.
+        #expect(messages.allSatisfy { $0.orderInTranscript == 0 })
+
+        let numbered = TaskChatMessage.numberingInStoredOrder(messages, startingAt: 11)
+        #expect(numbered.map(\.orderInTranscript) == [11, 12, 13])
+        #expect(numbered.map(\.text) == ["first", "second", "third"])
+        #expect(numbered[0].attachmentNames == ["notes.txt"])
+        #expect(numbered[1].originalUserMessageID == messages[1].originalUserMessageID)
+        #expect(numbered[2].needsOpenRouterKey == true)
+        #expect(numbered[1].agentAuthorID == lead)
+
+        // The sorted order is now the stored order, whatever order the keys were compared in.
+        #expect(numbered.sorted { $0.orderInTranscript < $1.orderInTranscript }.map(\.text)
+                == ["first", "second", "third"])
+    }
+
     @Test func replyKeepsItsOriginalMessageAcrossSaveAndReload() throws {
         let original = TaskChatMessage(author: .user, text: "Review this")
         let later = TaskChatMessage(author: .user, text: "Check something else")

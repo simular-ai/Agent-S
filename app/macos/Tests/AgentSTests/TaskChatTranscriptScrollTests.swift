@@ -63,6 +63,63 @@ struct TaskChatTranscriptScrollTests {
         #expect(abs(scrollView.contentView.bounds.minY - readingOffset) <= 1)
     }
 
+    @Test func anOffsetPastTheEndIsPulledBackIntoTheTranscript() async throws {
+        let transcript = Transcript()
+        let window = NSWindow(contentRect: CGRect(x: -4000, y: -4000, width: 420, height: 180),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: Fixture(transcript: transcript))
+        window.contentView = host
+        defer { window.contentView = nil }
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        host.layoutSubtreeIfNeeded()
+        let scrollView = try #require(findScrollView(in: host))
+        let document = try #require(scrollView.documentView)
+        while document.bounds.height <= scrollView.contentView.bounds.height + 100, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(15))
+            host.layoutSubtreeIfNeeded()
+        }
+        let limit = document.bounds.height - scrollView.contentView.bounds.height
+        try #require(limit > 100)
+
+        // What an over-estimated bottom anchor leaves behind: the clip view past the document.
+        // `scroll(to:)` clamps itself, so set the origin directly to reproduce the bad state.
+        scrollView.contentView.setBoundsOrigin(NSPoint(x: 0, y: limit + 400))
+        NotificationCenter.default.post(name: NSView.boundsDidChangeNotification, object: scrollView.contentView)
+        host.layoutSubtreeIfNeeded()
+
+        // The correction is coalesced until the layout pass has settled.
+        let correctionDeadline = ContinuousClock.now + .seconds(2)
+        while scrollView.contentView.bounds.minY > limit + 1, ContinuousClock.now < correctionDeadline {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        #expect(scrollView.contentView.bounds.minY <= limit + 1)
+        #expect(scrollView.contentView.bounds.minY >= 0)
+    }
+
+    @Test func onlyAnOffsetPastTheEndIsCorrected() {
+        let clamp = TranscriptScrollObserver.ObserverView.clampedOriginY
+        #expect(clamp(1_900, 2_000, 200) == 1_800)
+        // A reading position inside the document, including above the top, is left alone.
+        #expect(clamp(1_800, 2_000, 200) == nil)
+        #expect(clamp(100, 2_000, 200) == nil)
+        #expect(clamp(-50, 2_000, 200) == nil)
+        // A document shorter than its viewport clamps any positive offset back to the top.
+        #expect(clamp(10, 100, 200) == 0)
+        #expect(clamp(-10, 100, 200) == nil)
+    }
+
+    @Test func aGestureIsTrackedFromItsStartNotification() {
+        // `didLiveScroll` can arrive after the first bounds change of a gesture, so tracking has to
+        // begin at the start notification or the first movement is clamped.
+        let observer = TranscriptScrollObserver.ObserverView()
+        #expect(!observer.isTrackingLiveScroll)
+        observer.willStartScroll(Notification(name: NSScrollView.willStartLiveScrollNotification))
+        #expect(observer.isTrackingLiveScroll)
+        observer.didEndScroll(Notification(name: NSScrollView.didEndLiveScrollNotification))
+        #expect(!observer.isTrackingLiveScroll)
+    }
+
     private func findScrollView(in view: NSView) -> NSScrollView? {
         (view as? NSScrollView) ?? view.subviews.lazy.compactMap { findScrollView(in: $0) }.first
     }

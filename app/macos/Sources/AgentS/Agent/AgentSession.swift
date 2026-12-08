@@ -60,6 +60,21 @@ struct AgentConfig: Codable, Identifiable, Equatable {
         guard privacy == .thisMac, harness == .codex, let codexWorkspacePath else { return nil }
         return URL(fileURLWithPath: codexWorkspacePath, isDirectory: true)
     }
+    /// Identifies the computer this agent's files live on. Two agents on the same local VM share it;
+    /// two different cloud computers do not. Staged paths are only reused on the same destination.
+    var attachmentDestination: String {
+        switch privacy {
+        case .thisMac:
+            return "thisMac"
+        case .localVM, .fullyPrivate:
+            return "localVM"
+        case .remote:
+            let cloud = computer ?? .box
+            let machine = cloud == .sai ? saiMachine : boxName ?? ""
+            return "remote:\(cloud.rawValue):\(machine)"
+        }
+    }
+
     var saiEndpoint: URL { endpoint.flatMap(URL.init(string:)) ?? AgentEndpoint.saiDefault }
     var boxEndpoint: URL? { endpoint.flatMap(URL.init(string:)) }
 
@@ -100,6 +115,11 @@ struct SavedAgent: Codable {
     var sessions: [String: String]
     var openRouterSpendUSD: Decimal? = nil
     var individualTaskIndex: GroupChatTaskIndex? = nil
+    /// Files staged for this chat, so a follow-up after a relaunch still names them.
+    var stagedAttachmentPaths: [String]? = nil
+    var stagedAttachmentsAreLocal: Bool? = nil
+    /// Folders those files were written to on the agent's computer, so the sweep never removes one.
+    var stagedAttachmentBatchIDs: [UUID]? = nil
 }
 
 /// The sender's identity and appearance when a handoff was delivered.
@@ -258,6 +278,9 @@ final class AgentSession: ObservableObject, Identifiable {
         boxSessions = stored.filter { $0.key.hasPrefix("box/") }
         openRouterSpendUSD = saved.openRouterSpendUSD
         individualTaskIndex = saved.individualTaskIndex ?? GroupChatTaskIndex()
+        stagedAttachmentPaths = saved.stagedAttachmentPaths ?? []
+        stagedAttachmentsAreLocal = saved.stagedAttachmentsAreLocal ?? false
+        stagedAttachmentBatchIDs = saved.stagedAttachmentBatchIDs ?? []
     }
 
     var saved: SavedAgent {
@@ -266,7 +289,10 @@ final class AgentSession: ObservableObject, Identifiable {
         for (provider, id) in accountSessions { savedSessions[provider.rawValue] = id }
         for (key, id) in boxSessions { savedSessions[key] = id }
         return SavedAgent(config: config, items: items, sessions: savedSessions, openRouterSpendUSD: openRouterSpendUSD,
-                          individualTaskIndex: individualTaskIndex.decisions.isEmpty ? nil : individualTaskIndex)
+                          individualTaskIndex: individualTaskIndex.decisions.isEmpty ? nil : individualTaskIndex,
+                          stagedAttachmentPaths: stagedAttachmentPaths.isEmpty ? nil : stagedAttachmentPaths,
+                          stagedAttachmentsAreLocal: stagedAttachmentPaths.isEmpty ? nil : stagedAttachmentsAreLocal,
+                          stagedAttachmentBatchIDs: stagedAttachmentBatchIDs.isEmpty ? nil : stagedAttachmentBatchIDs)
     }
 
     func recordOpenRouterSpend(_ amount: Decimal) {
@@ -387,8 +413,24 @@ final class AgentSession: ObservableObject, Identifiable {
     private var activeHandoffTurn: HandoffTurn?
     private var pendingChatAttachments: ChatAttachments?
     private var turnAttachments: ChatAttachments?
-    /// Files already staged in the sandbox for this conversation, so follow-up turns keep access.
-    private var stagedGuestAttachmentPaths: [String] = []
+    /// Files already staged for this conversation, so follow-up turns keep access. Group chat builds a
+    /// new session for every reply, so this is also restored from the room before each turn.
+    private var stagedAttachmentPaths: [String] = []
+    /// Whether those paths are on this Mac rather than on the agent's computer.
+    private var stagedAttachmentsAreLocal = false
+    /// Folders the paths were written to on the agent's computer, so the sweep keeps them.
+    private var stagedAttachmentBatchIDs: [UUID] = []
+    /// Batch folders every chat still points at, so the sweep on the guest keeps them. Nil means the
+    /// inventory could not be taken, which is different from an authoritative empty list.
+    var guestAttachmentBatchesInUse: [UUID]?
+    /// The room's own copies, kept as a fallback for a remembered copy the agent's computer no longer
+    /// has. Set by the room when it restores remembered paths, so a lost folder can be staged again
+    /// instead of the prompt naming a file that is gone.
+    var rememberedAttachmentSource: ChatAttachments?
+    /// Called as soon as this turn's files are staged, so a room can record the copy while the turn
+    /// is still running and a second reply on the same computer reuses it. The flag says whether the
+    /// paths are on this Mac; a room only records copies made on another computer.
+    var onStagedAttachments: (([String], Bool, [UUID]) -> Void)?
     private var turnPreparation: Task<Void, Never>?
 
     struct QueuedFollowUp: Identifiable {
@@ -587,6 +629,37 @@ final class AgentSession: ObservableObject, Identifiable {
         onHandoffDecision?(id, approve)
     }
 
+    /// The files this conversation has staged, and where they live.
+    var conversationAttachmentPaths: [String] { stagedAttachmentPaths }
+    var conversationAttachmentsAreLocal: Bool { stagedAttachmentsAreLocal }
+    var conversationAttachmentBatchIDs: [UUID] { stagedAttachmentBatchIDs }
+
+    /// Adopt files another turn already staged — used by group chat, where each reply is a new session.
+    func restoreConversationAttachments(_ paths: [String], isLocal: Bool, batchIDs: [UUID] = []) {
+        guard !paths.isEmpty else { return }
+        stagedAttachmentPaths = ChatAttachments.retaining(paths, in: [])
+        stagedAttachmentsAreLocal = isLocal
+        stagedAttachmentBatchIDs = isLocal ? [] : ChatAttachments.retaining(batchIDs, in: [])
+    }
+
+    /// The files this turn should have on the agent's computer. A copy the room remembers is used
+    /// only once that computer confirms it still has it; otherwise the room's own copy is staged
+    /// again, because a guest folder can disappear without the room that points at it ever knowing.
+    private func attachmentsToStage(shell: GuestShell, ip: String) async throws -> ChatAttachments? {
+        if let turnAttachments { return turnAttachments }
+        guard !stagedAttachmentPaths.isEmpty, !stagedAttachmentsAreLocal else { return nil }
+        if try await ChatAttachments.guestPathsExist(stagedAttachmentPaths, shell: shell, ip: ip) { return nil }
+        // The remembered copy is gone, so stop naming it and stage the room's own files instead.
+        stagedAttachmentPaths = []
+        stagedAttachmentBatchIDs = []
+        let source = rememberedAttachmentSource
+        rememberedAttachmentSource = nil
+        if source == nil {
+            notice("The files from earlier in this conversation are no longer on \(config.taskComputerName). Attach them again to share them.", isError: true)
+        }
+        return source
+    }
+
     func withChatAttachments(_ attachments: ChatAttachments, send: () -> Bool) -> Bool {
         pendingChatAttachments = attachments
         defer { pendingChatAttachments = nil }
@@ -655,13 +728,46 @@ final class AgentSession: ObservableObject, Identifiable {
         notice(message, isError: true)
     }
 
+    private var usesMacFiles: Bool { activeMemoryRoute?.privacy == .thisMac }
+
+    /// What one turn's prompt names: the files this turn carries, the files earlier turns staged,
+    /// and what to remember afterwards. Every route reaches the model through `modelPrompt`, so the
+    /// decision lives here rather than in the sandbox branch, which This Mac never entered.
+    struct TurnAttachmentPaths: Equatable {
+        var current: [String]
+        var earlier: [String]
+        var remembered: [String]
+        var rememberedAreLocal: Bool
+    }
+
+    nonisolated static func turnAttachmentPaths(usesMacFiles: Bool, attachmentPaths: [String],
+                                                earlierPaths: [String], macPaths: [String], staged: [String],
+                                                stagedAreLocal: Bool) -> TurnAttachmentPaths {
+        let current = usesMacFiles ? macPaths : attachmentPaths
+        // Earlier files can only be read on the computer they were staged on.
+        let sameComputer = stagedAreLocal == usesMacFiles
+        return TurnAttachmentPaths(
+            current: current,
+            earlier: sameComputer ? earlierPaths : [],
+            remembered: current.isEmpty ? staged
+                : ChatAttachments.retaining(current, in: sameComputer ? staged : []),
+            rememberedAreLocal: usesMacFiles)
+    }
+
     private func modelPrompt(for item: ChatItem, attachmentPaths: [String] = [],
                              earlierPaths: [String] = []) -> String {
-        let usesMacFiles = activeMemoryRoute?.privacy == .thisMac
-        let paths = usesMacFiles ? turnAttachments?.files.map(\.path) ?? [] : attachmentPaths
-        let earlier = usesMacFiles ? [] : earlierPaths
+        let resolved = Self.turnAttachmentPaths(
+            usesMacFiles: usesMacFiles, attachmentPaths: attachmentPaths, earlierPaths: earlierPaths,
+            macPaths: turnAttachments?.files.map(\.path) ?? [], staged: stagedAttachmentPaths,
+            stagedAreLocal: stagedAttachmentsAreLocal)
+        if !resolved.current.isEmpty {
+            stagedAttachmentPaths = resolved.remembered
+            stagedAttachmentsAreLocal = resolved.rememberedAreLocal
+            if usesMacFiles { stagedAttachmentBatchIDs = [] }
+            onStagedAttachments?(stagedAttachmentPaths, stagedAttachmentsAreLocal, stagedAttachmentBatchIDs)
+        }
         let text = item.text.isEmpty && turnAttachments != nil ? "Review the attached files." : item.text
-        var request = ChatAttachments.prompt(text, paths: paths, earlierPaths: earlier)
+        var request = ChatAttachments.prompt(text, paths: resolved.current, earlierPaths: resolved.earlier)
         if !isTaskRun {
             let draftContext = latestEditedDraft(before: item).map {
                 "The user edited the previous email draft. If asked to revise it, use this version as reference:\n\(String(reflecting: $0))\n\n"
@@ -1003,8 +1109,14 @@ final class AgentSession: ObservableObject, Identifiable {
             let paths: [String]
             let guestImages: [DeepSeekGuestImage]
             do {
-                let images = acceptsImages ? try turnAttachments?.deepSeekImages() ?? [] : []
-                paths = try await turnAttachments?.copyToSandbox(shell: shell, ip: ip) ?? []
+                let batch = try await attachmentsToStage(shell: shell, ip: ip)
+                let images = acceptsImages ? try batch?.deepSeekImages() ?? [] : []
+                let staged = try await batch?.copyToSandbox(shell: shell, ip: ip,
+                                                            keeping: guestAttachmentBatchesInUse)
+                paths = staged?.paths ?? []
+                if let staged {
+                    stagedAttachmentBatchIDs = ChatAttachments.retaining([staged.id], in: stagedAttachmentBatchIDs)
+                }
                 guestImages = images.map { index, image in
                     let hash = SHA256.hash(data: image.data).map { String(format: "%02x", $0) }.joined()
                     return DeepSeekGuestImage(path: paths[index], sha256: hash)
@@ -1017,8 +1129,7 @@ final class AgentSession: ObservableObject, Identifiable {
             }
             guard turn == turnID, isRunning, !Task.isCancelled else { return }
             let promptForModel = modelPrompt(for: item, attachmentPaths: paths,
-                                             earlierPaths: stagedGuestAttachmentPaths)
-            stagedGuestAttachmentPaths = ChatAttachments.retaining(paths, in: stagedGuestAttachmentPaths)
+                                             earlierPaths: stagedAttachmentPaths)
             let message = screen.map { "[\($0)]\n\n\(promptForModel)" } ?? promptForModel
             start(message, harness: harness, shell: shell, ip: ip, model: model, ollamaURL: ollamaURL,
                   provider: provider, apiKey: apiKey, tunnel: tunnel, modelLimits: limits,
@@ -1473,7 +1584,8 @@ final class AgentSession: ObservableObject, Identifiable {
                 return
             }
             let resume = resumeOnRoute(activeMemoryRoute, legacy: legacyResume)
-            startClaudeInApp(modelPrompt(for: item), resume: resume, claude: claude, folder: folder,
+            startClaudeInApp(modelPrompt(for: item, earlierPaths: stagedAttachmentPaths), resume: resume,
+                             claude: claude, folder: folder,
                              accountProfile: accountProfile, workingDirectory: workingDirectory, modelLimits: limits, boxToken: boxToken, prepare: prepare,
                              images: includeImages ? turnAttachments : nil,
                              toolsAllowed: toolsAllowed, toolsRule: toolsRule, turnID: turnID)
@@ -1761,7 +1873,8 @@ final class AgentSession: ObservableObject, Identifiable {
                 guard await self.approveBoxTaskStart(turn: turnID, box: box) else { return }
                 guard self.handoffMayLaunch() else { return }
                 let resume = self.resumeOnRoute(self.activeMemoryRoute, legacy: legacyResume)
-                try await run(self.modelPrompt(for: item), resume, { event in
+                try await run(self.modelPrompt(for: item, earlierPaths: self.stagedAttachmentPaths),
+                              resume, { event in
                     guard self.turn == turnID else { return }
                     if harness == .codex, case let .weeklySubscriptionLimit(limit) = event {
                         self.onWeeklySubscriptionLimit?(.codexAccount, false, limit)
@@ -1858,7 +1971,8 @@ final class AgentSession: ObservableObject, Identifiable {
                 self.activeSaiSessionID = session
                 self.activeSaiAPIKey = runKey
                 self.activeSaiEndpoint = endpoint
-                try await SaiAPI.run(message: self.modelPrompt(for: item), machine: machine, session: session, model: model,
+                try await SaiAPI.run(message: self.modelPrompt(for: item, earlierPaths: self.stagedAttachmentPaths),
+                                     machine: machine, session: session, model: model,
                                      apiKey: runKey, autonomous: useAutoApproval, approvalKey: useAutoApproval ? runKey : nil,
                                      attachments: attached, endpoint: endpoint) { event in
                     if self.turn == turnID { self.applySai(event) }
@@ -2019,7 +2133,9 @@ final class AgentSession: ObservableObject, Identifiable {
         memoryTurn = nil
         chatItemRequest = nil
         items = []
-        stagedGuestAttachmentPaths = []
+        stagedAttachmentPaths = []
+        stagedAttachmentsAreLocal = false
+        stagedAttachmentBatchIDs = []
         individualTaskIndex = GroupChatTaskIndex()
         sessions = [:]
         sandboxSessions = [:]

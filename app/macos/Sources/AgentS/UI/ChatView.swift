@@ -1462,17 +1462,88 @@ struct TranscriptScrollObserver: NSViewRepresentable {
 
     final class ObserverView: NSView {
         var onScroll: ((NSScrollView) -> Void)?
+        /// Whether a gesture owns the offset right now. Set at the gesture's start notification,
+        /// which arrives before its first bounds change.
+        private(set) var isTrackingLiveScroll = false
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            NotificationCenter.default.removeObserver(self, name: NSScrollView.didLiveScrollNotification, object: nil)
+            NotificationCenter.default.removeObserver(self)
             guard window != nil, let scrollView = enclosingScrollView else { return }
-            NotificationCenter.default.addObserver(self, selector: #selector(didScroll(_:)),
-                                                   name: NSScrollView.didLiveScrollNotification, object: scrollView)
+            let center = NotificationCenter.default
+            // The start notification arrives before the first bounds change of a gesture, so the
+            // guard is already set when that change asks for a correction.
+            center.addObserver(self, selector: #selector(willStartScroll(_:)),
+                               name: NSScrollView.willStartLiveScrollNotification, object: scrollView)
+            center.addObserver(self, selector: #selector(didScroll(_:)),
+                               name: NSScrollView.didLiveScrollNotification, object: scrollView)
+            center.addObserver(self, selector: #selector(didEndScroll(_:)),
+                               name: NSScrollView.didEndLiveScrollNotification, object: scrollView)
+            // A lazy stack reports estimated row heights, so the bottom anchor can resolve past the
+            // real end of the document and leave the viewport drawing nothing. Clamp it back after
+            // anything that changes the layout, but never while the user is still scrolling.
+            if let document = scrollView.documentView {
+                document.postsFrameChangedNotifications = true
+                center.addObserver(self, selector: #selector(layoutChanged(_:)),
+                                   name: NSView.frameDidChangeNotification, object: document)
+            }
+            scrollView.contentView.postsBoundsChangedNotifications = true
+            center.addObserver(self, selector: #selector(layoutChanged(_:)),
+                               name: NSView.boundsDidChangeNotification, object: scrollView.contentView)
+            if let window {
+                center.addObserver(self, selector: #selector(layoutChanged(_:)),
+                                   name: NSWindow.didResizeNotification, object: window)
+            }
+            Self.clamp(scrollView)
+        }
+
+        override func viewDidMoveToSuperview() {
+            super.viewDidMoveToSuperview()
+            if superview == nil { NotificationCenter.default.removeObserver(self) }
+        }
+
+        @objc func willStartScroll(_ notification: Notification) {
+            isTrackingLiveScroll = true
         }
 
         @objc private func didScroll(_ notification: Notification) {
-            if let scrollView = notification.object as? NSScrollView { onScroll?(scrollView) }
+            guard let scrollView = notification.object as? NSScrollView else { return }
+            isTrackingLiveScroll = true
+            onScroll?(scrollView)
+        }
+
+        @objc func didEndScroll(_ notification: Notification) {
+            isTrackingLiveScroll = false
+            if let scrollView = notification.object as? NSScrollView { Self.clamp(scrollView) }
+        }
+
+        @objc private func layoutChanged(_ notification: Notification) {
+            // A gesture owns the offset, including the rubber band past the end.
+            guard !isTrackingLiveScroll else { return }
+            // A bounds change can arrive in the middle of SwiftUI applying layout, followed by the
+            // real one. Correct after the pass has settled, and only if the user hasn't taken over.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.isTrackingLiveScroll, let scrollView = self.enclosingScrollView else { return }
+                Self.clamp(scrollView)
+            }
+        }
+
+        /// The offset to write, or nil when the clip view is already inside the document. Only an
+        /// offset past the end is corrected; a reading position further up is left where it is.
+        nonisolated static func clampedOriginY(_ originY: CGFloat, documentHeight: CGFloat,
+                                               viewportHeight: CGFloat) -> CGFloat? {
+            let limit = max(0, documentHeight - viewportHeight)
+            return originY > limit ? limit : nil
+        }
+
+        /// Keep the clip view inside the document. Only an offset past the end is corrected; a
+        /// reading position further up is left exactly where the user put it.
+        static func clamp(_ scrollView: NSScrollView) {
+            guard let document = scrollView.documentView else { return }
+            let clip = scrollView.contentView
+            guard let y = clampedOriginY(clip.bounds.origin.y, documentHeight: document.bounds.height,
+                                         viewportHeight: clip.bounds.height) else { return }
+            clip.setBoundsOrigin(NSPoint(x: clip.bounds.origin.x, y: y))
         }
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }

@@ -41,6 +41,10 @@ public struct TaskChatMessage: Identifiable, Equatable, Codable, Sendable {
     public let attachmentBatchID: UUID?
     /// The message the user picked to reply to. Set on messages the user sends as a reply.
     public let replyToMessageID: UUID?
+    /// The attachment message this message is about, resolved when the user sent it. Stored so a
+    /// reply that starts later — after a handoff, or after newer uploads — cannot resolve to a
+    /// different set of files than the one the user meant.
+    public var attachmentSourceMessageID: UUID?
     // Older transcripts are already ordered in storage and have no sequence numbers.
     private let transcriptOrder: Int?
 
@@ -54,7 +58,7 @@ public struct TaskChatMessage: Identifiable, Equatable, Codable, Sendable {
     public init(id: UUID = UUID(), author: Author, text: String, attachmentNames: [String]? = nil,
                 attachmentPreviews: [Data?]? = nil, originalUserMessageID: UUID? = nil,
                 replyToMessageID: UUID? = nil, requestMessageID: UUID? = nil, attachmentBatchID: UUID? = nil,
-                transcriptOrder: Int? = nil,
+                attachmentSourceMessageID: UUID? = nil, transcriptOrder: Int? = nil,
                 needsOpenRouterKey: Bool? = nil, isPartialReply: Bool? = nil, isSteering: Bool? = nil,
                 wasStopped: Bool? = nil, sentAt: Date? = nil) {
         self.id = id
@@ -70,8 +74,28 @@ public struct TaskChatMessage: Identifiable, Equatable, Codable, Sendable {
         self.originalUserMessageID = originalUserMessageID
         self.requestMessageID = requestMessageID
         self.attachmentBatchID = attachmentBatchID
+        self.attachmentSourceMessageID = attachmentSourceMessageID
         self.replyToMessageID = replyToMessageID
         self.transcriptOrder = transcriptOrder
+    }
+
+    /// A copy carrying an explicit position. Transcripts written before sequence numbers existed
+    /// are only in array order, so they need one assigned once instead of sorting on equal keys.
+    public func numbered(_ order: Int) -> TaskChatMessage {
+        TaskChatMessage(id: id, author: author, text: text, attachmentNames: attachmentNames,
+                        attachmentPreviews: attachmentPreviews, originalUserMessageID: originalUserMessageID,
+                        replyToMessageID: replyToMessageID, requestMessageID: requestMessageID,
+                        attachmentBatchID: attachmentBatchID,
+                        attachmentSourceMessageID: attachmentSourceMessageID, transcriptOrder: order,
+                        needsOpenRouterKey: needsOpenRouterKey, isPartialReply: isPartialReply,
+                        isSteering: isSteering, wasStopped: wasStopped, sentAt: sentAt)
+    }
+
+    /// Number messages in the order the transcript already stores them. Their visible order is what
+    /// the user has been reading, so it is preserved exactly; only the missing keys are filled in.
+    public static func numberingInStoredOrder(_ messages: [TaskChatMessage], startingAt start: Int = 1)
+        -> [TaskChatMessage] {
+        messages.enumerated().map { $0.element.numbered(start + $0.offset) }
     }
 }
 

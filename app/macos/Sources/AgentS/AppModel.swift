@@ -2881,8 +2881,16 @@ final class AppModel: ObservableObject {
         if let attachments {
             guard Self.canAttachFiles(to: config) else { return .unavailable("This agent can’t receive attachments.") }
             do {
-                let turnAttachments = try attachments.stageForTurn(in: files.root, agentID: session.id,
-                                                                   allowLocalReferences: Self.canReceiveLocalFileReferences(config))
+                // This Mac already has the room's own copies, so they are handed over in place and
+                // survive the turn. Another computer gets a copy it owns, discarded when it ends.
+                let turnAttachments: ChatAttachments
+                if config.privacy == .thisMac {
+                    turnAttachments = try attachments.reusingInPlace()
+                } else {
+                    turnAttachments = try attachments.stageForTurn(
+                        in: files.root, agentID: session.id,
+                        allowLocalReferences: Self.canReceiveLocalFileReferences(config))
+                }
                 if session.withChatAttachments(turnAttachments, send: dispatch) { return .started }
                 turnAttachments.discard()
             } catch {
@@ -2968,6 +2976,8 @@ final class AppModel: ObservableObject {
         }
         let turn = SandboxTurn(guestPort: tunnel?.guestPort)
         sandboxTurns[agentID] = turn
+        // Keep every batch a chat can still point at, so the sweep on the guest never removes one.
+        session.guestAttachmentBatchesInUse = liveAttachmentBatches()
         session.send(prompt, harness: harness, shell: shell, ip: ip, model: activeModel(for: config),
                      ollamaURL: tunnel?.guestURL ?? endpoint.url, provider: provider, apiKey: endpoint.key,
                      tunnel: tunnel, memoryRoute: route, verifyRoute: verifyRoute,
@@ -2980,6 +2990,15 @@ final class AppModel: ObservableObject {
             return await Self.screenNow(shell: shell, ip: ip)
         }
         return true
+    }
+
+    /// Every staged folder a live chat can still point at, so the sweep on the guest never removes
+    /// one. One-to-one chats and group rooms share the same staging root, so both must contribute.
+    func liveAttachmentBatches() -> [UUID] {
+        var ids: Set<UUID> = []
+        for agent in agents { ids.formUnion(agent.conversationAttachmentBatchIDs) }
+        ids.formUnion(taskChats.attachmentBatchesInUse)
+        return Array(ids)
     }
 
     /// Keep a runner and its model port reserved until its guest service has stopped.
