@@ -172,17 +172,29 @@ public sealed partial class MainWindow : Window
 
     private void TogglePanel(object sender, RoutedEventArgs e)
     {
-        bool following = Chat.Following;
-        panelOpen = !panelOpen;
-        ComputerPanel.Visibility = panelOpen ? Visibility.Visible : Visibility.Collapsed;
-        if (panelOpen)
-        {
-            ClampPanel();
-            _ = UpdateScreen();
-        }
-        else ComputerColumn.Width = new GridLength(0);
+        if (!panelOpen) { ShowComputerPanel(); return; }
 
+        bool following = Chat.Following;
+        panelOpen = false;
+        ComputerPanel.Visibility = Visibility.Collapsed;
+        ComputerColumn.Width = new GridLength(0);
+        if (takeOver is not null || takeOverStarting) EndTakeOver();
+        PanelToggle.Focus(FocusState.Programmatic);
         if (following) ScrollChatToEnd(Chat);
+    }
+
+    private void ShowComputerPanel()
+    {
+        SelectSidebarTab(ComputerTab);
+        if (!panelOpen)
+        {
+            bool following = Chat.Following;
+            panelOpen = true;
+            ComputerPanel.Visibility = Visibility.Visible;
+            ClampPanel();
+            if (following) ScrollChatToEnd(Chat);
+        }
+        _ = UpdateScreen();
     }
 
     private async void OpenModelMenu(object sender, RoutedEventArgs e)
@@ -1616,19 +1628,19 @@ public sealed partial class MainWindow : Window
             }
             else if (onBox)
             {
-                if (!panelOpen && owner == selected) TogglePanel(this, new RoutedEventArgs());
+                if (!panelOpen && owner == selected) ShowComputerPanel();
                 await RunBox(owner, prompt, cancellation.Token);
             }
             else if (local && (owner.Harness ?? PrivateHarness.AgentS) is var harness && harness.RunsInComputer())
             {
-                if (!panelOpen && owner == selected) TogglePanel(this, new RoutedEventArgs());
+                if (!panelOpen && owner == selected) ShowComputerPanel();
                 await RunHarness(owner, harness, prompt, pendingPrivateStart, cancellation.Token);
             }
             else if (local)
             {
                 var computer = new PrivateComputer();
                 using var agent = new LocalAgent();
-                if (!panelOpen && owner == selected) TogglePanel(this, new RoutedEventArgs());
+                if (!panelOpen && owner == selected) ShowComputerPanel();
                 Controls();
                 await StartPrivateForTurn(computer, pendingPrivateStart, cancellation.Token);
                 // OpenRouter goes through the app's key-holding proxy (ZDR applies); Ollama stays on this PC.

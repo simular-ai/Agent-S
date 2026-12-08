@@ -214,7 +214,22 @@ try {
         Assert-State ([Math]::Abs($openModel.Left - $hiddenModel.Left) -le 3 -and $openModel.Width -gt 0 -and
             $openModel.Right -lt $approval.Current.BoundingRectangle.Left) 'Long model picker stays on the left and clear of approval controls in the narrow chat'
         Capture 'computer-view-open'
-        $toggle.Invoke()
+        $computerTab = Find-Element 'ComputerTab'
+        $tasksTab = Find-Element 'TasksTab'
+        $memoryTab = Find-Element 'MemoryTab'
+        $closeSidebar = Find-Element 'CloseSidebarButton'
+        Assert-State ($computerTab.Current.BoundingRectangle.Right -le $tasksTab.Current.BoundingRectangle.Left -and
+            $tasksTab.Current.BoundingRectangle.Right -le $memoryTab.Current.BoundingRectangle.Left -and
+            $memoryTab.Current.BoundingRectangle.Right -le $closeSidebar.Current.BoundingRectangle.Left) 'Sidebar header orders Computer, Tasks, Memory and Close from left to right'
+        $computerState = $computerTab.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+        Assert-State ($computerState.Current.ToggleState -eq 'On') 'Sidebar opens on Computer'
+        $tasksTab.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+        Assert-State (-not (Find-Element 'SidebarTasks').Current.IsOffscreen -and
+            $computerState.Current.ToggleState -eq 'Off') 'Tasks shows its own pane and deselects Computer'
+        $memoryTab.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+        Assert-State (-not (Find-Element 'SidebarMemory').Current.IsOffscreen -and
+            $tasksTab.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq 'Off') 'Memory shows its own pane and deselects Tasks'
+        $closeSidebar.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
         for ($attempt = 0; $attempt -lt 20; $attempt++) {
             $restoredPrompt = $promptText.Current.BoundingRectangle
             if ([Math]::Abs($restoredPrompt.Right - $hiddenPrompt.Right) -le 3) { break }

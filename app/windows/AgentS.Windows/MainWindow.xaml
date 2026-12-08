@@ -174,7 +174,7 @@
             <FontIcon Glyph="&#xEE49;" FontSize="14" />
           </Button>
           <Button x:Name="PanelToggle" Style="{StaticResource CircleButton}" Click="TogglePanel"
-                  ToolTipService.ToolTip="Show or hide the computer" AutomationProperties.Name="Show or hide the computer"
+                  ToolTipService.ToolTip="Show or hide the sidebar" AutomationProperties.Name="Show or hide the sidebar"
                   AutomationProperties.AutomationId="PanelToggle">
             <FontIcon Glyph="&#xE8A0;" FontSize="14" />
           </Button>
@@ -273,7 +273,28 @@
 
     <!-- Right: the agent's computer and context -->
     <Grid x:Name="ComputerPanel" Grid.Column="2" Visibility="Collapsed" Background="{ThemeResource SidebarBackground}" BorderBrush="{ThemeResource DividerBrush}" BorderThickness="1,0,0,0">
-      <ScrollViewer x:Name="PanelScroll" HorizontalScrollBarVisibility="Disabled">
+      <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+      <Border x:Name="PanelHeader" Padding="12,8" BorderBrush="{ThemeResource DividerBrush}" BorderThickness="0,0,0,1">
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+          <ToggleButton x:Name="ComputerTab" IsChecked="True" Style="{StaticResource CircleToggleButton}"
+                        ToolTipService.ToolTip="Computer" AutomationProperties.Name="Computer" AutomationProperties.AutomationId="ComputerTab">
+            <FontIcon Glyph="&#xE8A0;" FontSize="14" />
+          </ToggleButton>
+          <ToggleButton x:Name="TasksTab" Style="{StaticResource CircleToggleButton}"
+                        ToolTipService.ToolTip="Tasks" AutomationProperties.Name="Tasks" AutomationProperties.AutomationId="TasksTab">
+            <FontIcon Glyph="&#xE9D5;" FontSize="14" />
+          </ToggleButton>
+          <ToggleButton x:Name="MemoryTab" Style="{StaticResource CircleToggleButton}"
+                        ToolTipService.ToolTip="Memory" AutomationProperties.Name="Memory" AutomationProperties.AutomationId="MemoryTab">
+            <FontIcon Glyph="&#xE82F;" FontSize="14" />
+          </ToggleButton>
+          <Button Style="{StaticResource CircleButton}" Click="TogglePanel" ToolTipService.ToolTip="Hide sidebar"
+                  AutomationProperties.Name="Hide sidebar" AutomationProperties.AutomationId="CloseSidebarButton">
+            <FontIcon Glyph="&#xE711;" FontSize="14" />
+          </Button>
+        </StackPanel>
+      </Border>
+      <ScrollViewer x:Name="PanelScroll" Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
         <StackPanel>
           <StackPanel x:Name="ScreenSection" Padding="20,12,20,20" Spacing="14">
             <Grid ColumnSpacing="12">
@@ -344,13 +365,15 @@
               </Grid>
             </Border>
           </StackPanel>
-          <Border x:Name="ContextDivider" Height="1" Background="{ThemeResource DividerBrush}" />
-          <StackPanel x:Name="ContextPanel" Padding="20" Spacing="10">
-            <TextBlock Text="Context" FontSize="17" FontWeight="SemiBold" Margin="0,0,0,4" />
-            <!-- As on macOS: Action items, Memory, then Session and instructions (ContextPanel.cs). -->
-            <StackPanel x:Name="ContextSections" Spacing="10" />
-          </StackPanel>
         </StackPanel>
+      </ScrollViewer>
+      <ScrollViewer x:Name="TasksScroll" Grid.Row="1" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled"
+                    AutomationProperties.AutomationId="SidebarTasks">
+        <StackPanel x:Name="TaskSections" Padding="20" />
+      </ScrollViewer>
+      <ScrollViewer x:Name="MemoryScroll" Grid.Row="1" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled"
+                    AutomationProperties.AutomationId="SidebarMemory">
+        <StackPanel x:Name="MemorySections" Padding="20" Spacing="10" />
       </ScrollViewer>
     </Grid>
 
