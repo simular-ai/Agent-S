@@ -11,6 +11,64 @@ enum ClaudeAccount {
         dataFolder.appendingPathComponent("claude-account", isDirectory: true)
     }
 
+    @MainActor
+    static func weeklyLimit(dataFolder: URL, sandbox: (shell: GuestShell, ip: String)?) async throws -> WeeklySubscriptionLimit? {
+        try Task.checkCancellation()
+        let stdin = Pipe()
+        let writer = stdin.fileHandleForWriting
+        guard fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        defer { try? writer.close() }
+        let process: Process
+        let output: TurnProcessOutput
+        if let sandbox {
+            (process, output) = try sandbox.shell.stream(SandboxAccount.claudeUsageCommand, on: sandbox.ip, standardInput: stdin)
+        } else {
+            let directory = profile(in: dataFolder)
+            guard let claude = BoxAccount.claude, FileManager.default.fileExists(atPath: directory.path) else { return nil }
+            process = Process()
+            process.executableURL = claude
+            process.currentDirectoryURL = directory
+            process.arguments = ClaudeUsageCheck.arguments
+            process.environment = environment(profile: directory).merging(ClaudeUsageCheck.environment) { _, value in value }
+            process.standardInput = stdin
+            output = try TurnProcessOutput(starting: process)
+        }
+        let deadline = Task {
+            do { try await Task.sleep(for: .seconds(20)) } catch { return }
+            stopUsageCheck(process)
+        }
+        defer {
+            deadline.cancel()
+            stopUsageCheck(process)
+        }
+        try writer.write(contentsOf: ClaudeUsageCheck.initialize)
+        var requested = false
+        for await event in output.lines {
+            try Task.checkCancellation()
+            guard case let .output(line) = event else { continue }
+            if !requested {
+                guard let supported = ClaudeUsageCheck.canRequestUsage(from: line) else { continue }
+                guard supported else { return nil }
+                try writer.write(contentsOf: ClaudePromptImage.streamMessage(prompt: "/usage", images: []))
+                try writer.close()
+                requested = true
+            } else if let limit = ClaudeUsageCheck.weeklyLimit(from: line) {
+                return limit
+            }
+        }
+        return nil
+    }
+
+    private static func stopUsageCheck(_ process: Process) {
+        guard process.isRunning else { return }
+        process.terminate()
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .seconds(1)) {
+            if process.isRunning { Darwin.kill(process.processIdentifier, SIGKILL) }
+        }
+    }
+
     static func accountPlan(claude: URL, profile: URL) async -> HarnessAccountPlan? {
         guard FileManager.default.fileExists(atPath: profile.path) else { return nil }
         let process = Process()

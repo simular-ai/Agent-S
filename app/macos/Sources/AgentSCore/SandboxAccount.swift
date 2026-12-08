@@ -86,6 +86,14 @@ public enum SandboxAccount {
             + "exec \(codex) app-server --listen stdio://"
     }
 
+    public static var claudeUsageCommand: String {
+        let environment = ClaudeUsageCheck.environment.sorted { $0.key < $1.key }
+            .map { SandboxFiles.quote("\($0.key)=\($0.value)") }.joined(separator: " ")
+        let arguments = ClaudeUsageCheck.arguments.map(SandboxFiles.quote).joined(separator: " ")
+        return profileEnvironment(for: .claudeAccount) + requireCLI("claude")
+            + "cd \"$CLAUDE_CONFIG_DIR\" && exec /usr/bin/timeout --kill-after=2s 20s env \(environment) claude \(arguments)"
+    }
+
     /// Runs native OAuth and relays the browser URL. Keep SSH stdin open for the lifetime of the sign-in.
     public static var claudeBrowserSignInCommand: String {
         profileEnvironment(for: .claudeAccount) + requireCLI("claude") + requireCLI("flock") + #"""
