@@ -1052,6 +1052,8 @@ final class TaskChats: ObservableObject {
               let index = room.messages.firstIndex(where: { $0.id == request.rootID }) else { return nil }
         let activeMembers = Set(running.map(\.run.member.id))
         let requiresThisMac = request.includesAttachments && round.attachments?.containsLocalReferences == true
+        // Read the runs once for the whole choice, not once per member.
+        let runs = healthSamples(in: room)
         let candidates: [TaskChatResponder.Candidate] = room.members.compactMap { member in
             guard let bot = agents.first(where: { $0.id == member.id }),
                   let authorized = round.routes[member.id], authorized == room.routes[member.id],
@@ -1068,12 +1070,14 @@ final class TaskChats: ObservableObject {
             }
             // The member's profile decides who gets the request, so it goes into the choice itself.
             let profile = AgentProfiles.summary(for: config, groupRole: member.groupRole, handle: member.handle)
+            let setup = Self.setup(of: config)
             return .init(id: member.id, name: member.name, handle: member.handle,
                          capabilities: [config.harness.displayName, config.taskComputerName] + specialties,
                          profile: profile,
                          isAvailable: !activeMembers.contains(member.id) && !bot.isRunning
                              && !bot.isSendingSteering && model?.chatBlocker(for: bot) == nil,
-                         setup: Self.setup(of: config))
+                         setup: setup,
+                         health: TaskChatHealth.status(of: member.id, setup: setup, from: runs))
         }
         // Earlier runs can finish after the user queued this message. Include their replies,
         // while excluding user messages queued after this one.
@@ -1176,11 +1180,13 @@ final class TaskChats: ObservableObject {
             updated[index].unfinishedRuns = max(0, updated[index].unfinishedRuns - 1)
             let author = TaskChatMessage.Author.bot(id: active.member.id, name: session.config.name,
                 avatarColor: session.config.avatarColor, avatarImage: session.config.avatarImage)
-            func record(for message: TaskChatMessage) -> TaskChatRunRecord {
+            func record(for message: TaskChatMessage, failure: ChatItem? = nil) -> TaskChatRunRecord {
                 TaskChatRunRecord(messageID: message.id, memberID: active.member.id, handle: active.member.handle,
                     originalUserMessageID: active.originalUserMessageID, requestMessageID: request.rootID,
                     startedAt: active.startedAt, endedAt: message.sentAt ?? Date(),
-                    outcome: canceled ? .stopped : success ? .completed : .failed, items: session.items)
+                    outcome: canceled ? .stopped : success ? .completed : .failed, items: session.items,
+                    setup: Self.setup(of: session.config), failure: failure?.text,
+                    needsOpenRouterKey: failure?.needsOpenRouterKey)
             }
             if canceled {
                 let message: TaskChatMessage
@@ -1271,7 +1277,7 @@ final class TaskChats: ObservableObject {
                 // The assignment could not know about this stop, so another member takes the request.
                 let recovery = self.recovery(after: failure, for: request, from: active, in: updated[index])
                 if recovery != nil { updated[index].unfinishedRuns += 1 }
-                if !persist(updated, recording: record(for: notice), in: index) {
+                if !persist(updated, recording: record(for: notice, failure: failure), in: index) {
                     if recovery != nil { updated[index].unfinishedRuns -= 1 }
                     rooms = updated
                 } else if let recovery {
@@ -1484,6 +1490,25 @@ final class TaskChats: ObservableObject {
         runFolder(in: roomID).appendingPathComponent(messageID.uuidString).appendingPathExtension("json")
     }
 
+    /// The runs the assignment reads a member's setup health from. The same files the transcript
+    /// already keeps, decoded once per choice.
+    private func healthSamples(in room: TaskChatRoom) -> [TaskChatHealth.Sample] {
+        guard let index = room.runIndex, !index.isEmpty else { return [] }
+        return index.suffix(TaskChatRunRecord.retainedRuns).reversed().compactMap { id in
+            guard let data = try? Data(contentsOf: runURL(id, in: room.id)),
+                  let record = try? JSONDecoder().decode(TaskChatRunRecord.self, from: data),
+                  record.messageID == id else { return nil }
+            return record.healthSample
+        }
+    }
+
+    /// What the assignment panel shows for one member: its setup's recent record. Nil when the room
+    /// is gone; a member that has never run reads as untested.
+    func health(in roomID: UUID, memberID: UUID, setup: String?) -> TaskChatHealth.Status? {
+        guard let room = rooms.first(where: { $0.id == roomID }) else { return nil }
+        return TaskChatHealth.status(of: memberID, setup: setup, from: healthSamples(in: room))
+    }
+
     private func persist(_ updated: [TaskChatRoom], recording record: TaskChatRunRecord, in index: Int) -> Bool {
         guard storageReadable, !GuestFiles.legacyAppRunning else { return persist(updated) }
         let room = updated[index]
@@ -1511,8 +1536,8 @@ final class TaskChats: ObservableObject {
     }
 
     /// Two members that share a harness and computer usually stop the same way, so a takeover
-    /// looks for a different setup first.
-    private static func setup(of config: AgentConfig) -> String {
+    /// looks for a different setup first, and a stop is charged to that setup.
+    static func setup(of config: AgentConfig) -> String {
         "\(config.harness.rawValue)|\(config.taskComputerID)"
     }
 

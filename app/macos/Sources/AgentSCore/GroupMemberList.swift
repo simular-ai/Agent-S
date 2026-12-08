@@ -13,9 +13,12 @@ public struct GroupMemberProfile: Identifiable, Equatable, Sendable {
     /// Extra lines the dialog draws under the profile: Codex access mode, notes.
     public let details: [String]
     public let group: Group
+    /// How this member's setup has been doing in this group. Nil when there is nothing to read.
+    public let health: TaskChatHealth.Status?
 
     public init(id: UUID, name: String, handle: String? = nil, route: String,
-                workspace: URL? = nil, details: [String] = [], group: Group) {
+                workspace: URL? = nil, details: [String] = [], group: Group,
+                health: TaskChatHealth.Status? = nil) {
         self.id = id
         self.name = name
         self.handle = handle
@@ -23,6 +26,7 @@ public struct GroupMemberProfile: Identifiable, Equatable, Sendable {
         self.workspace = workspace
         self.details = details
         self.group = group
+        self.health = health
     }
 
     /// The handle and route shown under the agent's name.
@@ -75,6 +79,7 @@ public enum GroupMemberSheetLayout {
     /// Height of the compact row. The profile opens in a separate popover.
     public static func rowHeight(_ profile: GroupMemberProfile) -> Double {
         let detailLines = profile.details.count + (profile.workspace == nil ? 0 : 1)
+            + (profile.health == nil ? 0 : 1)
         return rowPadding + nameLineHeight + detailLineHeight
             + detailLineHeight * Double(detailLines)
     }

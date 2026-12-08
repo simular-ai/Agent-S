@@ -1737,7 +1737,8 @@ struct TaskChatEditor: View {
         let members = (liveRoom?.members ?? []).map { member in
             memberProfile(id: member.id, name: member.name, handle: member.handle,
                           session: model.agents.first { $0.id == member.id }, model: model,
-                          needsCodexAccessReview: selectedCodexAccessChanges.contains(member.id), group: .currentMember)
+                          needsCodexAccessReview: selectedCodexAccessChanges.contains(member.id), group: .currentMember,
+                          health: health(of: member.id))
         }
         let currentMemberIDs = Set(room?.members.map(\.id) ?? [])
         let available = model.agents
@@ -1745,6 +1746,13 @@ struct TaskChatEditor: View {
             .map { memberProfile(id: $0.id, name: $0.config.name, handle: nil, session: $0,
                                  model: model, group: .available) }
         return GroupMemberSections(currentMembers: members, available: available)
+    }
+
+    /// The record the assignment panel shows, read from this group's runs on the member's setup.
+    private func health(of memberID: UUID) -> TaskChatHealth.Status? {
+        guard let roomID = liveRoom?.id ?? room?.id,
+              let config = model.agents.first(where: { $0.id == memberID })?.config else { return nil }
+        return taskChats.health(in: roomID, memberID: memberID, setup: TaskChats.setup(of: config))
     }
 
     /// Tall enough to show every row and the footer; a long member list scrolls instead.
@@ -1779,6 +1787,9 @@ private struct TaskChatProfileDetails: View {
                         .font(.caption).foregroundStyle(.secondary)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let health = row.health {
+                        TaskChatMemberStatusCard(health: health)
+                    }
                     if let summary {
                         field("Can do", summary.canDo.joined(separator: ", "))
                         field("Good at", summary.goodAt.joined(separator: ", "))
@@ -1796,7 +1807,7 @@ private struct TaskChatProfileDetails: View {
                 .padding(16)
             }
         }
-        .frame(width: 420, height: 320)
+        .frame(width: 420, height: 400)
     }
 
     private func field(_ title: LocalizedStringKey, _ value: String) -> some View {
@@ -1935,7 +1946,8 @@ private struct GroupSubscriptionLimits: ViewModifier {
 private func memberProfile(id: UUID, name: String, handle: String?, session: AgentSession?,
                            model: AppModel,
                            needsCodexAccessReview: Bool = false,
-                           group: GroupMemberProfile.Group = .currentMember) -> GroupMemberProfile {
+                           group: GroupMemberProfile.Group = .currentMember,
+                           health: TaskChatHealth.Status? = nil) -> GroupMemberProfile {
     var details: [String] = []
     if let mode = session?.config.localCodexSandboxMode { details.append(mode.title) }
     if needsCodexAccessReview {
@@ -1943,7 +1955,8 @@ private func memberProfile(id: UUID, name: String, handle: String?, session: Age
     }
     let route = session.map { model.memoryRoute(for: $0).displayName } ?? "Agent unavailable"
     return GroupMemberProfile(id: id, name: name, handle: handle, route: route,
-                              workspace: session?.config.codexWorkspaceURL, details: details, group: group)
+                              workspace: session?.config.codexWorkspaceURL, details: details, group: group,
+                              health: health)
 }
 
 private struct TaskChatMemberLine: View {
@@ -1976,6 +1989,9 @@ private struct TaskChatMemberLine: View {
                         }
                         .layoutPriority(1)
                     }
+                }
+                if let health = profile.health {
+                    TaskChatMemberStatus(health: health)
                 }
                 Text(verbatim: profile.routeLine)
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)

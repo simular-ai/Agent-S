@@ -251,6 +251,13 @@ that on This Mac it asks before an action such as opening an app.
   member is taking over, and that the new member's reply accounts for what the
   first one left. Name a member with `@` and stop it the same way: it should keep
   its own stop and no one should take over.
+- Make a member stop on a timeout, then open **Manage members**. Its row should show an
+  orange **Cooling down · N min** pill next to a short bar of the runs that finished, and
+  the **Profile** popover should name the stop. Ask a request two members fit equally: the
+  one that did not stop should answer. Ask a request only the cooling member fits: it should
+  still get the work. Stop the same member twice and the wait should grow; let it run out and
+  the row should return to **Ready**. A member that has never run should read **Untested**
+  and should not be held back.
 
 ### Regression checks for Box sign-in
 
