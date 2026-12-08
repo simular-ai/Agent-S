@@ -77,7 +77,9 @@ internal static class ThisPcDeepSeek
         start.Environment["AGENT_S_MODEL_OUTPUT"] = owner.Provider.MaxOutputTokens().ToString(System.Globalization.CultureInfo.InvariantCulture);
         start.Environment["AGENT_S_PC_URL"] = $"http://127.0.0.1:{tool.Port}/mcp";
         start.Environment["AGENT_S_PC_AUTHORIZATION"] = "Bearer " + tool.Token;
-        start.Environment["DSH_SYSTEM_PROMPT"] = tools.Instructions;
+        start.Environment["DSH_SYSTEM_PROMPT"] = tools is CommandHostTools
+            ? tools.Instructions + "\n\n" + WorkspaceCard.Discover(work).PromptSection
+            : tools.Instructions;
 
         await using var rpc = new ThisPcRpc(start, "DeepSeek");
         await rpc.Request("initialize", new { cwd = work, provider = "agent-s", model, maxTokens = owner.Provider.MaxOutputTokens() }, token);
