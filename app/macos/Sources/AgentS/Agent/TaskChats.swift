@@ -724,10 +724,15 @@ final class TaskChats: ObservableObject {
     /// Rebuild the room's attachment batch for a member's turn, using the copies the room already
     /// owns. Only routes that read files from a computer can use it, and an oversized local file is
     /// only offered to a This Mac agent that is allowed to read it in place.
+    /// Whether a member can be given the room's own attachment copies on a later turn.
+    static func canRestage(_ config: AgentConfig, hasLocalReferences: Bool) -> Bool {
+        (config.usesLocalComputer || config.privacy == .thisMac)
+            && (!hasLocalReferences || AppModel.canReceiveLocalFileReferences(config))
+    }
+
     private func sourceAttachments(for room: TaskChatRoom, config: AgentConfig) -> ChatAttachments? {
         guard let source = room.sourceAttachments,
-              config.usesLocalComputer || config.privacy == .thisMac else { return nil }
-        if source.hasLocalReferences, !AppModel.canReceiveLocalFileReferences(config) { return nil }
+              Self.canRestage(config, hasLocalReferences: source.hasLocalReferences) else { return nil }
         let batch = ChatAttachments.folder(in: files.root, agentID: room.id)
             .appendingPathComponent(source.batchID.uuidString, isDirectory: true)
         var urls: [URL] = []
@@ -1578,7 +1583,12 @@ final class TaskChats: ObservableObject {
         let userRequest = if !original.text.isEmpty { original.text }
             else if request.includesAttachments { "Review the attached files." }
             else { "The user asked the group to review attachments." }
-        let attachmentContext = original.attachmentNames != nil && !request.includesAttachments
+        // Say the files are unavailable only when this member really can't be given them.
+        let memberConfig = model?.agents.first(where: { $0.id == member.id })?.config
+        let roomFilesAvailable = room.sourceAttachments != nil && memberConfig.map {
+            Self.canRestage($0, hasLocalReferences: room.sourceAttachments?.hasLocalReferences ?? false)
+        } == true
+        let attachmentContext = original.attachmentNames != nil && !request.includesAttachments && !roomFilesAvailable
             ? "\nThe original message included attachments. Use the group's written context if you need details from them."
             : ""
         var profile: AgentProfileSummary?
