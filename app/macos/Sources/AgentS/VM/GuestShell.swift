@@ -276,7 +276,7 @@ private final class GuestCommand: @unchecked Sendable {
 }
 
 /// Reads stdout until EOF independently of the exit notification so the last text delta is delivered.
-struct TurnProcessOutput {
+struct TurnProcessOutput: Sendable {
     enum Line: Sendable {
         case output(String)
         case rejected(String)
@@ -342,6 +342,31 @@ struct TurnProcessOutput {
             DispatchQueue.global(qos: .userInitiated).async {
                 defer { try? writer.close() }
                 try? writer.write(contentsOf: input)
+            }
+        }
+    }
+
+    enum ParsedLine: Sendable {
+        case events([ClaudeEvent])
+        case rejected(String)
+    }
+
+    /// Keep JSON decoding and parser state off the main actor, even when several turns stream at once.
+    @concurrent
+    func readEvents(harness: Harness, receive: @MainActor (ParsedLine) -> Void) async {
+        var claude = ClaudeStream()
+        var deepSeek = DeepSeekStream()
+        for await line in lines {
+            switch line {
+            case let .output(line):
+                let events = switch harness {
+                case .claudeCode: claude.consume(line: line)
+                case .deepSeek: deepSeek.consume(line: line)
+                default: harness.parse(line: line)
+                }
+                if !events.isEmpty { await receive(.events(events)) }
+            case let .rejected(message):
+                await receive(.rejected(message))
             }
         }
     }

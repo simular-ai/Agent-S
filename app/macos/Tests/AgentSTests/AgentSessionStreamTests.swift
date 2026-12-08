@@ -1,0 +1,71 @@
+import AgentSCore
+import Combine
+import Testing
+@testable import AgentS
+
+@MainActor
+struct AgentSessionStreamTests {
+    @Test func concurrentStreamsPublishOneUpdatePerBurstAndKeepTheirOwnText() async throws {
+        let sessions = (1...4).map { makeSession(name: "Agent \($0)") }
+        var updates = 0
+        let observations = sessions.map { $0.$items.dropFirst().sink { _ in updates += 1 } }
+        defer { for observation in observations { observation.cancel() } }
+
+        for _ in 0..<250 {
+            for (index, session) in sessions.enumerated() {
+                session.receiveStreamEvent(.textDelta(id: "reply", text: "\(index)"))
+            }
+        }
+        #expect(updates == 0)
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        while updates < sessions.count, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(updates == sessions.count)
+        for (index, session) in sessions.enumerated() {
+            #expect(session.taskReply == String(repeating: "\(index)", count: 250))
+        }
+    }
+
+    @Test func snapshotsToolsAndFinishPreserveStreamOrder() {
+        let session = makeSession(name: "Agent")
+        session.receiveStreamEvent(.textDelta(id: "first", text: "Partial"))
+        session.receiveStreamEvent(.textSnapshot(id: "first", text: "First"))
+        session.receiveStreamEvent(.toolCall(id: "tool", name: "test", summary: "Run tests"))
+        session.receiveStreamEvent(.textDelta(id: "second", text: "Sec"))
+        session.receiveStreamEvent(.textDelta(id: "second", text: "ond"))
+        session.receiveStreamEvent(.finished(result: nil, isError: false, costUSD: nil))
+
+        #expect(session.items.map(\.text) == ["First", "Run tests", "Second"])
+    }
+
+    @Test func saiProgressFlushesBeforeApprovalAndCompletion() {
+        let session = makeSession(name: "Agent")
+        session.receiveSaiEvent(["type": "tool-input-start", "toolCallId": "step", "toolName": "test"])
+        session.receiveSaiEvent(["type": "data-progress", "data": ["text": "first"]])
+        session.receiveSaiEvent(["type": "data-progress", "data": ["text": "second"]])
+        #expect(session.items.first?.kind == .step(name: "test", done: false, failed: false, output: ""))
+
+        session.receiveSaiEvent(["type": "data-approval-request", "data": ["approvalId": "approval"]])
+        #expect(session.items.first?.kind == .step(name: "test", done: false, failed: false, output: "first\nsecond"))
+        #expect(session.items.last?.id == "approval/approval")
+
+        session.receiveSaiEvent(["type": "data-progress", "data": ["text": "third"]])
+        session.receiveSaiEvent(["type": "finish"])
+        #expect(session.items.first?.kind == .step(name: "test", done: true, failed: false, output: "first\nsecond\nthird"))
+    }
+
+    @Test func resettingClearsPendingText() async throws {
+        let session = makeSession(name: "Agent")
+        session.receiveStreamEvent(.textDelta(id: "reply", text: "Old reply"))
+        session.reset()
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(session.items.isEmpty)
+    }
+
+    private func makeSession(name: String) -> AgentSession {
+        AgentSession(config: AgentConfig(name: name, privacy: .thisMac, harness: .deepSeek, provider: .openRouter,
+                                        ollamaModel: "", openRouterModel: ""), isTaskRun: true)
+    }
+}

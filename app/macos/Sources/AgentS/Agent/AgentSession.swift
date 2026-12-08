@@ -399,6 +399,13 @@ final class AgentSession: ObservableObject, Identifiable {
     /// Step ids from the harness are only unique within a turn (Codex restarts at item_0), so the
     /// chat prefixes them with the turn.
     private var turn = UUID().uuidString
+    private enum StreamUpdate: Equatable {
+        case text(id: String)
+        case saiProgress
+    }
+
+    private var pendingStreamUpdate: (kind: StreamUpdate, text: String)?
+    private var streamFlush: Task<Void, Never>?
     private var turnResult: Bool?
     private var activeTurnItemID: String?
     private var process: Process?
@@ -608,6 +615,7 @@ final class AgentSession: ObservableObject, Identifiable {
     func appendHandoff(_ text: String, label: String, as kind: ChatItem.Kind) {
         switch kind {
         case .agent, .notice:
+            flushStreamUpdate()
             items.append(ChatItem(id: UUID().uuidString, kind: kind, text: text, handoffLabel: label))
             onChange?()
         default:
@@ -616,6 +624,7 @@ final class AgentSession: ObservableObject, Identifiable {
     }
 
     func appendHandoffShare(_ text: String, share: HandoffShare) {
+        flushStreamUpdate()
         items.append(ChatItem(id: share.id.uuidString, kind: .notice(isError: false), text: text, handoffShare: share))
         onChange?()
     }
@@ -806,6 +815,7 @@ final class AgentSession: ObservableObject, Identifiable {
     }
 
     private func finishMemoryTurn(success: Bool) {
+        flushStreamUpdate()
         guard var review = memoryTurn else { return }
         memoryTurn = nil
         let result = review.wire.finish()
@@ -871,6 +881,7 @@ final class AgentSession: ObservableObject, Identifiable {
     }
 
     private func completeTurn(success: Bool, stoppedSafely: Bool = false) {
+        flushStreamUpdate()
         let confirmed = success && turnResult != false && sandboxTurnVerification == nil
         guard let followUp = forcedFollowUpID, sandboxTurnVerification == nil else {
             finalizeTurn(success: confirmed)
@@ -1006,6 +1017,7 @@ final class AgentSession: ObservableObject, Identifiable {
                 try await submitSteering(followUp.text)
                 taskResult = .delivered
                 guard self.turn == turnID else { return }
+                self.flushStreamUpdate()
                 self.items.append(item)
                 self.queuedFollowUps.removeAll { $0.id == followUp.id }
                 if self.queuedFollowUps.isEmpty { self.resumeQueuedFollowUps() }
@@ -1210,6 +1222,7 @@ final class AgentSession: ObservableObject, Identifiable {
 
     private func requestStop() {
         guard isRunning, !isStopping else { return }
+        flushStreamUpdate()
         isStopping = true
         clearMacControl()
         allowRestOfTurn = false
@@ -1530,6 +1543,7 @@ final class AgentSession: ObservableObject, Identifiable {
         let decision = await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<String, Never>) in
                 guard isLiveTurn(expectedTurn) else { continuation.resume(returning: "deny"); return }
+                flushStreamUpdate()
                 pendingApprovals[id] = continuation
                 items.append(ChatItem(id: "approval/\(id)", kind: .approval(id: id, linkOnly: false, url: nil, answer: nil),
                                       text: text, approvalTitle: title, isTaskApproval: isTaskApproval ? true : nil,
@@ -1683,19 +1697,12 @@ final class AgentSession: ObservableObject, Identifiable {
                       sandboxSessionKey: String? = nil, stopSandboxTurn: (() async -> Bool)? = nil) {
         // Guest cleanup still needs verification if the user deletes its source agent.
         Task { @MainActor [weak self, sandboxSession = inApp ? nil : self] in
-            var claude = ClaudeStream()
-            var deepSeek = DeepSeekStream()
             let isSandboxCodex = !inApp && harness == .codex
             var writerConflict: String?
-            for await line in output.lines {
-                guard let self = sandboxSession ?? self, self.turn == turnID else { continue }
+            await output.readEvents(harness: harness) { line in
+                guard let self = sandboxSession ?? self, self.turn == turnID else { return }
                 switch line {
-                case let .output(line):
-                    let events = switch harness {
-                    case .claudeCode: claude.consume(line: line)
-                    case .deepSeek: deepSeek.consume(line: line)
-                    default: harness.parse(line: line)
-                    }
+                case let .events(events):
                     for event in events {
                         if isSandboxCodex, case let .finished(diagnostic?, true, _) = event,
                            let message = SandboxTurnFailure.codexWriterMessage(for: diagnostic) {
@@ -1703,7 +1710,7 @@ final class AgentSession: ObservableObject, Identifiable {
                             self.noteTurnResult(success: false)
                             self.memoryTurn?.canCommit = false
                         } else {
-                            self.apply([event], sandboxSessionKey: sandboxSessionKey)
+                            self.receiveStreamEvent(event, sandboxSessionKey: sandboxSessionKey)
                         }
                     }
                 case let .rejected(message):
@@ -1896,7 +1903,7 @@ final class AgentSession: ObservableObject, Identifiable {
                     } else if memoryRoute == nil, let context, case let .started(id, _) = event {
                         self.boxSessions[context] = id
                     } else {
-                        self.apply([event])
+                        self.receiveStreamEvent(event)
                     }
                 })
                 completed = self.turn == turnID && !Task.isCancelled
@@ -1990,7 +1997,7 @@ final class AgentSession: ObservableObject, Identifiable {
                                      machine: machine, session: session, model: model,
                                      apiKey: runKey, autonomous: useAutoApproval, approvalKey: useAutoApproval ? runKey : nil,
                                      attachments: attached, endpoint: endpoint) { event in
-                    if self.turn == turnID { self.applySai(event) }
+                    if self.turn == turnID { self.receiveSaiEvent(event) }
                 }
                 completed = self.turn == turnID && !Task.isCancelled && self.turnResult == true
                 if self.turn == turnID { self.finishMemoryTurn(success: completed) }
@@ -2058,14 +2065,16 @@ final class AgentSession: ObservableObject, Identifiable {
         }
     }
 
-    private func applySai(_ event: [String: Any]) {
+    func receiveSaiEvent(_ event: [String: Any]) {
         let data = event["data"] as? [String: Any] ?? [:]
-        switch event["type"] as? String {
+        let type = event["type"] as? String
+        if type != "text-delta", type != "data-progress" { flushStreamUpdate() }
+        switch type {
         case "data-session":
             if let id = data["sessionId"] as? String, id == activeSaiSessionID { confirmedSaiSessionID = id }
         case "text-delta":
             if let delta = event["delta"] as? String {
-                apply([.textDelta(id: event["id"] as? String ?? "", text: delta)])
+                receiveStreamEvent(.textDelta(id: event["id"] as? String ?? "", text: delta))
             }
         case "tool-input-start", "tool-input-available":
             guard let callId = event["toolCallId"] as? String else { return }
@@ -2085,10 +2094,14 @@ final class AgentSession: ObservableObject, Identifiable {
             }
         case "data-progress":
             // Progress lines belong to the latest running step.
-            guard let text = data["text"] as? String,
-                  let index = items.lastIndex(where: { if case .step(_, false, _, _) = $0.kind { return true }; return false }),
-                  case let .step(name, _, failed, output) = items[index].kind else { return }
-            items[index].kind = .step(name: name, done: false, failed: failed, output: output.isEmpty ? text : output + "\n" + text)
+            if let text = data["text"] as? String {
+                if text.isEmpty {
+                    flushStreamUpdate()
+                    appendSaiProgress(text)
+                } else {
+                    bufferStreamUpdate(.saiProgress, text: text)
+                }
+            }
         case "tool-output-error":
             guard let callId = event["toolCallId"] as? String,
                   let index = items.lastIndex(where: { $0.id == "\(turn)/\(callId)" }),
@@ -2141,6 +2154,7 @@ final class AgentSession: ObservableObject, Identifiable {
         activeTurnItemID = nil
         stop()
         clearMacControl()
+        flushStreamUpdate()
         if isRunning { turn = UUID().uuidString }
         steeringFollowUpID = nil
         queuedFollowUps = []
@@ -2159,6 +2173,55 @@ final class AgentSession: ObservableObject, Identifiable {
         lastUsage = nil
         onChange?()
         onHandoffConversationReset?(self)
+    }
+
+    func receiveStreamEvent(_ event: ClaudeEvent, sandboxSessionKey: String? = nil) {
+        if case let .textDelta(id, text) = event {
+            if !text.isEmpty { bufferStreamUpdate(.text(id: id), text: text) }
+        } else {
+            flushStreamUpdate()
+            apply([event], sandboxSessionKey: sandboxSessionKey)
+        }
+    }
+
+    private func bufferStreamUpdate(_ kind: StreamUpdate, text: String) {
+        if pendingStreamUpdate?.kind == kind {
+            if kind == .saiProgress {
+                pendingStreamUpdate?.text += "\n"
+            }
+            pendingStreamUpdate?.text += text
+            return
+        }
+
+        // Keep different message IDs, snapshots and control events in their original order.
+        flushStreamUpdate()
+        pendingStreamUpdate = (kind, text)
+        // Schedule from the first chunk so continuous output still gets regular updates.
+        let deadline = ContinuousClock.now + .milliseconds(80)
+        streamFlush = Task { @MainActor [weak self] in
+            do { try await ContinuousClock().sleep(until: deadline) } catch { return }
+            self?.flushStreamUpdate()
+        }
+    }
+
+    private func flushStreamUpdate() {
+        guard let update = pendingStreamUpdate else { return }
+        streamFlush?.cancel()
+        streamFlush = nil
+        pendingStreamUpdate = nil
+        switch update.kind {
+        case let .text(id):
+            apply([.textDelta(id: id, text: update.text)])
+        case .saiProgress:
+            appendSaiProgress(update.text)
+        }
+    }
+
+    private func appendSaiProgress(_ text: String) {
+        guard let index = items.lastIndex(where: { if case .step(_, false, _, _) = $0.kind { return true }; return false }),
+              case let .step(name, _, failed, output) = items[index].kind else { return }
+        let joined = output.isEmpty ? text : output + "\n" + text
+        items[index].kind = .step(name: name, done: false, failed: failed, output: joined)
     }
 
     private func apply(_ events: [ClaudeEvent], sandboxSessionKey: String? = nil) {
@@ -2287,6 +2350,7 @@ final class AgentSession: ObservableObject, Identifiable {
     func noticeFromApp(_ text: String) { notice(text, isError: true) }
 
     private func notice(_ text: String, isError: Bool) {
+        flushStreamUpdate()
         if isError, OpenRouterAuthentication.requiresKeySetup(text, provider: config.provider) {
             let message = text.contains(OpenRouterAuthentication.missingKey)
                 ? OpenRouterAuthentication.missingKey : OpenRouterAuthentication.rejectedKey
