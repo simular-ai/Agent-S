@@ -1546,18 +1546,19 @@ final class TaskChats: ObservableObject {
                 if let progress = session.taskProgressMessages.last {
                     message = makeMessage(author: author, text: progress.text,
                         originalUserMessageID: active.originalUserMessageID, requestMessageID: request.rootID,
-                        transcriptOrder: active.transcriptOrder, isPartialReply: true, wasStopped: true)
+                        isPartialReply: true, wasStopped: true)
                 } else {
                     message = makeMessage(author: .notice, text: "\(active.displayName) stopped.",
-                        requestMessageID: request.rootID, transcriptOrder: active.transcriptOrder)
+                        requestMessageID: request.rootID)
                 }
                 updated[index].messages.insertInTranscript(message)
                 if !persist(updated, recording: record(for: message), in: index) { rooms = updated }
             } else if success, let text = session.taskReply {
                 let reply = makeMessage(author: author,
                     text: text, originalUserMessageID: active.originalUserMessageID,
-                    requestMessageID: request.rootID, transcriptOrder: active.transcriptOrder)
-                // Keep the reply in its original position even if another run finishes first.
+                    requestMessageID: request.rootID)
+                // A finished reply joins the transcript at its end, under whatever the reader is watching,
+                // rather than above the messages that arrived while this member was still writing.
                 updated[index].messages.insertInTranscript(reply)
                 let members = updated[index].members.filter { rounds[request.rootID]?.routes[$0.id] != nil }
                 let queued = queue.filter { $0.rootID == request.rootID && $0.isUserRequest && $0.steering == nil }
@@ -1616,7 +1617,7 @@ final class TaskChats: ObservableObject {
                 for progress in session.taskProgressMessages {
                     let message = makeMessage(author: author, text: progress.text,
                         originalUserMessageID: active.originalUserMessageID, requestMessageID: request.rootID,
-                        transcriptOrder: active.transcriptOrder, isPartialReply: true)
+                        isPartialReply: true)
                     updated[index].messages.insertInTranscript(message)
                 }
                 let failure = success ? nil : session.taskFailure
@@ -1624,7 +1625,7 @@ final class TaskChats: ObservableObject {
                     else { "couldn’t finish. \(failure?.text ?? "")" }
                 let notice = makeMessage(author: .notice,
                     text: "\(active.displayName) \(reason)".trimmingCharacters(in: .whitespaces),
-                    requestMessageID: request.rootID, transcriptOrder: active.transcriptOrder,
+                    requestMessageID: request.rootID,
                     needsOpenRouterKey: failure?.needsOpenRouterKey)
                 updated[index].messages.insertInTranscript(notice)
                 // The assignment could not know about this stop, so another member takes the request.
