@@ -26,6 +26,7 @@ public actor SlackSync {
     private let inbox: SlackInbox
     private let pageSize: Int
     private var lastTick: Tick?
+    private var resumeAtChannel: String?
 
     public init(client: SlackClient, inbox: SlackInbox, pageSize: Int = 50) {
         self.client = client
@@ -44,15 +45,27 @@ public actor SlackSync {
 
     public func tick(now: Date = .now) async -> Tick {
         let channels = await inbox.tracked()
+        let first = channels.firstIndex { $0.id == resumeAtChannel } ?? 0
+        let ordered = channels[first...] + channels[..<first]
+        resumeAtChannel = nil
         var added = 0
         var errors: [String: String] = [:]
-        for channel in channels {
+        for channel in ordered {
+            if Task.isCancelled { break }
             do {
                 let oldest = await inbox.cursor(for: channel.id)
                 let messages = try await client.history(channel: channel.id, oldest: oldest, limit: pageSize)
+                try Task.checkCancellation()
                 added += try await inbox.append(messages, now: now)
             } catch {
-                errors[channel.id] = (error as? SlackAPIError)?.code ?? "failed"
+                if Task.isCancelled { break }
+                let failure = error as? SlackAPIError ?? SlackAPIError(code: "failed")
+                errors[channel.id] = failure.code
+                if failure.channelUnavailable { try? await inbox.untrack(channel.id) }
+                if failure.code == "ratelimited" {
+                    resumeAtChannel = channel.id
+                    break
+                }
             }
         }
         _ = try? await inbox.prune(now: now)
@@ -86,14 +99,18 @@ public actor SlackRoutine {
         let report = report
         task = Task {
             while !Task.isCancelled {
-                await report(await sync.tick())
+                let tick = await sync.tick()
+                guard !Task.isCancelled else { break }
+                await report(tick)
                 do { try await Task.sleep(for: interval) } catch { break }
             }
         }
     }
 
-    public func stop() {
-        task?.cancel()
+    public func stop() async {
+        let running = task
+        running?.cancel()
+        await running?.value
         task = nil
     }
 }

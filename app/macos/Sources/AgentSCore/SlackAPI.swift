@@ -9,7 +9,11 @@ public struct SlackAPIError: Error, Equatable, Sendable, CustomStringConvertible
 
     public var description: String { code }
 
-    /// `true` while nothing can be fixed by retrying: the token is gone or the scope is missing.
+    public var channelUnavailable: Bool {
+        code == "not_in_channel" || code == "channel_not_found"
+    }
+
+    /// True when Slack access requires a new token or scope.
     public var needsReconnect: Bool {
         ["missing_token", "invalid_auth", "not_authed", "token_revoked", "account_inactive",
          "missing_scope", "no_permission"].contains(code)
@@ -47,11 +51,13 @@ public struct SlackIdentity: Equatable, Sendable {
     public let team: String
     public let user: String
     public let userID: String
+    public let teamID: String?
 
-    public init(team: String, user: String, userID: String) {
+    public init(team: String, user: String, userID: String, teamID: String? = nil) {
         self.team = team
         self.user = user
         self.userID = userID
+        self.teamID = teamID
     }
 }
 
@@ -101,7 +107,7 @@ public enum SlackAPI {
     /// What the Slack app has to be allowed to do: read the channels the person is in and post as
     /// them. Nothing here reads channels they are not a member of.
     public static let userScopes = ["channels:read", "channels:history", "groups:read",
-                                    "groups:history", "chat:write", "users:read"]
+                                    "groups:history", "chat:write"]
 
     /// Slack's JSON envelope carries `ok` on every reply; the rest differs per method.
     public static func request(_ call: SlackRequest, token: String) -> URLRequest? {
@@ -139,17 +145,20 @@ public enum SlackAPI {
             let team: String?
             let user: String?
             let user_id: String?
+            let team_id: String?
         }
         let envelope = try? JSONDecoder().decode(Envelope.self, from: data)
         return SlackIdentity(team: envelope?.team ?? "Slack", user: envelope?.user ?? "you",
-                             userID: envelope?.user_id ?? "")
+                             userID: envelope?.user_id ?? "", teamID: envelope?.team_id)
     }
 
     /// Channels the token's user is actually in — a channel we can't read is not worth tracking.
     public static func channels(from data: Data) throws -> [SlackChannel] {
         try check(data)
-        struct Envelope: Decodable { let channels: [RawChannel]? }
-        let raw = (try? JSONDecoder().decode(Envelope.self, from: data))?.channels ?? []
+        struct Envelope: Decodable { let channels: [RawChannel] }
+        guard let raw = try? JSONDecoder().decode(Envelope.self, from: data).channels else {
+            throw SlackAPIError(code: "malformed_response")
+        }
         return raw.compactMap { channel in
             guard channel.is_member == true, let id = channel.id, let name = channel.name else { return nil }
             return SlackChannel(id: id, name: name, isPrivate: channel.is_private ?? false)
@@ -168,8 +177,10 @@ public enum SlackAPI {
 
     public static func messages(from data: Data, channel: String) throws -> [SlackMessage] {
         try check(data)
-        struct Envelope: Decodable { let messages: [RawMessage]? }
-        let raw = (try? JSONDecoder().decode(Envelope.self, from: data))?.messages ?? []
+        struct Envelope: Decodable { let messages: [RawMessage] }
+        guard let raw = try? JSONDecoder().decode(Envelope.self, from: data).messages else {
+            throw SlackAPIError(code: "malformed_response")
+        }
         return raw.compactMap { normalise($0, channel: channel) }.sorted(by: SlackMessage.before)
     }
 
@@ -179,7 +190,7 @@ public enum SlackAPI {
         struct Envelope: Decodable { let ts: String?; let message: RawMessage? }
         let envelope = try? JSONDecoder().decode(Envelope.self, from: data)
         if let raw = envelope?.message, let message = normalise(raw, channel: channel) { return message }
-        let ts = envelope?.ts ?? ""
+        guard let ts = envelope?.ts, !ts.isEmpty else { throw SlackAPIError(code: "malformed_response") }
         return SlackMessage(channel: channel, ts: ts, user: nil, author: "you", text: text,
                             threadTS: nil, isBot: false)
     }
@@ -244,6 +255,10 @@ public struct SlackURLSessionTransport: SlackTransport {
             throw SlackAPIError(code: "invalid_request")
         }
         let (data, response) = try await URLSession.shared.data(for: request)
+        if let http = response as? HTTPURLResponse, http.statusCode == 429 {
+            let seconds = http.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init) ?? 60
+            throw SlackRateLimit(seconds: seconds.isFinite ? max(1, seconds) : 60)
+        }
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode), data.isEmpty {
             throw SlackAPIError(code: "http_\(http.statusCode)")
         }
@@ -251,10 +266,13 @@ public struct SlackURLSessionTransport: SlackTransport {
     }
 }
 
+private struct SlackRateLimit: Error { let seconds: Double }
+
 /// The calls this app makes. The token is read per call so a sign-out takes effect immediately.
 public actor SlackClient {
     private let token: @Sendable () -> String?
     private let transport: SlackTransport
+    private var retryAfter: [String: Date] = [:]
 
     public init(token: @escaping @Sendable () -> String?,
                 transport: SlackTransport = SlackURLSessionTransport()) {
@@ -263,8 +281,17 @@ public actor SlackClient {
     }
 
     private func send(_ call: SlackRequest) async throws -> Data {
+        try Task.checkCancellation()
+        guard retryAfter[call.method, default: .distantPast] <= .now else {
+            throw SlackAPIError(code: "ratelimited")
+        }
         guard let token = token(), !token.isEmpty else { throw SlackAPIError(code: "missing_token") }
-        return try await transport.data(for: call, token: token)
+        do {
+            return try await transport.data(for: call, token: token)
+        } catch let error as SlackRateLimit {
+            retryAfter[call.method] = .now.addingTimeInterval(error.seconds)
+            throw SlackAPIError(code: "ratelimited")
+        }
     }
 
     public func authTest() async throws -> SlackIdentity {
@@ -272,31 +299,65 @@ public actor SlackClient {
     }
 
     /// Every channel the signed-in user is a member of, paging through `conversations.list`.
-    public func memberChannels(pages: Int = 4) async throws -> [SlackChannel] {
+    public func memberChannels() async throws -> [SlackChannel] {
         var found: [SlackChannel] = []
         var cursor: String?
-        for _ in 0..<max(1, pages) {
+        var cursors = Set<String>()
+        repeat {
             var parameters = ["limit": "200", "exclude_archived": "true",
                               "types": "public_channel,private_channel"]
             if let cursor { parameters["cursor"] = cursor }
             let data = try await send(SlackRequest(method: "conversations.list", parameters: parameters))
             found += try SlackAPI.channels(from: data)
             guard let next = SlackAPI.nextCursor(from: data) else { break }
+            guard cursors.insert(next).inserted else { throw SlackAPIError(code: "invalid_cursor") }
             cursor = next
-        }
-        return found
+        } while cursor != nil
+        return found.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
     /// Messages newer than `oldest` (a `ts`), oldest first.
     public func history(channel: String, oldest: String?, limit: Int = 50) async throws -> [SlackMessage] {
         var parameters = ["channel": channel, "limit": String(max(1, min(limit, 200)))]
         if let oldest, !oldest.isEmpty { parameters["oldest"] = oldest }
-        let data = try await send(SlackRequest(method: "conversations.history", parameters: parameters))
-        return try SlackAPI.messages(from: data, channel: channel)
+        struct Page: Decodable {
+            struct Message: Decodable { let ts: String? }
+            let has_more: Bool?
+            let messages: [Message]
+        }
+        var messages: [SlackMessage] = []
+        var visited = Set<String>()
+        while true {
+            let data = try await send(SlackRequest(method: "conversations.history", parameters: parameters))
+            messages += try SlackAPI.messages(from: data, channel: channel)
+            // An initial sync takes the latest page. Once there is a saved cursor, read the
+            // full interval before returning so advancing it cannot skip older unseen messages.
+            guard oldest != nil else { break }
+            if let cursor = SlackAPI.nextCursor(from: data) {
+                guard visited.insert("cursor:\(cursor)").inserted else {
+                    throw SlackAPIError(code: "invalid_cursor")
+                }
+                parameters["cursor"] = cursor
+            } else if let page = try? JSONDecoder().decode(Page.self, from: data), page.has_more == true {
+                guard let latest = page.messages.compactMap(\.ts).min(by: { SlackMessage.time($0) < SlackMessage.time($1) }),
+                      visited.insert("latest:\(latest)").inserted else {
+                    throw SlackAPIError(code: "invalid_cursor")
+                }
+                parameters["cursor"] = nil
+                parameters["latest"] = latest
+            } else {
+                break
+            }
+        }
+        return messages.sorted(by: SlackMessage.before)
     }
 
     public func post(channel: String, text: String, threadTS: String? = nil) async throws -> SlackMessage {
-        var parameters = ["channel": channel, "text": text]
+        let escaped = text.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+        var parameters = ["channel": channel, "text": escaped, "mrkdwn": "false", "link_names": "false",
+                          "parse": "none", "unfurl_links": "false", "unfurl_media": "false"]
         if let threadTS, !threadTS.isEmpty { parameters["thread_ts"] = threadTS }
         let data = try await send(SlackRequest(method: "chat.postMessage", parameters: parameters))
         return try SlackAPI.posted(from: data, channel: channel, text: text)

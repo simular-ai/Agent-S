@@ -1,17 +1,16 @@
 import Testing
 @testable import AgentS
 
-/// The sidebar's controls: one Computer button in the conversation header, and the rest as tabs
-/// in the panel's own header.
+/// The conversation opens Computer and Context directly. The panel also offers Tasks and group Memory.
 @MainActor
 struct SidebarTabsTests {
-    @Test func theConversationHeaderOffersOnlyTheComputer() {
-        #expect(ChatSidebarTab.headerTabs == [.computer])
+    @Test func theConversationHeaderOffersComputerAndContext() {
+        #expect(ChatSidebarTab.headerTabs == [.computer, .context])
     }
 
     @Test func thePanelOffersEveryTabItCanShow() {
-        #expect(ChatSidebarTab.agentTabs == [.computer, .tasks])
-        #expect(ChatSidebarTab.groupTabs == [.computer, .tasks, .memory])
+        #expect(ChatSidebarTab.agentTabs == [.computer, .tasks, .context])
+        #expect(ChatSidebarTab.groupTabs == [.computer, .tasks, .memory, .context])
         // Assignment memory belongs to a group, so a single agent never gets that tab.
         #expect(!ChatSidebarTab.agentTabs.contains(.memory))
     }

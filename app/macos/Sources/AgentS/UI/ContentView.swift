@@ -231,6 +231,8 @@ private struct ConversationWorkspace: View {
                             if showsAgentComputer {
                                 ComputerPanel(showSettings: $showSettings, maximized: $maximized,
                                               takeOver: $takeOverSandbox)
+                            } else if selection == .context {
+                                SlackContextPanel(runtime: model.slack)
                             } else if let room = groupRoom, selection == .memory {
                                 TaskChatAssignmentMemory(roomID: room.id)
                                     .id(room.id)
@@ -390,32 +392,31 @@ enum ChatSidebarTab: String, CaseIterable {
     case computer = "Computer"
     case tasks = "Tasks"
     case memory = "Memory"
+    case context = "Context"
 
     var symbol: String {
         switch self {
         case .computer: return "display"
         case .tasks: return "checklist"
         case .memory: return "brain"
+        case .context: return "tray.full"
         }
     }
 
-    /// What the conversation header offers: the computer is the one panel you reach for while
-    /// reading, so the rest moved into the panel's own header.
-    static let headerTabs: [ChatSidebarTab] = [.computer]
+    /// Computer and synced context are available directly from the conversation header.
+    static let headerTabs: [ChatSidebarTab] = [.computer, .context]
     /// The panel's tabs for one conversation. Assignment memory belongs to a group, not to a
     /// single agent.
-    static let agentTabs: [ChatSidebarTab] = [.computer, .tasks]
-    static let groupTabs: [ChatSidebarTab] = [.computer, .tasks, .memory]
+    static let agentTabs: [ChatSidebarTab] = [.computer, .tasks, .context]
+    static let groupTabs: [ChatSidebarTab] = [.computer, .tasks, .memory, .context]
 }
 
-/// The conversation header keeps one button; the sidebar's own header carries every tab it can
-/// show, so the panel is the only place that navigates panels.
+/// The panel header carries every tab available to the conversation.
 struct ChatSidebarControls: View {
     @EnvironmentObject private var model: AppModel
     let selection: ChatSidebarTab?
     let group: Bool
-    /// The conversation header offers only the Computer button; the panel's own header offers
-    /// every tab it can show.
+    /// The conversation header shows the tabs available when the panel is closed.
     var tabs: [ChatSidebarTab] = ChatSidebarTab.allCases
     let select: (ChatSidebarTab) -> Void
 

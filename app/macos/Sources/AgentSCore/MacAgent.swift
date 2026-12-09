@@ -5,6 +5,7 @@ import Foundation
 /// Agent S shows the exact command in the chat before running it.
 public enum MacAgent {
     public static let mcpCommandTool = "mcp__agent_s__mac_command"
+    public static let mcpSlackTools = ["mcp__agent_s__slack_context", "mcp__agent_s__slack_send"]
 
     /// The rules, and — when the caller has one — the card describing the project this agent is
     /// working in. The card travels in the prompt because Claude Code and the DeepSeek harness don't
@@ -292,13 +293,14 @@ public struct MacClaudeCommand: Equatable, Sendable {
         self.projectCard = projectCard
     }
 
-    public func arguments(mcpConfig: String, streamInput: Bool = false) -> [String] {
+    public func arguments(mcpConfig: String, streamInput: Bool = false, slackTools: Bool = false) -> [String] {
         let usesAccount = provider == .claudeAccount
+        let tools = [MacAgent.mcpCommandTool] + (slackTools ? MacAgent.mcpSlackTools : [])
         var args = ["-p",
             "--output-format", "stream-json", "--verbose", "--include-partial-messages",
             "--tools", "",
             "--strict-mcp-config", "--mcp-config", mcpConfig,
-            "--allowedTools", MacAgent.mcpCommandTool,
+            "--allowedTools", tools.joined(separator: ","),
             "--setting-sources", "",
             "--disable-slash-commands",
             "--permission-mode", "dontAsk",

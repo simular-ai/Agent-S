@@ -54,16 +54,26 @@ public actor SlackInbox {
 
     public func load() throws {
         guard !loaded else { return }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        if let data = try? Data(contentsOf: channelsURL),
-           let stored = try? JSONDecoder().decode([Tracked].self, from: data) {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        if FileManager.default.fileExists(atPath: channelsURL.path) {
+            let stored = try JSONDecoder().decode([Tracked].self, from: Data(contentsOf: channelsURL))
             trackedChannels = Dictionary(stored.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         }
-        if let text = try? String(contentsOf: transcriptURL, encoding: .utf8) {
+        if FileManager.default.fileExists(atPath: transcriptURL.path) {
+            let text = try String(contentsOf: transcriptURL, encoding: .utf8)
+            index = [:]
+            seen = []
+            var containsUnfollowed = false
             for line in text.split(separator: "\n") {
                 guard let message = try? JSONDecoder().decode(SlackMessage.self, from: Data(line.utf8)) else { continue }
+                guard trackedChannels[message.channel] != nil else {
+                    containsUnfollowed = true
+                    continue
+                }
                 adopt(message)
             }
+            if containsUnfollowed { try rewriteTranscript(index.values.flatMap { $0 }) }
         }
         loaded = true
     }
@@ -72,6 +82,11 @@ public actor SlackInbox {
         let key = "\(message.channel)|\(message.ts)"
         guard seen.insert(key).inserted else { return }
         index[message.channel, default: []].append(message)
+        if var entry = trackedChannels[message.channel],
+           SlackMessage.time(message.ts) > SlackMessage.time(entry.lastTS ?? "") {
+            entry.lastTS = message.ts
+            trackedChannels[message.channel] = entry
+        }
     }
 
     /// Sorted newest last, which is the order a transcript reads in.
@@ -84,7 +99,7 @@ public actor SlackInbox {
 
     public func summary() -> Summary {
         try? load()
-        let newest = index.values.compactMap { $0.last?.ts }.max { SlackMessage.time($0) < SlackMessage.time($1) }
+        let newest = index.values.flatMap { $0 }.map(\.ts).max { SlackMessage.time($0) < SlackMessage.time($1) }
         return Summary(channels: trackedChannels.count,
                        messages: index.values.reduce(0) { $0 + $1.count }, newest: newest)
     }
@@ -114,25 +129,39 @@ public actor SlackInbox {
     @discardableResult
     public func track(_ channel: SlackChannel) throws -> Tracked {
         try load()
-        var entry = trackedChannels[channel.id] ?? Tracked(id: channel.id, name: channel.name,
+        let previous = trackedChannels[channel.id]
+        var entry = previous ?? Tracked(id: channel.id, name: channel.name,
                                                            isPrivate: channel.isPrivate)
         entry.name = channel.name
         entry.isPrivate = channel.isPrivate
         trackedChannels[channel.id] = entry
-        try saveChannels()
+        do { try saveChannels() }
+        catch {
+            trackedChannels[channel.id] = previous
+            throw error
+        }
         return entry
     }
 
     public func untrack(_ channel: String) throws {
         try load()
-        guard trackedChannels.removeValue(forKey: channel) != nil else { return }
-        index[channel] = nil
-        try saveChannels()
-        try rewriteTranscript()
+        guard trackedChannels[channel] != nil else { return }
+        let kept = index.filter { $0.key != channel }
+        try rewriteTranscript(kept.values.flatMap { $0 })
+        for message in index.removeValue(forKey: channel) ?? [] {
+            seen.remove("\(message.channel)|\(message.ts)")
+        }
+        let previous = trackedChannels.removeValue(forKey: channel)
+        do { try saveChannels() }
+        catch {
+            trackedChannels[channel] = previous
+            throw error
+        }
     }
 
     private func saveChannels() throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(tracked().map { $0 }).write(to: channelsURL, options: .atomic)
@@ -144,38 +173,40 @@ public actor SlackInbox {
     @discardableResult
     public func append(_ messages: [SlackMessage], now: Date = .now) throws -> Int {
         try load()
-        var added = 0
+        var pending: [SlackMessage] = []
+        var keys = Set<String>()
         var lines = Data()
         let encoder = JSONEncoder()
         for message in messages {
             let key = "\(message.channel)|\(message.ts)"
-            guard !seen.contains(key), !message.text.isEmpty else { continue }
-            if SlackMessage.time(message.ts) < now.addingTimeInterval(-retention).timeIntervalSince1970 {
-                continue
-            }
-            guard let line = try? encoder.encode(message) else { continue }
-            seen.insert(key)
-            index[message.channel, default: []].append(message)
+            guard trackedChannels[message.channel] != nil, !seen.contains(key), !message.text.isEmpty,
+                  SlackMessage.time(message.ts) >= now.addingTimeInterval(-retention).timeIntervalSince1970,
+                  keys.insert(key).inserted else { continue }
+            let line = try encoder.encode(message)
+            pending.append(message)
             lines.append(line)
             lines.append(0x0A)
-            added += 1
-            if var entry = trackedChannels[message.channel],
-               message.ts.compare(entry.lastTS ?? "", options: .numeric) == .orderedDescending {
-                entry.lastTS = message.ts
-                trackedChannels[message.channel] = entry
-            }
         }
-        guard added > 0 else { return 0 }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        guard !pending.isEmpty else { return 0 }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
         if !FileManager.default.fileExists(atPath: transcriptURL.path) {
-            FileManager.default.createFile(atPath: transcriptURL.path, contents: nil)
+            FileManager.default.createFile(atPath: transcriptURL.path, contents: nil,
+                                           attributes: [.posixPermissions: 0o600])
         }
         let handle = try FileHandle(forWritingTo: transcriptURL)
         defer { try? handle.close() }
         try handle.seekToEnd()
-        try handle.write(contentsOf: lines)
+        let offset = try handle.offset()
+        do {
+            try handle.write(contentsOf: lines)
+        } catch {
+            try? handle.truncate(atOffset: offset)
+            throw error
+        }
+        for message in pending { adopt(message) }
         try saveChannels()
-        return added
+        return pending.count
     }
 
     // MARK: housekeeping
@@ -195,41 +226,48 @@ public actor SlackInbox {
             kept = Array(kept.suffix(cap))
         }
         guard dropped > 0 else { return 0 }
+        try rewriteTranscript(kept)
         index = Dictionary(grouping: kept, by: \.channel)
         seen = Set(kept.map { "\($0.channel)|\($0.ts)" })
-        try rewriteTranscript()
         return dropped
     }
 
     public func clear() throws {
+        try load()
+        try rewriteTranscript([])
         index = [:]
         seen = []
-        try rewriteTranscript()
     }
 
-    private func rewriteTranscript() throws {
+    private func rewriteTranscript(_ messages: [SlackMessage]) throws {
         let encoder = JSONEncoder()
         var data = Data()
-        for message in index.values.flatMap({ $0 }).sorted(by: SlackMessage.before) {
-            if let line = try? encoder.encode(message) { data.append(line); data.append(0x0A) }
+        for message in messages.sorted(by: SlackMessage.before) {
+            data.append(try encoder.encode(message))
+            data.append(0x0A)
         }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
         try data.write(to: transcriptURL, options: .atomic)
     }
 
     // MARK: what an agent reads
 
     /// A compact transcript an agent can be handed in a prompt: newest last, per channel.
-    public func digest(perChannel: Int = 12) -> String {
+    public func digest(perChannel: Int = 12, channel: String? = nil,
+                       excluding excluded: Set<String> = [], maxCharacters: Int? = nil) -> String {
         try? load()
-        let channels = tracked()
+        let channels = tracked().filter { !excluded.contains($0.id) && (channel == nil || $0.id == channel) }
+        if channels.isEmpty, channel != nil { return "That Slack channel is not followed." }
         guard !channels.isEmpty else { return "No Slack channels are connected yet." }
-        let totals = summary()
+        let messages = channels.flatMap { index[$0.id] ?? [] }
+        let totals = Summary(channels: channels.count, messages: messages.count,
+                             newest: messages.max(by: SlackMessage.before)?.ts)
         var lines = ["Slack context — \(totals.messages) messages in \(channels.count) channel"
                      + (channels.count == 1 ? "" : "s")
                      + (totals.newest.map { ", newest \(Self.stamp($0)) UTC" } ?? "") + "."]
         for channel in channels {
-            let items = Array((index[channel.id] ?? []).suffix(max(1, perChannel)))
+            let items = recent(channel: channel.id, limit: max(1, perChannel))
             lines.append("")
             lines.append(items.isEmpty ? "\(channel.label) (\(channel.id)) — nothing synced yet"
                                        : "\(channel.label) (\(channel.id))")
@@ -237,7 +275,11 @@ public actor SlackInbox {
                 lines.append("  \(Self.stamp(message.ts)) \(clamped(message.display))")
             }
         }
-        return lines.joined(separator: "\n")
+        let text = lines.joined(separator: "\n")
+        if let maxCharacters, text.count > maxCharacters {
+            return String(text.prefix(maxCharacters)) + "\n… Use a channel ID to read one followed channel at a time."
+        }
+        return text
     }
 
     /// `2025-01-06 14:02`, in UTC, so the same message always reads the same in a test.

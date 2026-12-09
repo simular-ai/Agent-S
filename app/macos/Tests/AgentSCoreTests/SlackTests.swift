@@ -106,6 +106,17 @@ struct SlackAPITests {
         #expect(await transport.calls().isEmpty)
     }
 
+    @Test func postsCannotExpandSlackMentionsOrUnfurlLinks() async throws {
+        let transport = ScriptedSlack()
+        await transport.queue("chat.postMessage", #"{"ok": true, "ts": "1735689800.000100"}"#)
+        let client = SlackClient(token: { "synthetic" }, transport: transport)
+        _ = try await client.post(channel: "C1", text: "<!channel> & https://example.org")
+        let form = await transport.calls("chat.postMessage").first?.parameters
+        #expect(form?["text"] == "&lt;!channel&gt; &amp; https://example.org")
+        #expect(form?["mrkdwn"] == "false")
+        #expect(form?["unfurl_links"] == "false")
+    }
+
     @Test func historySendsTheCursorAndTheChannel() async throws {
         let transport = ScriptedSlack()
         await transport.queue("conversations.history", #"{"ok": true, "messages": []}"#)
@@ -202,6 +213,13 @@ struct SlackInboxTests {
         try await inbox.untrack("C1")
         #expect(await inbox.recent(limit: 10).isEmpty)
         #expect(await inbox.tracked().isEmpty)
+        #expect(try await inbox.append([SlackMessage(channel: "C1", ts: "1735689600.000100",
+                                                     user: nil, author: nil, text: "late sync")],
+                                       now: Date(timeIntervalSince1970: 1_735_689_000)) == 0)
+        try await inbox.track(SlackChannel(id: "C1", name: "general"))
+        #expect(try await inbox.append([SlackMessage(channel: "C1", ts: "1735689600.000100",
+                                                     user: nil, author: nil, text: "followed again")],
+                                       now: Date(timeIntervalSince1970: 1_735_689_000)) == 1)
     }
 }
 
@@ -230,24 +248,54 @@ struct SlackSyncTests {
         #expect(general.last?.parameters["oldest"] == "1735689700.000100")
     }
 
+    @Test func aPartialHistoryFetchKeepsTheCursorUntilTheMissingPageArrives() async throws {
+        let transport = ScriptedSlack()
+        let inbox = temporaryInbox()
+        let now = Date(timeIntervalSince1970: 1_735_689_800)
+        try await inbox.track(SlackChannel(id: "C1", name: "general"))
+        try await inbox.append([SlackMessage(channel: "C1", ts: "1735689600.000100", user: nil,
+                                             author: nil, text: "saved")], now: now)
+        let newestPage = """
+        {"ok": true, "response_metadata": {"next_cursor": "second_page"}, "messages": [
+          {"ts": "1735689700.000100", "text": "newest"}
+        ]}
+        """
+        await transport.queue("conversations.history", newestPage)
+        await transport.queue("conversations.history", #"{"ok": false, "error": "ratelimited"}"#)
+        let sync = SlackSync(client: SlackClient(token: { "synthetic" }, transport: transport), inbox: inbox)
+        #expect(await sync.tick(now: now).errors == ["C1": "ratelimited"])
+        #expect(await inbox.cursor(for: "C1") == "1735689600.000100")
+        await transport.queue("conversations.history", newestPage)
+        await transport.queue("conversations.history", """
+        {"ok": true, "messages": [{"ts": "1735689650.000100", "text": "in between"}]}
+        """)
+        #expect(await sync.tick(now: now).added == 2)
+        #expect(await inbox.cursor(for: "C1") == "1735689700.000100")
+        #expect(await inbox.recent().map(\.text) == ["saved", "in between", "newest"])
+        let calls = await transport.calls("conversations.history")
+        #expect(calls.allSatisfy { $0.parameters["oldest"] == "1735689600.000100" })
+        #expect(calls.map { $0.parameters["cursor"] } == [nil, "second_page", nil, "second_page"])
+    }
+
     @Test func oneBrokenChannelDoesNotCostTheOthers() async {
         let transport = ScriptedSlack()
         let inbox = temporaryInbox()
-        try? await inbox.track(SlackChannel(id: "C1", name: "general"))
-        try? await inbox.track(SlackChannel(id: "C2", name: "random"))
+        _ = try? await inbox.track(SlackChannel(id: "C1", name: "general"))
+        _ = try? await inbox.track(SlackChannel(id: "C2", name: "random"))
         await transport.queue("conversations.history", #"{"ok": false, "error": "not_in_channel"}"#)
         await transport.queue("conversations.history", history)
         let sync = SlackSync(client: SlackClient(token: { "t0ken" }, transport: transport), inbox: inbox)
         let tick = await sync.tick(now: Date(timeIntervalSince1970: 1_735_689_700))
         #expect(tick.added == 3)
         #expect(tick.errors == ["C1": "not_in_channel"])
+        #expect(await inbox.tracked().map(\.id) == ["C2"])
         #expect(tick.needsReconnect == false)
     }
 
     @Test func anExpiredTokenIsReportedAsAReconnect() async {
         let transport = ScriptedSlack()
         let inbox = temporaryInbox()
-        try? await inbox.track(SlackChannel(id: "C1", name: "general"))
+        _ = try? await inbox.track(SlackChannel(id: "C1", name: "general"))
         let sync = SlackSync(client: SlackClient(token: { "" }, transport: transport), inbox: inbox)
         let tick = await sync.tick()
         #expect(tick.needsReconnect)
