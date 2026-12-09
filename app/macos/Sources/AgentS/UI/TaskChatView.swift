@@ -321,31 +321,6 @@ struct TaskChatView: View {
             .contentShape(Capsule())
     }
 
-    private func contextualQuotes(for rows: [TranscriptRow],
-                                  messagesByID: [UUID: TaskChatMessage]) -> [ScrollAnchor: TaskChatMessage] {
-        var latestUserMessageID: UUID?
-        var quotes: [ScrollAnchor: TaskChatMessage] = [:]
-        for row in rows {
-            let originalID: UUID?
-            switch row {
-            case let .message(message):
-                if message.author == .user { latestUserMessageID = message.id }
-                if let explicitID = message.replyToMessageID {
-                    quotes[row.id] = messagesByID[explicitID]
-                    continue
-                }
-                originalID = message.originalUserMessageID
-            case let .activity(run):
-                originalID = run.originalUserMessageID
-            }
-            // Consecutive replies already have the request in view. Quote older requests for context.
-            if let originalID, originalID != latestUserMessageID {
-                quotes[row.id] = messagesByID[originalID]
-            }
-        }
-        return quotes
-    }
-
     private func transcript(_ room: TaskChatRoom) -> some View {
         let messagesByID = Dictionary(room.messages.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let activeRuns = taskChats.activeRuns(for: room.id)
@@ -356,7 +331,6 @@ struct TaskChatView: View {
                   message.wasStopped != true else { return false }
             return ChatEmailDraft(reply: message.text) != nil
         }?.id
-        let quotes = contextualQuotes(for: rows, messagesByID: messagesByID)
         let busyOffers = taskChats.busyOffers(in: room.id)
         let steeringStatuses = taskChats.steeringStatuses(in: room.id)
         let queue = taskChats.replyQueue(in: room.id, excluding: Set(busyOffers.map(\.id)))
@@ -391,8 +365,9 @@ struct TaskChatView: View {
                         let request = message.author == .user ? message
                             : message.requestMessageID.flatMap { messagesByID[$0] }
                         let example = request.flatMap(TaskChatResponder.assignmentExample)
+                        let quote = TaskChatReply.quotedMessageID(for: message).flatMap { messagesByID[$0] }
                         TaskChatMessageRow(message: message, mentionFormatting: room.mentionFormatting,
-                                           quote: quotes[row.id],
+                                           quote: quote,
                                            revealOriginal: revealOriginal,
                                            attachmentURL: { taskChats.savedAttachment(for: message, at: $0, in: room.id) },
                                            taskActions: ChatTaskMessageMenu(index: room.taskIndex ?? GroupChatTaskIndex(), message: message,
@@ -412,7 +387,7 @@ struct TaskChatView: View {
                     case let .activity(active):
                         TaskChatLiveRun(name: active.displayName, session: active.session,
                                         mentionFormatting: room.mentionFormatting,
-                                        quote: quotes[row.id],
+                                        quote: messagesByID[active.originalUserMessageID],
                                         revealOriginal: revealOriginal,
                                         stop: { taskChats.stopRun(active.session) },
                                         revealApproval: {
