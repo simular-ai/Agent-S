@@ -15,7 +15,7 @@ Latest process mistake: [the fixture performed the production steps itself](docs
 | Area | Read when touching these paths or behaviors |
 | --- | --- |
 | [Attachments and staging](docs/lessons/macos-attachments.md) | `AgentS/Agent/ChatAttachments.swift`, `AgentSession.turnAttachments` / `stagedAttachmentPaths`, the guest staging and sweep commands, the Files panel; attaching files, follow-up turns, relaunch, room deletion, retention. |
-| [Group chat state](docs/lessons/group-chat.md) | `AgentS/Agent/TaskChats.swift`, `AgentSCore/TaskChat.swift`, `AgentSCore/TaskChatResponder.swift`, `UI/TaskChatTranscriptScroll.swift`, `UI/ChatView.swift`; per-reply sessions, transcript order, assignment lessons, task records, the responder picker. |
+| [Group chat state](docs/lessons/group-chat.md) | `AgentS/Agent/TaskChats.swift`, `AgentSCore/TaskChat.swift`, `AgentSCore/TaskChatResponder.swift`, `AgentSCore/ToolActivity.swift`, `UI/TaskChatTranscriptScroll.swift`, `UI/ChatView.swift`; per-reply sessions, transcript order, activity descriptions, assignment lessons, task records, the responder picker. |
 | [Workspace instructions](docs/lessons/workspace.md) | `AgentSCore/WorkspaceCard.swift`, `AgentSCore/MacAgent.swift`, the `AGENTS.md` migration in `AgentSCore/GuestTools.swift`, `CodexAccountTurn.run`, `DeepSeekRuntime`, `AgentSession.startClaudeInApp`; what an agent is told about its folder, what is written into it, and which harness reads it. |
 | [Process](docs/lessons/process.md) | Anything about how a change is verified, reviewed and merged here. Read it before opening a PR. |
 

@@ -4,6 +4,21 @@ A group chat is a room of members, a transcript, and a queue of requests. A repl
 `AgentSession` each time, so anything that has to outlive one reply belongs to the room, not the
 session.
 
+## 2026-12-08 — terminal steps all looked alike
+
+**Symptom.** The activity list repeated “Run a terminal command” across several rows.
+
+**Cause.** `ToolActivity.commandActivityTitle` had labels for individual development commands.
+A recognized action lost its label when the agent combined it with another action or filtered its output.
+
+**Cost.** A person had to expand the rows to tell a Git check from a test run.
+
+**Rule.** Describe recognized command sequences from the input already available when the step starts.
+Use fixed action labels for compound commands. Keep paths, search terms, other arguments, and output
+in the expanded details. Use a generic label when the sequence cannot be described reliably.
+
+**Check.** Run `swift test --filter 'ToolActivityTests|TaskChatLiveStatusTests'` from `app/macos`.
+
 ## 2026-12-07 — a per-conversation fix that group chat could never use
 
 See [attachments](macos-attachments.md#2026-12-07--a-per-conversation-fix-that-group-chat-could-never-use).
