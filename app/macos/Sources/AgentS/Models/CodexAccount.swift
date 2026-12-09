@@ -657,7 +657,7 @@ final class CodexAccountTurn {
     }
 
     private enum Target {
-        case mac(approve: (String) async -> Bool, workspace: Workspace, slack: SlackToolHandler?)
+        case mac(approve: (String) async -> Bool, workspace: Workspace, contextTool: ContextToolHandler?)
         case box(CodexBoxTools)
 
         var workspace: Workspace? {
@@ -677,7 +677,7 @@ final class CodexAccountTurn {
              model: String = "", provider: ModelProvider = .codexAccount, baseURL: String = "", apiKey: String = "",
              modelLimits: ModelTokenLimits? = nil, workspace: URL? = nil, sandboxMode: CodexSandboxMode,
              permissionSession: CodexPermissionSession, grantOwnerID: UUID, grantSessionLabel: String?,
-             slack: SlackToolHandler? = nil,
+             contextTool: ContextToolHandler? = nil,
              approve: @escaping (String) async -> Bool,
              approveWorkspaceAction: @escaping (String) async -> Bool,
              approveFilesystem: @escaping (CodexFilesystemRequest) async -> CodexFilesystemRequest.Scope?,
@@ -701,7 +701,7 @@ final class CodexAccountTurn {
         let access = FilesystemAccess(session: permissionSession, ownerID: grantOwnerID, sessionLabel: grantSessionLabel,
                                       approve: approveFilesystem)
         try await run(prompt: prompt, resume: resume, dataFolder: dataFolder, agentID: agentID,
-                      inference: inference, target: .mac(approve: approve, workspace: local, slack: slack), filesystemAccess: access,
+                      inference: inference, target: .mac(approve: approve, workspace: local, contextTool: contextTool), filesystemAccess: access,
                       onSteeringReady: onSteeringReady, onEvent: onEvent)
     }
 
@@ -954,11 +954,11 @@ final class CodexAccountTurn {
             params["cwd"] = work.path
             params["environments"] = workspace?.environments ?? []
             switch target {
-            case let .mac(_, _, slack):
-                let slackTools = slack == nil ? [] : SlackTool.definitions.map {
+            case let .mac(_, _, contextTool):
+                let contextTools = contextTool == nil ? [] : ContextTool.definitions.map {
                     $0.merging(["type": "function"]) { spec, _ in spec }
                 }
-                params["dynamicTools"] = [Self.macTool] + slackTools
+                params["dynamicTools"] = [Self.macTool] + contextTools
             case let .box(tools):
                 params["dynamicTools"] = tools.definitions
                 params["developerInstructions"] = tools.instructions
@@ -1111,12 +1111,11 @@ final class CodexAccountTurn {
             return Self.toolResponse(text: "That tool is unavailable.", success: false)
         }
         switch target {
-        case let .mac(approve, _, slack):
-            if let slack, name == SlackTool.context || name == SlackTool.send {
-                let label = name == SlackTool.context ? "Read Slack context" : "Send Slack message"
+        case let .mac(approve, _, contextTool):
+            if let contextTool, let label = ContextTool.labels[name] {
                 onEvent(.toolCall(id: id, name: name, summary: label, detail: nil))
-                let result = await slack(name, args)
-                let output = name == SlackTool.context && result.success ? "Slack context loaded." : result.text
+                let result = await contextTool(name, args)
+                let output = ContextTool.preview(name, output: result.text, isError: !result.success)
                 onEvent(.toolResult(id: id, output: output, isError: !result.success))
                 return Self.toolResponse(text: result.text, success: result.success)
             }

@@ -1351,8 +1351,8 @@ final class AgentSession: ObservableObject, Identifiable {
             environment["AGENT_S_TURN"] = self.turn
             self.claudeMacTool = HarnessMacCommand()
             let mcpConfig = try ApprovalServer.claudeToolConfig(port: approvalPort)
-            return (command.arguments(mcpConfig: mcpConfig, streamInput: streamInput, slackTools: true), environment)
-        }, toolsAllowed: { tools in tools.allSatisfy { $0 == MacAgent.mcpCommandTool || MacAgent.mcpSlackTools.contains($0) || $0 == "EndConversation" } },
+            return (command.arguments(mcpConfig: mcpConfig, streamInput: streamInput, contextTools: true), environment)
+        }, toolsAllowed: { tools in tools.allSatisfy { $0 == MacAgent.mcpCommandTool || MacAgent.mcpContextTools.contains($0) || $0 == "EndConversation" } },
            toolsRule: "This Mac agents may only use Agent S's approved tools")
     }
 
@@ -1417,12 +1417,23 @@ final class AgentSession: ObservableObject, Identifiable {
         }
     }
 
-    private func slackHandler(_ runtime: SlackRuntime?) -> SlackToolHandler? {
-        guard let runtime else { return nil }
+    func runContextTool(_ name: String, arguments: [String: Any], turn expectedTurn: String,
+                        slack: SlackRuntime, github: GitHubContext) async -> (text: String, success: Bool) {
+        if name == GitHubContextTool.name {
+            guard isLiveMacTurn(expectedTurn) else { return ("This turn has ended.", false) }
+            let result = await github.read(arguments)
+            guard isLiveMacTurn(expectedTurn) else { return ("This turn has ended.", false) }
+            return result
+        }
+        return await runSlackTool(name, arguments: arguments, turn: expectedTurn, runtime: slack)
+    }
+
+    private func contextHandler(slack: SlackRuntime?, github: GitHubContext?) -> ContextToolHandler? {
+        guard let slack, let github else { return nil }
         let expectedTurn = turn
         return { [weak self] name, arguments in
             guard let self else { return ("This turn has ended.", false) }
-            return await self.runSlackTool(name, arguments: arguments, turn: expectedTurn, runtime: runtime)
+            return await self.runContextTool(name, arguments: arguments, turn: expectedTurn, slack: slack, github: github)
         }
     }
 
@@ -1814,7 +1825,7 @@ final class AgentSession: ObservableObject, Identifiable {
     private var hostedTask: Task<Void, Never>?
 
     func sendWithCodex(_ prompt: String, dataFolder: URL, model: String, baseURL: String = "", apiKey: String = "",
-                       slack: SlackRuntime? = nil,
+                       slack: SlackRuntime? = nil, github: GitHubContext? = nil,
                        memoryRoute: AgentMemoryRoute? = nil,
                        verifyRoute: ((AgentMemoryRoute) async -> AgentMemoryRoute)? = nil,
                        resolveModelLimits: (() async -> ModelTokenLimits?)? = nil) {
@@ -1843,7 +1854,7 @@ final class AgentSession: ObservableObject, Identifiable {
                                      modelLimits: limits, workspace: workspace, sandboxMode: sandboxMode,
                                      permissionSession: permissionSession,
                                      grantOwnerID: grantOwnerID, grantSessionLabel: grantSessionLabel,
-                                     slack: self?.slackHandler(slack),
+                                     contextTool: self?.contextHandler(slack: slack, github: github),
                                      approve: { command in
                     guard let self else { return false }
                     return await self.requestMacCommandApproval(command, requiresIndividualApproval: workspace != nil)
@@ -1880,7 +1891,7 @@ final class AgentSession: ObservableObject, Identifiable {
     }
 
     func sendWithDeepSeekOnMac(_ prompt: String, dataFolder: URL, model: String, baseURL: String, apiKey: String,
-                               slack: SlackRuntime? = nil,
+                               slack: SlackRuntime? = nil, github: GitHubContext? = nil,
                                memoryRoute: AgentMemoryRoute? = nil,
                                verifyRoute: ((AgentMemoryRoute) async -> AgentMemoryRoute)? = nil,
                                resolveModelLimits: (() async -> ModelTokenLimits?)? = nil,
@@ -1897,7 +1908,7 @@ final class AgentSession: ObservableObject, Identifiable {
             let target = DeepSeekTurn.Target.mac(approve: { [weak self] command in
                 guard let self else { return false }
                 return await self.requestMacCommandApproval(command)
-            }, slack: self?.slackHandler(slack))
+            }, contextTool: self?.contextHandler(slack: slack, github: github))
             try await runner.run(prompt: promptForModel, resume: resume, model: model, baseURL: baseURL, apiKey: apiKey,
                                  provider: provider, modelLimits: limits,
                                  dataFolder: dataFolder, agentID: agentID, target: target, images: images,
@@ -2324,9 +2335,8 @@ final class AgentSession: ObservableObject, Identifiable {
         case let .toolResult(id, output, isError):
             if let index = items.lastIndex(where: { $0.id == "\(turn)/\(id)" }),
                case let .step(name, _, _, _) = items[index].kind {
-                let slackContext = name == SlackTool.context || name == "mcp__agent_s__slack_context"
                 items[index].kind = .step(name: name, done: true, failed: isError,
-                                          output: slackContext && !isError ? "Slack context loaded." : output)
+                                          output: ContextTool.preview(name, output: output, isError: isError))
             }
         case let .usage(input, output):
             lastUsage = (input, output)
