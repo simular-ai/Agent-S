@@ -17,7 +17,9 @@ struct ChatReplyContent: View {
     var isEmailDraftEditable = false
 
     var body: some View {
-        if !latestBlockOnly, let draft = ChatEmailDraft(reply: text) {
+        if !latestBlockOnly, let suggestions = ActionItem.suggestions(in: text) {
+            ActionItemSuggestions(suggestions: suggestions)
+        } else if !latestBlockOnly, let draft = ChatEmailDraft(reply: text) {
             if isEmailDraftEditable {
                 SavedEmailDraft(draft: draft, messageID: messageID)
             } else {
@@ -140,8 +142,7 @@ struct EmailDraft: View {
     private var draft: ChatEmailDraft { ChatEmailDraft(recipients: recipients, subject: subject, body: bodyText) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Email draft").font(.callout.weight(.semibold))
+        MessageDraftEditor(title: "Email draft", bodyLabel: "Email body", text: $bodyText.binding) {
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
                 GridRow {
                     Text("To").foregroundStyle(.secondary)
@@ -156,31 +157,26 @@ struct EmailDraft: View {
                         .accessibilityLabel("Email subject")
                 }
             }
-            TextEditor(text: $bodyText.binding)
-                .font(.body)
-                .accessibilityLabel("Email body")
-                .frame(minHeight: 120, idealHeight: 160, maxHeight: 240)
-                .border(Theme.hairline)
-            HStack {
-                Button(copied ? "Copied" : "Copy") {
-                    NSPasteboard.general.clearContents()
-                    copied = NSPasteboard.general.setString(draft.plainText, forType: .string)
-                }
-                Menu("Open in") {
-                    Button("Mail") { open(draft.mailURL, error: "Couldn’t open the draft in your mail app.") }
-                    Button("Gmail") { open(draft.gmailURL, error: "Couldn’t open the draft in Gmail.") }
-                }
-                .fixedSize()
-                if let emailSend {
-                    Spacer()
-                    Button(emailSend.requested ? "Send requested" : "Send") {
-                        sendError = emailSend.send(draft)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(emailSend.requested || recipients.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .help("Ask the agent to send this email")
-                }
+        } actions: {
+            Button(copied ? "Copied" : "Copy") {
+                NSPasteboard.general.clearContents()
+                copied = NSPasteboard.general.setString(draft.plainText, forType: .string)
             }
+            Menu("Open in") {
+                Button("Mail") { open(draft.mailURL, error: "Couldn’t open the draft in your mail app.") }
+                Button("Gmail") { open(draft.gmailURL, error: "Couldn’t open the draft in Gmail.") }
+            }
+            .fixedSize()
+            if let emailSend {
+                Spacer()
+                Button(emailSend.requested ? "Send requested" : "Send") {
+                    sendError = emailSend.send(draft)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(emailSend.requested || recipients.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .help("Ask the agent to send this email")
+            }
+        } status: {
             if let sendError {
                 Text(sendError).font(.caption).foregroundStyle(.secondary)
             }
@@ -188,10 +184,6 @@ struct EmailDraft: View {
                 Text(openError).font(.caption).foregroundStyle(.secondary)
             }
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
-        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.hairline).allowsHitTesting(false) }
         .onChange(of: draft) {
             copied = false
             openError = nil

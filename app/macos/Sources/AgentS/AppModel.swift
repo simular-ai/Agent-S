@@ -3128,6 +3128,8 @@ final class AppModel: ObservableObject {
 
     /// Exposes app-owned tools for This Mac Claude turns.
     let approvals = ApprovalServer()
+    lazy var actionItems = ActionItems(file: files.root.appendingPathComponent("action-items.json"))
+
     lazy var slack = SlackRuntime(directory: files.root.appendingPathComponent("Slack", isDirectory: true))
     /// macOS grants these permissions to Agent S. Every This Mac agent shares the result.
     @Published private(set) var macAccessibility = MacAccess.hasAccessibility

@@ -1,19 +1,21 @@
 import SwiftUI
 import AgentSCore
 
-/// The selected agent's action items, memory, and session details, below the computer screen.
+/// The selected agent's open work, memory, and session details, below the computer screen.
 struct ContextView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var agent: AgentSession
-    @State private var showActionItems = false
+    @State private var showOpenWork = false
     @State private var showSessionDetails = false
     @State private var showInstructions = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                actionItems
-                Divider()
+                if !model.openWork(for: agent).isEmpty {
+                    openWork
+                    Divider()
+                }
                 AgentMemoryView()
                 Divider()
                 VStack(alignment: .leading, spacing: 10) {
@@ -30,37 +32,14 @@ struct ContextView: View {
         }
     }
 
-    private var actionItems: some View {
-        let requests = agent.pendingActionItems
+    private var openWork: some View {
         let work = model.openWork(for: agent)
-
-        return DisclosureGroup(isExpanded: $showActionItems) {
-            VStack(alignment: .leading, spacing: 8) {
-                if requests.isEmpty, work.isEmpty {
-                    Text("Nothing needs your attention.").font(.callout).foregroundStyle(.secondary)
-                }
-                ForEach(requests) { item in
-                    let title = item.approvalTitle.flatMap(actionItemTitle) ?? actionItemTitle(item.text) ?? "Approval request"
-                    HStack(alignment: .top, spacing: 8) {
-                        ActionItemDisclosure(title: title, details: item.text, symbol: "hand.raised")
-                        Button("Review") { model.revealChatItem(item.id, in: agent) }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                    }
-                    .padding(10)
-                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.hairline).allowsHitTesting(false))
-                }
-                if !work.isEmpty {
-                    section("Open work") {
-                        OpenWorkChecklist(notes: work)
-                            .id("\(agent.id)/\(model.memoryRoute(for: agent).continuationKey)")
-                    }
-                }
-            }
-            .padding(.top, 8)
+        return DisclosureGroup(isExpanded: $showOpenWork) {
+            OpenWorkChecklist(notes: work)
+                .id("\(agent.id)/\(model.memoryRoute(for: agent).continuationKey)")
+                .padding(.top, 8)
         } label: {
-            Text("Action items (\(requests.count + work.count))")
+            Text("Open work (\(work.count))")
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
         }
@@ -194,7 +173,6 @@ struct ContextView: View {
 private struct ActionItemDisclosure: View {
     let title: String
     let details: String
-    var symbol: String? = nil
 
     var body: some View {
         DisclosureGroup {
@@ -206,13 +184,11 @@ private struct ActionItemDisclosure: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, 6)
         } label: {
-            HStack(spacing: 6) {
-                if let symbol { Image(systemName: symbol).accessibilityHidden(true) }
-                Text(verbatim: title).lineLimit(1)
-            }
-            .font(.callout)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
+            Text(verbatim: title)
+                .font(.callout)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
         }
     }
 }

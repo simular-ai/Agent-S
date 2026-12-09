@@ -237,6 +237,7 @@ struct TaskChatSteeringStatus: Identifiable {
 @Observable
 final class TaskChatDraft {
     var text = ""
+    var actionItem: ActionItem?
 }
 
 /// Owns task transcripts and dispatches work using fresh, separate agent sessions.

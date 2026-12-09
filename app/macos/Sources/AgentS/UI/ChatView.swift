@@ -12,6 +12,8 @@ struct ChatView: View {
     let showsSidebar: Bool
     @Binding var selectedTask: UUID?
     @Binding var newTask: TaskChatMessage?
+    @Binding var actionItem: ActionItem?
+    let discoveryRequest: UUID?
     let showTasks: () -> Void
     @State private var drafts: [UUID: String] = [:]
     @State private var draftMentions: [UUID: DraftMention] = [:]
@@ -134,6 +136,15 @@ struct ChatView: View {
             }
             .fileImporter(isPresented: $showsAttachmentPicker, allowedContentTypes: [.data],
                           allowsMultipleSelection: true, onCompletion: attachPickedFiles)
+            .onChange(of: actionItem?.id) { _, itemID in
+                if itemID != nil { composerFocused = true }
+            }
+            .onChange(of: discoveryRequest) {
+                if !draft.wrappedValue.contains(ActionItem.discoveryRequest) {
+                    draft.wrappedValue += (draft.wrappedValue.isEmpty ? "" : "\n\n") + ActionItem.discoveryRequest
+                }
+                composerFocused = true
+            }
             .onChange(of: agent.id) {
                 highlightedMentionID = nil
                 dismissesMentionSuggestions = false
@@ -861,6 +872,9 @@ struct ChatView: View {
         let choosingMention = hasAttachments && !suggestions.isEmpty && !agent.isStopping
         let actionEnabled = canSend || choosingMention || (stopsTurn && (!agent.isStopping || agent.forcedFollowUpID != nil))
         return VStack(alignment: .leading, spacing: 4) {
+            if let actionItem {
+                ActionItemAttachment(item: actionItem) { self.actionItem = nil }
+            }
             attachmentDraftDetails
             HStack(alignment: .top, spacing: 10) {
                 if supportsAttachments { attachmentButton.disabled(isImporting) }
@@ -1102,11 +1116,13 @@ struct ChatView: View {
         let session = agent
         let field = draft
         let original = field.wrappedValue
-        let text = original.trimmingCharacters(in: .whitespacesAndNewlines)
+        let question = original.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = actionItem?.discussionPrompt(question: question) ?? question
         if let mention = draftMentions[session.id] {
             followsLatest = true
-            if model.startHandoff(text, from: session, to: mention.recipientID), field.wrappedValue == original {
-                field.wrappedValue = ""
+            if model.startHandoff(text, from: session, to: mention.recipientID) {
+                if field.wrappedValue == original { field.wrappedValue = "" }
+                actionItem = nil
             }
             return
         }
@@ -1118,6 +1134,7 @@ struct ChatView: View {
         if accepted {
             if field.wrappedValue == original { field.wrappedValue = "" }
             attachmentDrafts[conversation] = nil
+            actionItem = nil
             if !wasRunning || session.supportsSteering { followsLatest = true }
         }
     }

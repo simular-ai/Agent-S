@@ -62,6 +62,8 @@ private struct ConversationWorkspace: View {
     @State private var groupSourceMessage: UUID?
     @State private var newGroupTask: TaskChatMessage?
     @State private var showSettings = false
+    @State private var actionAttachments: [UUID: ActionItem] = [:]
+    @State private var discoveryRequest: UUID?
     @State private var takeOverSandbox = false
     @State private var expandedTaskComputer: TaskComputerID?
     @State private var rightPaneWidth: CGFloat = 0
@@ -82,6 +84,25 @@ private struct ConversationWorkspace: View {
     private var groupTab: ChatSidebarTab? {
         guard let id = groupRoom?.id else { return nil }
         return groupSidebars[id]
+    }
+
+    private func attachAction(_ item: ActionItem) {
+        if let room = groupRoom {
+            taskChats.draft(for: room.id).actionItem = item
+        } else {
+            actionAttachments[model.agent.handoffConversationID] = item
+        }
+    }
+
+    private func discoverActions() {
+        if let room = groupRoom {
+            let draft = taskChats.draft(for: room.id)
+            if !draft.text.contains(ActionItem.discoveryRequest) {
+                draft.text += (draft.text.isEmpty ? "" : "\n\n") + ActionItem.discoveryRequest
+            }
+        } else {
+            discoveryRequest = UUID()
+        }
     }
 
     private var showsAgentComputer: Bool { agentTab == .computer }
@@ -203,6 +224,8 @@ private struct ConversationWorkspace: View {
                     ChatView(sidebarControls: sidebarControls(nil, group: false, tabs: ChatSidebarTab.headerTabs),
                              showsSidebar: agentTab != nil,
                              selectedTask: $selectedIndividualTask, newTask: $newIndividualTask,
+                             actionItem: $actionAttachments[model.agent.handoffConversationID],
+                             discoveryRequest: discoveryRequest,
                              showTasks: { selectAgentTab(.tasks) })
                         .opacity(showsAgentChat ? 1 : 0)
                         .disabled(!showsAgentChat)
@@ -232,7 +255,15 @@ private struct ConversationWorkspace: View {
                                 ComputerPanel(showSettings: $showSettings, maximized: $maximized,
                                               takeOver: $takeOverSandbox)
                             } else if selection == .context {
-                                SlackContextPanel(runtime: model.slack)
+                                SlackContextPanel(runtime: model.slack, actionItems: model.actionItems,
+                                                  ask: attachAction,
+                                                  showActionItems: {
+                                                      if showsTask { selectGroupTab(.actionItems) }
+                                                      else { selectAgentTab(.actionItems) }
+                                                  })
+                            } else if selection == .actionItems {
+                                ActionItemsView(queue: model.actionItems, slack: model.slack,
+                                                ask: attachAction, discover: discoverActions, showsAgentApprovals: !showsTask)
                             } else if let room = groupRoom, selection == .memory {
                                 TaskChatAssignmentMemory(roomID: room.id)
                                     .id(room.id)
@@ -393,6 +424,7 @@ enum ChatSidebarTab: String, CaseIterable {
     case tasks = "Tasks"
     case memory = "Memory"
     case context = "Context"
+    case actionItems = "Action Items"
 
     var symbol: String {
         switch self {
@@ -400,15 +432,16 @@ enum ChatSidebarTab: String, CaseIterable {
         case .tasks: return "checklist"
         case .memory: return "brain"
         case .context: return "tray.full"
+        case .actionItems: return "checkmark.bubble"
         }
     }
 
     /// Computer and synced context are available directly from the conversation header.
-    static let headerTabs: [ChatSidebarTab] = [.computer, .context]
+    static let headerTabs: [ChatSidebarTab] = [.computer, .context, .actionItems]
     /// The panel's tabs for one conversation. Assignment memory belongs to a group, not to a
     /// single agent.
-    static let agentTabs: [ChatSidebarTab] = [.computer, .tasks, .context]
-    static let groupTabs: [ChatSidebarTab] = [.computer, .tasks, .memory, .context]
+    static let agentTabs: [ChatSidebarTab] = [.computer, .tasks, .context, .actionItems]
+    static let groupTabs: [ChatSidebarTab] = [.computer, .tasks, .memory, .context, .actionItems]
 }
 
 /// The panel header carries every tab available to the conversation.

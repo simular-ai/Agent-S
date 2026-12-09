@@ -551,6 +551,9 @@ private struct TaskChatComposer: View {
         }
         .frame(maxWidth: 820, alignment: .leading)
         .padding(.horizontal, 24).padding(.top, 8).padding(.bottom, 16)
+        .onChange(of: draft.actionItem?.id) { _, itemID in
+            if itemID != nil { composerFocused = true }
+        }
     }
 
     private func composer(text: Binding<String>, suggestions: [TaskChatMember],
@@ -577,6 +580,9 @@ private struct TaskChatComposer: View {
             VStack(alignment: .leading, spacing: 4) {
                 if let target {
                     replyBanner(target)
+                }
+                if let actionItem = draft.actionItem {
+                    ActionItemAttachment(item: actionItem) { draft.actionItem = nil }
                 }
                 attachmentDetails(attachmentDraft)
                 HStack(alignment: .top, spacing: 8) {
@@ -809,11 +815,13 @@ private struct TaskChatComposer: View {
         case .send:
             break
         }
-        let text = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let question = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = self.draft.actionItem?.discussionPrompt(question: question) ?? question
         let attachmentDraft = attachments ?? ComposerAttachmentDraft()
         if taskChats.send(text, to: room.id, attachmentURLs: attachmentDraft.files.map(\.url),
                           replyTo: replyTo) {
             draft.wrappedValue = ""
+            self.draft.actionItem = nil
             attachments = nil
             replyTo = nil
             didSend()
