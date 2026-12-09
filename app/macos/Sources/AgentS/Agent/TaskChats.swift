@@ -1468,14 +1468,12 @@ final class TaskChats: ObservableObject {
 
     private func chooseResponder(for request: Request, context: TaskChatResponder.Context) {
         let decision = Task { @MainActor [weak self] in
-            let response = try? await HandoffDraftService.draft(instructions: TaskChatResponder.instructions,
-                                                               prompt: TaskChatResponder.prompt(for: context), using: .onDevice)
+            let interpretation = await TaskChatRoutingModel.interpret(context)
             guard !Task.isCancelled else { return }
-            let interpretation = response.flatMap { TaskChatResponder.interpretation(from: $0, in: context) }
             self?.finishResponderSelection(requestID: request.id, completion: .interpreted(interpretation))
         }
         let deadline = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: .seconds(4)) } catch { return }
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
             self?.finishResponderSelection(requestID: request.id, completion: .deadline)
         }
         responderSelections[request.id] = ResponderSelection(groupDescription: context.groupDescription,
