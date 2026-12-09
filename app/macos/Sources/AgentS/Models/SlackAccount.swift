@@ -190,6 +190,32 @@ final class SlackRuntime: ObservableObject {
         return (connection, channel)
     }
 
+    func recentMessages() async -> [SlackMessage] {
+        guard let connection else { return [] }
+        let messages = await connection.inbox.recent(limit: 40)
+        guard self.connection === connection else { return [] }
+        return messages.reversed().filter { followed.contains($0.channel) }
+    }
+
+    func actionItem(for message: SlackMessage) -> ActionItem? {
+        guard let (connection, channel) = destination(channelID: message.channel),
+              let workspace = connection.identity.teamID,
+              let url = ActionItem.slackURL(workspace: workspace, channel: message.channel,
+                                            timestamp: message.ts, thread: message.threadTS),
+              let source = ActionItem.Source(author: message.author ?? message.user ?? "Slack sender",
+                                             quote: message.text, url: url) else { return nil }
+        let thread = ActionItem.SlackThread(workspace: workspace, user: connection.identity.userID,
+                                           channel: channel.id, thread: message.threadTS ?? message.ts)
+        return ActionItem(title: "Reply in \(channel.label)", proposedAction: "", sources: [source], slackThread: thread)
+    }
+
+    func destination(for thread: ActionItem.SlackThread) -> (Connection, SlackChannel)? {
+        guard let destination = destination(channelID: thread.channel),
+              destination.0.identity.teamID == thread.workspace,
+              destination.0.identity.userID == thread.user else { return nil }
+        return destination
+    }
+
     private func report(_ tick: SlackSync.Tick, from connection: Connection) async {
         guard self.connection === connection, !Task.isCancelled else { return }
         lastTick = tick
