@@ -562,7 +562,7 @@ private struct TaskChatComposer: View {
         let attachmentDraft = attachments ?? ComposerAttachmentDraft()
         let hasAttachments = !attachmentDraft.files.isEmpty
         let recipients = room.addressedRecipients(in: draftText, hasAttachments: hasAttachments, replyingTo: target)
-        let recipientSummary = if target?.agentAuthorID != nil && recipients == nil {
+        let recipientSummary = if recipients == nil, room.quotedRecipient(in: draftText, replyingTo: target) != nil {
             "The agent you’re replying to is no longer in this group."
         } else {
             recipientLabel(recipients, members: room.members)

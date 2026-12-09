@@ -32,13 +32,7 @@ struct TaskChatResponderTests {
         #expect(TaskChatResponder.selection(from: "\(engineer)\n\(researcher)", candidates: roster) == nil)
     }
 
-    @Test func learnsOnlyFromAValidatedModelChoiceOrAUniqueFallbackFit() throws {
-        let eligible = try #require(TaskChatResponder.routingDecision(from: "\(engineer) learn", candidates: roster))
-        #expect(eligible.responderID == engineer)
-        #expect(eligible.canLearn)
-        #expect(TaskChatResponder.routingDecision(from: engineer.uuidString, candidates: roster)?.canLearn == false)
-        #expect(TaskChatResponder.routingDecision(from: "\(engineer)  learn", candidates: roster) == nil)
-        #expect(TaskChatResponder.routingDecision(from: "\(UUID()) learn", candidates: roster) == nil)
+    @Test func learnsOnlyFromAUniqueFallbackFit() {
         #expect(TaskChatResponder.fallbackDecision(for: context("Fix the code."))?.canLearn == true)
         #expect(TaskChatResponder.fallbackDecision(for: context("Review the spreadsheets."))?.responderID == analyst)
         #expect(TaskChatResponder.fallbackDecision(for: context("Review the spreadsheets."))?.canLearn == true)
@@ -253,5 +247,96 @@ struct TaskChatResponderTests {
         #expect(candidates.last?["isAvailable"] as? Bool == false)
         #expect(!prompt.contains("Internal notice"))
         #expect(!prompt.contains("private-name.png"))
+    }
+
+    @Test func independentReviewExcludesContributorsEvenWhenTheyAreNamedAsSuitable() throws {
+        let link = "https://github.com/example/project/pull/12"
+        let author = botReply(engineer, name: "Coding Agent · Clone 2", text: "Opened [PR #12](\(link)).")
+        let otherContributor = botReply(analyst, text: "Updated the tests in \(link)/files.")
+        let peer = botReply(researcher, text: "What is the status of \(link)?")
+        let text = "Review this PR from another agent"
+        let history = [author, otherContributor, peer]
+        let context = TaskChatResponder.Context(
+            text: text, history: [peer], candidates: roster, previousResponderID: researcher,
+            hasAttachments: false, groupDescription: "Default responder: @coding-agent",
+            artifactReplies: TaskChatResponder.repliesAboutArtifacts(in: text, quote: nil, history: history))
+        let response = """
+        {"intent":"fresh","relatedMessageID":"\(peer.id)","contributorMessageIDs":["\(author.id)"],
+         "suitableMemberIDs":["\(engineer)","\(analyst)","\(researcher)"],"bestFitMemberIDs":["\(engineer)"]}
+        """
+        let interpretation = try #require(TaskChatResponder.interpretation(from: response, in: context))
+        for result in [TaskChatResponder.route(context, interpretation: interpretation), TaskChatResponder.route(context)] {
+            guard case let .assign(decision, _, contributors) = result else {
+                Issue.record("Expected the independent member")
+                continue
+            }
+            #expect(decision.responderID == researcher)
+            #expect(contributors == [engineer, analyst])
+            #expect(!decision.canLearn)
+        }
+
+        let noPeer = TaskChatResponder.Context(text: "Review \(link)", history: history,
+                                               candidates: [roster[1]], previousResponderID: engineer, hasAttachments: false)
+        guard case .noIndependentMember = TaskChatResponder.route(noPeer) else {
+            Issue.record("The author's clone should not be assigned to review its own work")
+            return
+        }
+    }
+
+    @Test func classifiedContinuationUsesReferencedOwnerWhileNewWorkStartsWithBestFit() throws {
+        let older = botReply(analyst, text: "I made the release checklist.")
+        let newer = botReply(engineer, text: "I fixed the crash.")
+        let context = TaskChatResponder.Context(text: "Please finish that checklist", history: [older, newer],
+                                               candidates: roster, previousResponderID: engineer, hasAttachments: false)
+        let response = """
+        {"intent":"continue","relatedMessageID":"\(older.id)","contributorMessageIDs":[],
+         "suitableMemberIDs":["\(engineer)","\(analyst)"],"bestFitMemberIDs":["\(engineer)"]}
+        """
+        let interpretation = try #require(TaskChatResponder.interpretation(from: response, in: context))
+        if case let .assign(decision, eligible, _) = TaskChatResponder.route(context, interpretation: interpretation) {
+            #expect(decision.responderID == analyst)
+            #expect(eligible == [engineer, analyst])
+            #expect(!decision.canLearn)
+        } else {
+            Issue.record("Expected the checklist owner, even while busy")
+        }
+
+        if case let .assign(decision, _, _) = TaskChatResponder.route(self.context("Please help.", previous: engineer)) {
+            #expect(decision.responderID == researcher)
+        } else {
+            Issue.record("Expected a new assignment")
+        }
+
+        let unknownMember = response.replacingOccurrences(of: analyst.uuidString, with: UUID().uuidString)
+        #expect(TaskChatResponder.interpretation(from: unknownMember, in: context) == nil)
+        let unknownReference = response.replacingOccurrences(of: older.id.uuidString, with: UUID().uuidString)
+        #expect(TaskChatResponder.interpretation(from: unknownReference, in: context) == nil)
+    }
+
+    @Test func quotedWorkCanGetAFreshPerspectiveAndFeedbackCanGoBackToItsAuthor() {
+        let author = botReply(engineer, text: "Opened https://github.com/example/project/pull/12.")
+        let fresh = TaskChatResponder.Context(text: "Can you give me a second opinion?", history: [],
+                                             candidates: roster, previousResponderID: nil, hasAttachments: false,
+                                             quotedMessage: author)
+        if case let .assign(_, _, contributors) = TaskChatResponder.route(fresh) {
+            #expect(contributors.contains(engineer))
+        } else {
+            Issue.record("Expected a fresh perspective on the quoted work")
+        }
+
+        #expect(!TaskChatResponder.requestsFreshPass("Add an independent review setting"))
+        let text = "Fix the review feedback on this PR"
+        let update = TaskChatResponder.Context(
+            text: text, history: [author], candidates: roster, previousResponderID: researcher, hasAttachments: false,
+            artifactReplies: TaskChatResponder.repliesAboutArtifacts(in: text, quote: nil, history: [author]))
+        if case let .assign(decision, _, _) = TaskChatResponder.route(update) {
+            #expect(decision.responderID == engineer)
+        } else {
+            Issue.record("Expected the PR author")
+        }
+    }
+
+    private func botReply(_ id: UUID, name: String = "Agent", text: String) -> TaskChatMessage {
+        .init(author: .bot(id: id, name: name, avatarColor: nil, avatarImage: nil), text: text)
     }
 }
