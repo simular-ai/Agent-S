@@ -187,19 +187,24 @@ public enum ToolActivity {
 
     private static func commandActivityTitle(_ source: String, wrapped: Bool = false) -> String? {
         let command = source.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let parsed = tokens(in: command[...]) else { return nil }
+        guard let parsed = tokens(in: command[...], splitNewlines: true) else { return nil }
         let action = withoutDirectoryChange(parsed)
         if !wrapped, let script = wrappedScript(action) { return commandActivityTitle(script, wrapped: true) }
         if isFileRedirect(action), let path = action.last?.value, let name = fileName(path) {
             return "Write \(name)"
         }
-        let words = action.compactMap(\.value)
-        guard words.count == action.count, let first = words.first, !first.isEmpty,
+        return simpleCommandActivityTitle(action[...]) ?? terminalSequenceTitle(action)
+    }
+
+    private static func simpleCommandActivityTitle(_ tokens: ArraySlice<ShellToken>, includesTarget: Bool = true) -> String? {
+        let words = tokens.compactMap(\.value)
+        guard words.count == tokens.count, let first = words.first, !first.isEmpty,
               let command = first.split(separator: "/").last else { return nil }
         let arguments = words.dropFirst()
         switch command {
         case "git": return gitActivity(arguments)
         case "gh": return githubActivity(arguments)
+        case "rg" where arguments.first == "--files": return "Find files"
         case "rg", "grep": return "Search file contents"
         case "find":
             let mutations: Set<String> = ["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf"]
@@ -207,16 +212,37 @@ public enum ToolActivity {
         case "ls": return "List files"
         case "cat":
             let paths = arguments.first == "--" ? arguments.dropFirst() : arguments
-            guard paths.count == 1, let path = paths.first, !path.hasPrefix("-"), let name = fileName(path) else { return nil }
-            return "Read \(name)"
+            guard !paths.isEmpty, paths.allSatisfy({ !$0.isEmpty && !$0.hasPrefix("-") }) else { return nil }
+            if includesTarget, paths.count == 1, let path = paths.first, let name = fileName(path) {
+                return "Read \(name)"
+            }
+            return paths.count == 1 ? "Read a file" : "Read files"
         case "web", "ui", "mac":
-            return browserTargetActivity(words)
+            return includesTarget ? browserTargetActivity(words) : nil
         case "curl", "wget":
             // Fetch options can also send data, upload files, or write to disk.
             return "Run \(command)"
         default:
             return developmentActivity(command, arguments: arguments)
         }
+    }
+
+    /// Describe a sequence only when each command is understood. Filters can narrow
+    /// the displayed output, and labels for compound commands omit argument values.
+    private static func terminalSequenceTitle(_ tokens: [ShellToken]) -> String? {
+        guard tokens.contains(where: { $0 == .then || $0 == .sequence || $0 == .pipe }) else { return nil }
+        let commands = tokens.split(omittingEmptySubsequences: false) { $0 == .then || $0 == .sequence }
+        var labels: [String] = []
+        for command in commands {
+            let pipeline = command.split(separator: .pipe, omittingEmptySubsequences: false)
+            guard let first = pipeline.first, pipeline.dropFirst().allSatisfy(isOutputFilter),
+                  let label = simpleCommandActivityTitle(first, includesTarget: false) else { return nil }
+            labels.append(label)
+        }
+        guard let first = labels.first else { return nil }
+        guard labels.count > 1 else { return first }
+        guard labels.count <= 2 else { return first + ", then \(labels.count - 1) more terminal actions" }
+        return first + ", then " + labels[1].prefix(1).lowercased() + labels[1].dropFirst()
     }
 
     private static func wrappedScript(_ tokens: [ShellToken]) -> String? {
@@ -529,7 +555,7 @@ public enum ToolActivity {
     }
 
     /// Accept only the shell syntax that the display labels can describe.
-    private static func tokens(in command: Substring) -> [ShellToken]? {
+    private static func tokens(in command: Substring, splitNewlines: Bool = false) -> [ShellToken]? {
         var input = command
         var tokens: [ShellToken] = []
         while let first = input.first {
@@ -541,6 +567,11 @@ public enum ToolActivity {
                 input = input.dropFirst(2)
             case ";":
                 tokens.append(.sequence)
+                input = input.dropFirst()
+            case let newline where splitNewlines && (newline == "\n" || newline == "\r\n"):
+                if let last = tokens.last, last != .sequence && last != .then && last != .pipe {
+                    tokens.append(.sequence)
+                }
                 input = input.dropFirst()
             case "|" where !input.hasPrefix("||"):
                 tokens.append(.pipe)

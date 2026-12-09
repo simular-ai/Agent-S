@@ -140,6 +140,33 @@ struct ToolActivityTests {
         #expect(ToolActivity.activityTitle(tool: "browser_open", summary: "Ignored", detail: "file:///private/report") == "Open a webpage")
     }
 
+    @Test func describesRecognizedTerminalSequencesAndPipelines() {
+        let cases: [(String, String)] = [
+            ("/bin/zsh -lc 'git status --short && git log -5'", "Check Git status, then read Git history"),
+            ("rg -n 'example search text' /tmp/example | head -n 10", "Search file contents"),
+            ("git status\n\nrg --files", "Check Git status, then find files"),
+            ("git status &&\n  swift test", "Check Git status, then run Swift tests"),
+            ("cat /tmp/example.txt; swift test", "Read a file, then run Swift tests"),
+            ("git status && git diff && git log -5", "Check Git status, then 2 more terminal actions"),
+        ]
+        for (command, expected) in cases {
+            #expect(ToolActivity.activityTitle(tool: "command_execution", summary: "", detail: command) == expected)
+        }
+        #expect(ToolActivity.title(tool: "command_execution", summary: "git status && swift test") == "Run a terminal command")
+    }
+
+    @Test(arguments: [
+        "git status && rm /tmp/example",
+        "git log | grep example /tmp/other-file",
+        "git status || git log",
+        "git status; git log > /tmp/example",
+        "git log | sed -n '1e echo example'",
+        "git status\nexample-command",
+    ])
+    func leavesUnrecognizedTerminalSequencesGeneric(_ command: String) {
+        #expect(ToolActivity.activityTitle(tool: "command_execution", summary: "", detail: command) == "Run a terminal command")
+    }
+
     @Test func doesNotExposeTypedTextOrMislabelBroadShellCommands() {
         #expect(ToolActivity.activityTitle(tool: "browser_type", summary: "Type example password into the field") == "Type on the webpage")
         #expect(ToolActivity.activityTitle(tool: "unknown", summary: "Type example secret into a field") == "Use a tool")
