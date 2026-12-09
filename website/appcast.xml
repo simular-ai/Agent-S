@@ -6,6 +6,33 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Agent S</title>
         <item>
+            <title>0.3.18</title>
+            <pubDate>Tue, 08 Dec 2026 19:02:52 -0800</pubDate>
+            <sparkle:version>16</sparkle:version>
+            <sparkle:shortVersionString>0.3.18</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[## macOS
+
+- **Slack context.** Connect a workspace from Context → Connect Slack, paste a user token and pick the channels to follow. Agent S checks for new messages about once a minute while the app is open, and This Mac agents can read the synced transcript on demand. Every Slack message an agent sends needs its own approval, showing the destination and the text. Slack text an agent reads is sent to that agent's model provider.
+- **Plain-language terminal steps.** The activity list now says "Check Git status, then run Swift tests" or "Search file contents" where it used to say "Run a terminal command". Expand a step to see the original command and its output; a command Agent S cannot describe reliably keeps the generic label.
+- **Group chats keep their place.** A streaming reply no longer replaces the paragraph before it, sending a message no longer leaves the transcript blank, and a finished reply joins the end of the conversation instead of landing above newer messages. A writing member shows one line while it works.
+- **A stop hands over.** When a member stops for a reason the request did not cause, the group hands the same request to the next member whose profile fits, once per request, and tells the new member what went wrong. Assignment also skips a setup that recently stopped for ten minutes, or thirty after two stops in a row.
+- **Sidebar panels are tabs.** The conversation header keeps one Computer button, and the panel carries its own tabs: Computer, Tasks and, in a group chat, Memory. Assignment memory opens beside the conversation instead of in a sheet.
+- **Email drafts open in Mail or Gmail.** The draft card's "Open in" menu carries the same recipients, subject and body. Only the newest draft in a chat stays editable; earlier ones stay collapsed and read-only with any saved edits.
+- **Sandbox files and disk.** A file dragged into a chat is staged where the agent can find it with a plain listing, and follow-up messages can still reach it. The sandbox now frees rebuildable space before a turn runs, instead of failing at the next write once the disk fills.
+- **Tasks get their real titles back.** Tasks created by an earlier build that copied the classifier's example title are re-titled from the request that created them.
+- **A project card in the agent's folder.** A fresh agent is told the repository path, the machine, the build and test commands and the merge rule once, written only when no `AGENTS.md` exists.
+- Claude weekly usage loads when the usage panel opens.
+
+## Windows
+
+- The sidebar is grouped into Computer, Tasks and Memory tabs.
+- The same project card is written into the agent's folder.
+]]></description>
+            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.18/Agent-S-macOS-0.3.18-arm64.dmg" length="187121009" type="application/octet-stream" sparkle:edSignature="ZZXm/xYcd1XQrIldfgU0uMHXIPq2FQA3R7xl64eZixW4VYnEfFcX7o9/QumounVzh2aeSM0o+FjygrU+hWJgAA=="></enclosure>
+        </item>
+        <item>
             <title>0.3.17</title>
             <pubDate>Mon, 07 Dec 2026 00:39:57 -0800</pubDate>
             <sparkle:version>15</sparkle:version>
@@ -118,6 +145,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: KacWKUnYtbiQ56FEzpdU5Xpu4LBeWmpLNpHlG93GCgMdTbcb/XDVPcwkyzN1WusewNUq5I9I69VATcQ6cnG9CA==
-length: 8822
+edSignature: ZYG6CtqxSKuCtz5fGLocuhDOUyBTe4halwxgrxv7wgU34Zv4pr2YETlPIMkhx8zE+UGGf+PglFqc4kNQcOFWBQ==
+length: 12269
 -->
