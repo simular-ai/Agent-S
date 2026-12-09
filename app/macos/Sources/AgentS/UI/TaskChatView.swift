@@ -1256,6 +1256,9 @@ private struct TaskChatLiveRun: View {
                     Button("Stop", role: .destructive, action: stop)
                         .controlSize(.small).fixedSize().disabled(session.isStopping)
                 }
+                if let quote {
+                    TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal)
+                }
                 Button { showsActivity.toggle() } label: {
                     HStack(spacing: 6) {
                         Text(verbatim: status)
@@ -1269,10 +1272,6 @@ private struct TaskChatLiveRun: View {
                 .buttonStyle(.plain)
                 .help(status)
                 .accessibilityHint(showsActivity ? "Hide activity" : "Show activity")
-            }
-            // The message this member is answering stays in view; only its reply waits for the end of the turn.
-            if let quote {
-                TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal)
             }
             if showsActivity {
                 HStack(spacing: 8) {
