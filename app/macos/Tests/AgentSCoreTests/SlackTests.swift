@@ -1,0 +1,283 @@
+import AgentSCore
+import Foundation
+import Testing
+
+/// Answers each call from a script, so nothing here touches the network.
+private actor ScriptedSlack: SlackTransport {
+    private var queued: [String: [String]] = [:]
+    private var recorded: [SlackRequest] = []
+
+    func queue(_ method: String, _ json: String) {
+        queued[method, default: []].append(json)
+    }
+
+    func calls(_ method: String? = nil) -> [SlackRequest] {
+        method.map { name in recorded.filter { $0.method == name } } ?? recorded
+    }
+
+    func data(for call: SlackRequest, token: String) async throws -> Data {
+        recorded.append(call)
+        guard let scripted = queued[call.method]?.isEmpty == false ? queued[call.method]!.removeFirst() : nil else {
+            throw SlackAPIError(code: "nothing_scripted")
+        }
+        return Data(scripted.utf8)
+    }
+}
+
+private func temporaryInbox() -> SlackInbox {
+    SlackInbox(directory: FileManager.default.temporaryDirectory
+        .appendingPathComponent("agent-s-slack-\(UUID().uuidString)"))
+}
+
+private let history = """
+{"ok": true, "messages": [
+  {"type": "message", "ts": "1735689660.000200", "user": "U2", "text": "on my way\\nlanding in 10"},
+  {"type": "message", "subtype": "channel_join", "ts": "1735689605.000100", "user": "U3", "text": "<@U3> has joined the channel"},
+  {"type": "message", "ts": "1735689600.000100", "user": "U1", "text": "standup moved to 10:00"},
+  {"type": "message", "subtype": "file_share", "ts": "1735689700.000100", "user": "U1", "text": ""},
+  {"type": "message", "subtype": "message_changed", "ts": "1735689710.000100", "text": ""}
+]}
+"""
+
+struct SlackAPITests {
+    @Test func formBodyIsSortedAndEscapesPlus() {
+        let body = String(decoding: SlackAPI.formBody(["text": "a+b c", "channel": "C1"]), as: UTF8.self)
+        #expect(body == "channel=C1&text=a%2Bb%20c")
+    }
+
+    @Test func requestRejectsAMethodThatIsNotAMethodName() {
+        #expect(SlackAPI.request(SlackRequest(method: "conversations.history"), token: "x")?.url?.absoluteString
+                == "https://slack.com/api/conversations.history")
+        #expect(SlackAPI.request(SlackRequest(method: "../../oauth/authorize"), token: "x") == nil)
+        #expect(SlackAPI.request(SlackRequest(method: ""), token: "x") == nil)
+    }
+
+    @Test func historyDropsJoinsKeepsPlaceholdersAndSortsByTime() throws {
+        let messages = try SlackAPI.messages(from: Data(history.utf8), channel: "C1")
+        #expect(messages.count == 3)
+        #expect(messages.map(\.ts) == ["1735689600.000100", "1735689660.000200", "1735689700.000100"])
+        #expect(messages[1].text == "on my way\nlanding in 10")
+        #expect(messages[1].display == "U2: on my way landing in 10")
+        #expect(messages[2].text == "[shared a file]")
+    }
+
+    @Test func aFailedCallSurfacesSlacksOwnError() {
+        let data = Data(#"{"ok": false, "error": "invalid_auth"}"#.utf8)
+        do {
+            _ = try SlackAPI.messages(from: data, channel: "C1")
+            Issue.record("A failed call must throw")
+        } catch let error as SlackAPIError {
+            #expect(error.code == "invalid_auth")
+            #expect(error.needsReconnect)
+        } catch {
+            Issue.record("Wrong error type: \(error)")
+        }
+        #expect(SlackAPIError(code: "ratelimited").needsReconnect == false)
+    }
+
+    @Test func channelsKeepOnlyTheOnesTheUserIsIn() throws {
+        let data = Data("""
+        {"ok": true, "channels": [
+          {"id": "C2", "name": "random", "is_member": true},
+          {"id": "C1", "name": "general", "is_member": true, "is_private": false},
+          {"id": "C3", "name": "board-only", "is_member": false, "is_private": true}
+        ]}
+        """.utf8)
+        let channels = try SlackAPI.channels(from: data)
+        #expect(channels.map(\.id) == ["C1", "C2"])
+        #expect(channels.first?.label == "#general")
+    }
+
+    @Test func postedMessageComesBackFromTheEnvelopeOrTheEcho() throws {
+        let envelope = Data(#"{"ok": true, "ts": "1735689800.000100", "message": {"ts": "1735689800.000100", "user": "U9", "text": "hi"}}"#.utf8)
+        #expect(try SlackAPI.posted(from: envelope, channel: "C1", text: "hi").user == "U9")
+        let bare = Data(#"{"ok": true, "ts": "1735689800.000100"}"#.utf8)
+        let fallback = try SlackAPI.posted(from: bare, channel: "C1", text: "hi")
+        #expect(fallback.ts == "1735689800.000100")
+        #expect(fallback.display == "you: hi")
+    }
+
+    @Test func aMissingTokenFailsBeforeAnyCall() async {
+        let transport = ScriptedSlack()
+        let client = SlackClient(token: { nil }, transport: transport)
+        await #expect(throws: SlackAPIError(code: "missing_token")) {
+            _ = try await client.history(channel: "C1", oldest: nil)
+        }
+        #expect(await transport.calls().isEmpty)
+    }
+
+    @Test func historySendsTheCursorAndTheChannel() async throws {
+        let transport = ScriptedSlack()
+        await transport.queue("conversations.history", #"{"ok": true, "messages": []}"#)
+        let client = SlackClient(token: { "t0ken" }, transport: transport)
+        _ = try await client.history(channel: "C1", oldest: "1735689600.000100")
+        #expect(await transport.calls("conversations.history").first?.parameters
+                == ["channel": "C1", "limit": "50", "oldest": "1735689600.000100"])
+    }
+}
+
+struct SlackInboxTests {
+    @Test func theSameMessageIsStoredOnceAndMovesTheCursor() async throws {
+        let inbox = temporaryInbox()
+        let messages = try SlackAPI.messages(from: Data(history.utf8), channel: "C1")
+        try await inbox.track(SlackChannel(id: "C1", name: "general"))
+        let now = Date(timeIntervalSince1970: 1_735_689_700)
+        #expect(try await inbox.append(messages, now: now) == 3)
+        #expect(try await inbox.append(messages, now: now) == 0)
+        #expect(await inbox.cursor(for: "C1") == "1735689700.000100")
+        #expect(await inbox.recent(limit: 10).map(\.ts) == messages.map(\.ts))
+        #expect(await inbox.summary() == SlackInbox.Summary(channels: 1, messages: 3, newest: "1735689700.000100"))
+    }
+
+    @Test func aTranscriptSurvivesARestart() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("agent-s-slack-\(UUID().uuidString)")
+        let first = SlackInbox(directory: directory)
+        try await first.track(SlackChannel(id: "C1", name: "general"))
+        try await first.append([SlackMessage(channel: "C1", ts: "1735689600.000100", user: "U1",
+                                             author: "Ana", text: "hello")],
+                               now: Date(timeIntervalSince1970: 1_735_689_000))
+        let second = SlackInbox(directory: directory)
+        #expect(await second.recent(limit: 10).map(\.text) == ["hello"])
+        #expect(await second.cursor(for: "C1") == "1735689600.000100")
+        #expect(await second.tracked().map(\.label) == ["#general"])
+    }
+
+    @Test func oldMessagesArePrunedAndTheFileShrinksWithThem() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("agent-s-slack-\(UUID().uuidString)")
+        let inbox = SlackInbox(directory: directory, retention: 60 * 60)
+        try await inbox.track(SlackChannel(id: "C1", name: "general"))
+        let old = Date(timeIntervalSince1970: 1_735_670_000)  // 2025-01-01 ~ 30 days earlier
+        try await inbox.append([SlackMessage(channel: "C1", ts: "1735670000.000100", user: "U1",
+                                             author: "Ana", text: "old"),
+                                SlackMessage(channel: "C1", ts: "1735690000.000100", user: "U1",
+                                             author: "Ana", text: "new")], now: old)
+        #expect(await inbox.recent(limit: 10).count == 2)
+        #expect(try await inbox.prune(now: old.addingTimeInterval(2 * 60 * 60)) == 1)
+        #expect(await inbox.recent(limit: 10).map(\.text) == ["new"])
+        #expect(try String(contentsOf: inbox.transcriptURL, encoding: .utf8).split(separator: "\n").count == 1)
+    }
+
+    @Test func aMessagePastTheRetentionWindowIsRefused() async throws {
+        let inbox = temporaryInbox()
+        try await inbox.track(SlackChannel(id: "C1", name: "general"))
+        let message = SlackMessage(channel: "C1", ts: "1735689600.000100", user: "U1",
+                                   author: "Ana", text: "2025")
+        #expect(try await inbox.append([message], now: Date(timeIntervalSince1970: 1_735_689_000)) == 1)
+        #expect(try await inbox.append([SlackMessage(channel: "C1", ts: "1730000000.000100", user: "U1",
+                                                     author: "Ana", text: "2024")],
+                                       now: Date(timeIntervalSince1970: 1_735_689_000)) == 0)
+        #expect(await inbox.recent(limit: 10).map(\.text) == ["2025"])
+    }
+
+    @Test func theDigestIsStableANameAndAStampPerMessage() async throws {
+        let inbox = temporaryInbox()
+        try await inbox.track(SlackChannel(id: "C1", name: "general"))
+        try await inbox.track(SlackChannel(id: "C2", name: "random"))
+        try await inbox.append([
+            SlackMessage(channel: "C1", ts: "1735689600.000100", user: "U1", author: "Ana", text: "standup moved to 10:00"),
+            SlackMessage(channel: "C1", ts: "1735689660.000100", user: "U2", author: "Bo", text: "on my way",
+                         threadTS: "1735689600.000100"),
+        ], now: Date(timeIntervalSince1970: 1_735_689_000))
+        let digest = await inbox.digest()
+        #expect(digest == """
+        Slack context — 2 messages in 2 channels, newest 2025-01-01 00:01 UTC.
+
+        #general (C1)
+          2025-01-01 00:00 Ana: standup moved to 10:00
+          2025-01-01 00:01 ↳ Bo: on my way
+
+        #random (C2) — nothing synced yet
+        """)
+        #expect(await temporaryInbox().digest() == "No Slack channels are connected yet.")
+    }
+
+    @Test func aChannelCanBeDroppedAndItsMessagesGoWithIt() async throws {
+        let inbox = temporaryInbox()
+        try await inbox.track(SlackChannel(id: "C1", name: "general"))
+        try await inbox.append([SlackMessage(channel: "C1", ts: "1735689600.000100", user: "U1",
+                                             author: "Ana", text: "hello")],
+                               now: Date(timeIntervalSince1970: 1_735_689_000))
+        try await inbox.untrack("C1")
+        #expect(await inbox.recent(limit: 10).isEmpty)
+        #expect(await inbox.tracked().isEmpty)
+    }
+}
+
+struct SlackSyncTests {
+    @Test func aTickStoresWhatIsNewAndTheNextOneAsksForIt() async throws {
+        let transport = ScriptedSlack()
+        let inbox = temporaryInbox()
+        try await inbox.track(SlackChannel(id: "C1", name: "general"))
+        try await inbox.track(SlackChannel(id: "C2", name: "random"))
+        await transport.queue("conversations.history", history)
+        await transport.queue("conversations.history", #"{"ok": true, "messages": []}"#)
+        await transport.queue("conversations.history", #"{"ok": true, "messages": []}"#)
+        await transport.queue("conversations.history", #"{"ok": true, "messages": []}"#)
+        let sync = SlackSync(client: SlackClient(token: { "t0ken" }, transport: transport), inbox: inbox)
+
+        let first = await sync.tick(now: Date(timeIntervalSince1970: 1_735_689_700))
+        #expect(first.channels == 2)
+        #expect(first.added == 3)
+        #expect(first.errors.isEmpty)
+
+        let second = await sync.tick(now: Date(timeIntervalSince1970: 1_735_689_800))
+        #expect(second.added == 0)
+        let asked = await transport.calls("conversations.history").map { $0.parameters["channel"] }
+        #expect(asked == ["C1", "C2", "C1", "C2"])
+        let general = await transport.calls("conversations.history").filter { $0.parameters["channel"] == "C1" }
+        #expect(general.last?.parameters["oldest"] == "1735689700.000100")
+    }
+
+    @Test func oneBrokenChannelDoesNotCostTheOthers() async {
+        let transport = ScriptedSlack()
+        let inbox = temporaryInbox()
+        try? await inbox.track(SlackChannel(id: "C1", name: "general"))
+        try? await inbox.track(SlackChannel(id: "C2", name: "random"))
+        await transport.queue("conversations.history", #"{"ok": false, "error": "not_in_channel"}"#)
+        await transport.queue("conversations.history", history)
+        let sync = SlackSync(client: SlackClient(token: { "t0ken" }, transport: transport), inbox: inbox)
+        let tick = await sync.tick(now: Date(timeIntervalSince1970: 1_735_689_700))
+        #expect(tick.added == 3)
+        #expect(tick.errors == ["C1": "not_in_channel"])
+        #expect(tick.needsReconnect == false)
+    }
+
+    @Test func anExpiredTokenIsReportedAsAReconnect() async {
+        let transport = ScriptedSlack()
+        let inbox = temporaryInbox()
+        try? await inbox.track(SlackChannel(id: "C1", name: "general"))
+        let sync = SlackSync(client: SlackClient(token: { "" }, transport: transport), inbox: inbox)
+        let tick = await sync.tick()
+        #expect(tick.needsReconnect)
+        #expect(tick.added == 0)
+    }
+
+    @Test func theRoutineTicksOnItsOwnUntilItIsStopped() async throws {
+        let transport = ScriptedSlack()
+        let inbox = temporaryInbox()
+        try await inbox.track(SlackChannel(id: "C1", name: "general"))
+        for _ in 0..<50 { await transport.queue("conversations.history", #"{"ok": true, "messages": []}"#) }
+        let sync = SlackSync(client: SlackClient(token: { "t0ken" }, transport: transport), inbox: inbox)
+        let counter = Counter()
+        let routine = SlackRoutine(sync: sync, every: 0.02) { _ in await counter.bump() }
+        await routine.start()
+        #expect(await routine.isRunning)
+        var ticks = 0
+        for _ in 0..<100 where ticks < 3 {
+            try await Task.sleep(for: .milliseconds(20))
+            ticks = await counter.value
+        }
+        await routine.stop()
+        #expect(ticks >= 3)
+        #expect(await transport.calls("conversations.history").count >= 3)
+        #expect(await routine.isRunning == false)
+    }
+}
+
+private actor Counter {
+    private(set) var value = 0
+
+    func bump() { value += 1 }
+}
