@@ -20,6 +20,7 @@ struct AgentSApp: App {
                     model.openMainWindow = { [openWindow] in openWindow(id: Self.mainWindowID) }
                     model.refreshMacAccess()
                     model.resumeSavedSandboxOnLaunch()
+                    Task { await model.slack.start() }
                     updater.start()
                 }
                 .onChange(of: model.selectedAgentID) { _, _ in

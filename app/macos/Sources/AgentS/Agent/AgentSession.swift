@@ -1351,8 +1351,8 @@ final class AgentSession: ObservableObject, Identifiable {
             environment["AGENT_S_TURN"] = self.turn
             self.claudeMacTool = HarnessMacCommand()
             let mcpConfig = try ApprovalServer.claudeToolConfig(port: approvalPort)
-            return (command.arguments(mcpConfig: mcpConfig, streamInput: streamInput), environment)
-        }, toolsAllowed: { tools in tools.allSatisfy { $0 == MacAgent.mcpCommandTool || $0 == "EndConversation" } },
+            return (command.arguments(mcpConfig: mcpConfig, streamInput: streamInput, slackTools: true), environment)
+        }, toolsAllowed: { tools in tools.allSatisfy { $0 == MacAgent.mcpCommandTool || MacAgent.mcpSlackTools.contains($0) || $0 == "EndConversation" } },
            toolsRule: "This Mac agents may only use Agent S's approved tools")
     }
 
@@ -1373,6 +1373,57 @@ final class AgentSession: ObservableObject, Identifiable {
         }
         do { return try await runner.run(command) }
         catch { return (error.localizedDescription, false, nil) }
+    }
+
+    func runSlackTool(_ name: String, arguments: [String: Any], turn expectedTurn: String,
+                      runtime: SlackRuntime) async -> (text: String, success: Bool) {
+        guard isLiveMacTurn(expectedTurn) else { return ("This turn has ended.", false) }
+        switch name {
+        case SlackTool.context:
+            let channel = SlackTool.channelID(arguments["channel"])
+            guard arguments.isEmpty || (arguments.count == 1 && channel != nil) else {
+                return ("Provide a valid Slack channel ID or omit it.", false)
+            }
+            let context = await runtime.context(channel: channel)
+            guard isLiveMacTurn(expectedTurn) else { return ("This turn has ended.", false) }
+            guard let context else { return ("Slack context is unavailable. Check the Context tab.", false) }
+            return (context, true)
+        case SlackTool.send:
+            guard let post = SlackTool.Post(arguments) else {
+                return ("Provide a Slack channel ID and a plain-text message of up to 4,000 characters.", false)
+            }
+            guard let (connection, channel) = runtime.destination(channelID: post.channel) else {
+                return ("This Slack channel is unavailable. Check the Context tab.", false)
+            }
+            let identity = connection.identity
+            let thread = post.thread.map { "\nThread \($0)" } ?? ""
+            let detail = "Send to \(channel.label) (\(channel.id)) in \(identity.team) as \(identity.user)\(thread)\n\n\(post.text)"
+            guard await requestLocalApproval(turn: expectedTurn, title: "Send Slack message", text: detail,
+                                             requiresIndividualApproval: true) else {
+                return ("The Slack message was not approved.", false)
+            }
+            guard isLiveMacTurn(expectedTurn), let (current, destination) = runtime.destination(channelID: post.channel),
+                  current === connection, destination == channel else {
+                return ("The Slack connection or destination changed. Ask for approval again.", false)
+            }
+            do {
+                let sent = try await connection.client.post(channel: channel.id, text: post.text, threadTS: post.thread)
+                return ("Slack confirmed the message in \(channel.label) (\(sent.ts)).", true)
+            } catch {
+                return ("Slack could not confirm the message. Check Slack before retrying. \(SlackRuntime.failure(error))", false)
+            }
+        default:
+            return ("That Slack tool is unavailable.", false)
+        }
+    }
+
+    private func slackHandler(_ runtime: SlackRuntime?) -> SlackToolHandler? {
+        guard let runtime else { return nil }
+        let expectedTurn = turn
+        return { [weak self] name, arguments in
+            guard let self else { return ("This turn has ended.", false) }
+            return await self.runSlackTool(name, arguments: arguments, turn: expectedTurn, runtime: runtime)
+        }
     }
 
     private func closeClaudeMacTool() {
@@ -1763,6 +1814,7 @@ final class AgentSession: ObservableObject, Identifiable {
     private var hostedTask: Task<Void, Never>?
 
     func sendWithCodex(_ prompt: String, dataFolder: URL, model: String, baseURL: String = "", apiKey: String = "",
+                       slack: SlackRuntime? = nil,
                        memoryRoute: AgentMemoryRoute? = nil,
                        verifyRoute: ((AgentMemoryRoute) async -> AgentMemoryRoute)? = nil,
                        resolveModelLimits: (() async -> ModelTokenLimits?)? = nil) {
@@ -1791,6 +1843,7 @@ final class AgentSession: ObservableObject, Identifiable {
                                      modelLimits: limits, workspace: workspace, sandboxMode: sandboxMode,
                                      permissionSession: permissionSession,
                                      grantOwnerID: grantOwnerID, grantSessionLabel: grantSessionLabel,
+                                     slack: self?.slackHandler(slack),
                                      approve: { command in
                     guard let self else { return false }
                     return await self.requestMacCommandApproval(command, requiresIndividualApproval: workspace != nil)
@@ -1827,6 +1880,7 @@ final class AgentSession: ObservableObject, Identifiable {
     }
 
     func sendWithDeepSeekOnMac(_ prompt: String, dataFolder: URL, model: String, baseURL: String, apiKey: String,
+                               slack: SlackRuntime? = nil,
                                memoryRoute: AgentMemoryRoute? = nil,
                                verifyRoute: ((AgentMemoryRoute) async -> AgentMemoryRoute)? = nil,
                                resolveModelLimits: (() async -> ModelTokenLimits?)? = nil,
@@ -1834,16 +1888,16 @@ final class AgentSession: ObservableObject, Identifiable {
         let runner = DeepSeekTurn()
         let agentID = config.id
         let provider = config.provider
-        let target = DeepSeekTurn.Target.mac { [weak self] command in
-            guard let self else { return false }
-            return await self.requestMacCommandApproval(command)
-        }
         runHostedTurn(prompt, harness: .deepSeek, stop: runner.stop, waitUntilStopped: runner.waitUntilStopped,
                       steer: runner.steer, memoryRoute: memoryRoute, verifyRoute: verifyRoute) { [weak self] promptForModel, resume, onEvent in
             let limits = await resolveModelLimits?()
             let acceptsImages = await resolveImageInput?() == true
             try Task.checkCancellation()
             let images = acceptsImages ? try self?.turnAttachments?.deepSeekImages().map(\.image) ?? [] : []
+            let target = DeepSeekTurn.Target.mac(approve: { [weak self] command in
+                guard let self else { return false }
+                return await self.requestMacCommandApproval(command)
+            }, slack: self?.slackHandler(slack))
             try await runner.run(prompt: promptForModel, resume: resume, model: model, baseURL: baseURL, apiKey: apiKey,
                                  provider: provider, modelLimits: limits,
                                  dataFolder: dataFolder, agentID: agentID, target: target, images: images,
@@ -2270,7 +2324,9 @@ final class AgentSession: ObservableObject, Identifiable {
         case let .toolResult(id, output, isError):
             if let index = items.lastIndex(where: { $0.id == "\(turn)/\(id)" }),
                case let .step(name, _, _, _) = items[index].kind {
-                items[index].kind = .step(name: name, done: true, failed: isError, output: output)
+                let slackContext = name == SlackTool.context || name == "mcp__agent_s__slack_context"
+                items[index].kind = .step(name: name, done: true, failed: isError,
+                                          output: slackContext && !isError ? "Slack context loaded." : output)
             }
         case let .usage(input, output):
             lastUsage = (input, output)

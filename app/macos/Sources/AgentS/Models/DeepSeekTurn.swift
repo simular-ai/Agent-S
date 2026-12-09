@@ -60,7 +60,7 @@ struct DeepSeekInstallation: Equatable {
 final class DeepSeekTurn {
     enum Target {
         case box(String?, endpoint: URL? = nil)
-        case mac(approve: (String) async -> Bool)
+        case mac(approve: (String) async -> Bool, slack: SlackToolHandler?)
     }
 
     static func instructions(boxName: String?) -> String {
@@ -124,9 +124,14 @@ final class DeepSeekTurn {
         let runtime = try await DeepSeekRuntime.acquire(agentID: agentID, configuration: configuration, dataFolder: dataFolder)
         self.runtime = runtime
         try checkRunning()
-        let approve: ((String) async -> Bool)? = if case let .mac(approve) = target { approve } else { nil }
+        let approve: ((String) async -> Bool)?
+        let slack: SlackToolHandler?
+        switch target {
+        case let .mac(approval, handler): (approve, slack) = (approval, handler)
+        case .box: (approve, slack) = (nil, nil)
+        }
         try await withTaskCancellationHandler {
-            try await runtime.run(prompt: prompt, images: images, resume: resume, approveMac: approve, onEvent: onEvent)
+            try await runtime.run(prompt: prompt, images: images, resume: resume, approveMac: approve, slack: slack, onEvent: onEvent)
         } onCancel: {
             Task { @MainActor in runtime.stop() }
         }
@@ -236,16 +241,19 @@ final class DeepSeekRuntime {
         var projection: DeepSeekSDKProjection
         let onEvent: (ClaudeEvent) -> Void
         let approveMac: ((String) async -> Bool)?
+        let slack: SlackToolHandler?
         let macCommand = HarnessMacCommand()
         var macCommandBusy = false
         private(set) var terminalResult: Result<Void, Error>?
         var finish: CheckedContinuation<Void, Error>?
         var commits: [String: CheckedContinuation<Void, Error>] = [:]
 
-        init(sessionId: String, approveMac: ((String) async -> Bool)?, onEvent: @escaping (ClaudeEvent) -> Void) {
+        init(sessionId: String, approveMac: ((String) async -> Bool)?, slack: SlackToolHandler?,
+             onEvent: @escaping (ClaudeEvent) -> Void) {
             tracker = DeepSeekSDKTurnTracker(sessionId: sessionId)
             projection = DeepSeekSDKProjection(sessionId: sessionId)
             self.approveMac = approveMac
+            self.slack = slack
             self.onEvent = onEvent
         }
 
@@ -346,13 +354,13 @@ final class DeepSeekRuntime {
     }
 
     func run(prompt: String, images: [DeepSeekPromptImage], resume: String?, approveMac: ((String) async -> Bool)?,
-             onEvent: @escaping (ClaudeEvent) -> Void) async throws {
+             slack: SlackToolHandler?, onEvent: @escaping (ClaudeEvent) -> Void) async throws {
         guard turn == nil else { throw DeepSeekFailure("This agent is already working on a message.") }
         idleShutdown?.cancel()
         defer { scheduleIdleShutdown() }
         let session = try await openSession(resume)
         onEvent(.started(sessionId: session, model: nil))
-        let turn = ActiveTurn(sessionId: session, approveMac: approveMac, onEvent: onEvent)
+        let turn = ActiveTurn(sessionId: session, approveMac: approveMac, slack: slack, onEvent: onEvent)
         self.turn = turn
         defer {
             turn.end(.failure(CancellationError()))
@@ -498,9 +506,14 @@ final class DeepSeekRuntime {
                 return try await client.callAgentTool(name, arguments: arguments, box: boxName)
             }
         case .mac:
-            return try DeepSeekToolBridge(tools: [Self.macTool], serverName: "Agent S") { [weak self] _, arguments in
-                guard let self else { throw CancellationError() }
-                return try await self.callMacTool(arguments)
+            return try DeepSeekToolBridge(tools: [Self.macTool] + SlackTool.definitions,
+                                          serverName: "Agent S") { [weak self] name, arguments in
+                guard let self, let turn = self.turn, !self.stopping else { throw CancellationError() }
+                if name == "mac_command" { return try await self.callMacTool(arguments) }
+                guard let slack = turn.slack else { throw DeepSeekFailure("Slack tools are unavailable.") }
+                let result = await slack(name, arguments)
+                guard self.turn === turn, !self.stopping else { throw CancellationError() }
+                return ["isError": !result.success, "content": [["type": "text", "text": result.text]]]
             }
         }
     }

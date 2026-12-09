@@ -120,6 +120,11 @@ final class ApprovalServer: @unchecked Sendable {
         _, _, _ in ("This turn has ended.", false, nil)
     }
 
+    var runSlack: @MainActor (_ agent: String, _ turn: String, _ name: String,
+                              _ arguments: [String: Any]) async -> (text: String, success: Bool) = {
+        _, _, _, _ in ("This turn has ended.", false)
+    }
+
     static func claudeToolConfig(port: UInt16) throws -> String {
         let data = try JSONSerialization.data(withJSONObject: ["mcpServers": ["agent_s": [
             "type": "http",
@@ -214,14 +219,16 @@ final class ApprovalServer: @unchecked Sendable {
         case "ping":
             reply["result"] = [String: String]()
         case "tools/list":
-            reply["result"] = ["tools": [[
+            let command: [String: Any] = [
                 "name": "mac_command", "description": "Ask Agent S to run a shell command on this Mac.",
                 "inputSchema": ["type": "object", "properties": ["command": ["type": "string"]],
                                 "required": ["command"], "additionalProperties": false],
-            ]]]
+            ]
+            reply["result"] = ["tools": [command] + SlackTool.definitions]
         case "tools/call":
-            if params["name"] as? String == "mac_command",
-               let command = (params["arguments"] as? [String: Any])?["command"] as? String,
+            let arguments = params["arguments"] as? [String: Any]
+            let name = params["name"] as? String
+            if name == "mac_command", let command = arguments?["command"] as? String,
                !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !command.contains("\0") {
                 let result = await runCommand(agent, turn, command)
                 var content = [["type": "text", "text": result.text]]
@@ -229,8 +236,12 @@ final class ApprovalServer: @unchecked Sendable {
                     content.append(["type": "image", "mimeType": "image/png", "data": image.base64EncodedString()])
                 }
                 reply["result"] = ["isError": !result.success, "content": content]
+            } else if let name, name == SlackTool.context || name == SlackTool.send,
+                      arguments != nil || params["arguments"] == nil {
+                let result = await runSlack(agent, turn, name, arguments ?? [:])
+                reply["result"] = ["isError": !result.success, "content": [["type": "text", "text": result.text]]]
             } else {
-                reply["error"] = ["code": -32602, "message": "The Mac command is missing or invalid."]
+                reply["error"] = ["code": -32602, "message": "The tool or its arguments are invalid."]
             }
         default:
             reply["error"] = ["code": -32601, "message": "Unknown method."]
