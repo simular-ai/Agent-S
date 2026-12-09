@@ -1,0 +1,93 @@
+import AgentSCore
+import SwiftUI
+
+enum SlackDraftEdits {
+    static func bodyKey(_ messageID: String) -> String { "chatSlackDraft.\(messageID).body" }
+    static func sentKey(_ messageID: String) -> String { "chatSlackDraft.\(messageID).sent" }
+}
+
+struct SlackReplyDraftCard: View {
+    @EnvironmentObject private var model: AppModel
+    let draft: ChatSlackReplyDraft
+    let messageID: String
+
+    var body: some View {
+        SlackReplyDraftEditor(runtime: model.slack, draft: draft, messageID: messageID)
+    }
+}
+
+private struct SlackReplyDraftEditor: View {
+    @ObservedObject var runtime: SlackRuntime
+    let draft: ChatSlackReplyDraft
+    let messageID: String
+    @AppStorage private var editedText: String?
+    @AppStorage private var sentTimestamp: String?
+    @State private var original: SlackMessage?
+    @State private var isSending = false
+    @State private var error: String?
+
+    init(runtime: SlackRuntime, draft: ChatSlackReplyDraft, messageID: String) {
+        self.runtime = runtime
+        self.draft = draft
+        self.messageID = messageID
+        _editedText = AppStorage(SlackDraftEdits.bodyKey(messageID))
+        _sentTimestamp = AppStorage(SlackDraftEdits.sentKey(messageID))
+    }
+
+    var body: some View {
+        let channel = runtime.draftChannel(draft)
+        let text = Binding(get: { editedText ?? draft.body }, set: { editedText = $0 })
+        let sent = sentTimestamp != nil
+        MessageDraftEditor(title: "Slack reply draft", bodyLabel: "Slack reply", text: text,
+                           isLocked: isSending || sent) {
+            if let channel, let identity = runtime.identity {
+                Text(verbatim: "Thread in \(channel.label) · \(identity.team)")
+                    .font(.callout)
+                Text(verbatim: "From \(identity.user)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if let original {
+                    Text(verbatim: original.display)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+            } else if !sent {
+                Text("The original Slack account or channel is unavailable.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        } actions: {
+            Spacer()
+            if sent {
+                Label("Sent", systemImage: "checkmark.circle")
+                    .foregroundStyle(.secondary)
+            } else {
+                Button(isSending ? "Sending…" : "Send") {
+                    let body = text.wrappedValue
+                    isSending = true
+                    error = nil
+                    Task {
+                        defer { isSending = false }
+                        do { sentTimestamp = try await runtime.sendDraft(draft, text: body, messageID: messageID) }
+                        catch { self.error = error.localizedDescription }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(channel == nil || original == nil || isSending || text.wrappedValue.utf16.count > 4_000
+                          || text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        } status: {
+            if let error {
+                Text(error).font(.caption).foregroundStyle(.secondary)
+            } else if !sent, channel != nil, original == nil {
+                Text("The original Slack message is unavailable.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if !sent, text.wrappedValue.utf16.count > 4_000 {
+                Text("Slack replies can contain up to 4,000 characters.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .task(id: channel != nil) { original = await runtime.draftSource(draft) }
+    }
+}

@@ -5,12 +5,14 @@ struct SlackContextPanel: View {
     @ObservedObject var runtime: SlackRuntime
     @ObservedObject var actionItems: ActionItems
     let ask: (ActionItem) -> Void
+    let requestDraft: (String) -> Bool
     let showActionItems: () -> Void
     @State private var messages: [SlackMessage] = []
-    @State private var channelQuery = ""
     @State private var showConnect = false
     @State private var confirmDisconnect = false
     @State private var token = ""
+    @State private var channelSearch = ""
+    @State private var draftError = false
 
     var body: some View {
         ScrollView {
@@ -56,12 +58,18 @@ struct SlackContextPanel: View {
         .sheet(isPresented: $showConnect, onDismiss: { token = "" }) {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Connect Slack").font(.headline)
-                Text("Paste a Slack user token for an app installed in your workspace. Agent S saves it in Keychain.")
-                Text(SlackAPI.userScopes.joined(separator: ", "))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-                SecureField("Slack user token", text: $token)
+                Link("Open Slack app settings ↗", destination: URL(string: "https://api.slack.com/apps")!)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("1. Open or create a Slack app. Go to **OAuth & Permissions → User Token Scopes** and add the scopes below.")
+                    Text(SlackAPI.userScopes.joined(separator: ", "))
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                    Text("2. Install or reinstall the app in your workspace to grant those permissions.")
+                    Text("3. Copy the **User OAuth Token** (starts with `xoxp-`) from **OAuth & Permissions** and paste it below. Agent S saves it in Keychain.")
+                }
+                .font(.callout)
+                SecureField("User OAuth Token (xoxp-…)", text: $token)
                 if let error = runtime.error {
                     Text(error).font(.callout).foregroundStyle(.red)
                 }
@@ -96,7 +104,10 @@ struct SlackContextPanel: View {
     }
 
     private var channelList: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let query = channelSearch.trimmingCharacters(in: .whitespacesAndNewlines).trimmingPrefix("#")
+        let visibleChannels = runtime.channels.filter { query.isEmpty || $0.name.localizedStandardContains(query) }
+
+        return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("Follow channels").font(.subheadline.weight(.semibold))
                 Spacer()
@@ -108,14 +119,30 @@ struct SlackContextPanel: View {
                 .accessibilityLabel("Refresh Slack channels")
                 .help("Refresh Slack channels")
             }
-            TextField("Search channels", text: $channelQuery)
-                .textFieldStyle(.roundedBorder)
-            let query = channelQuery.trimmingCharacters(in: .whitespacesAndNewlines).trimmingPrefix("#")
-            let matches = runtime.channels.filter { query.isEmpty || $0.name.localizedStandardContains(query) }
-            if matches.isEmpty {
-                Text("No channels found.").foregroundStyle(.secondary)
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                TextField("Search channels", text: $channelSearch)
+                    .textFieldStyle(.roundedBorder)
+                if !channelSearch.isEmpty {
+                    Button {
+                        channelSearch = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Clear channel search")
+                    .help("Clear channel search")
+                }
             }
-            ForEach(matches) { channel in
+            if runtime.channels.isEmpty {
+                Text("No channels found.").foregroundStyle(.secondary)
+            } else if visibleChannels.isEmpty {
+                Text("No channels match your search.").foregroundStyle(.secondary)
+            }
+            ForEach(visibleChannels) { channel in
                 Toggle(isOn: Binding(get: { runtime.followed.contains(channel.id) }, set: { enabled in
                     Task { await runtime.setFollowed(channel, to: enabled) }
                 })) {
@@ -128,7 +155,12 @@ struct SlackContextPanel: View {
     }
 
     @ViewBuilder
-    private func messageActions(_ item: ActionItem) -> some View {
+    private func messageActions(_ item: ActionItem, message: SlackMessage) -> some View {
+        if let identity = runtime.identity,
+           let channel = runtime.channels.first(where: { $0.id == message.channel }),
+           let prompt = ChatSlackReplyDraft.request(for: message, in: channel, as: identity) {
+            Button("Draft reply") { draftError = !requestDraft(prompt) }.fixedSize()
+        }
         Button("Ask about this") { ask(item) }.fixedSize()
         Button(actionItems.contains(item) ? "View Action Items" : "Add to Action Items") {
             if actionItems.add(item) { showActionItems() }
@@ -171,13 +203,18 @@ struct SlackContextPanel: View {
                         ActionItemQuote(text: source.quote)
                         Link("Open in Slack", destination: source.url).font(.caption)
                         ViewThatFits(in: .horizontal) {
-                            HStack { messageActions(item) }
-                            VStack(alignment: .leading) { messageActions(item) }
+                            HStack { messageActions(item, message: message) }
+                            VStack(alignment: .leading) { messageActions(item, message: message) }
                         }
                         .controlSize(.small)
                     }
                     .modifier(ActionItemCardStyle())
                 }
+            }
+            if draftError {
+                Text("Couldn’t request a draft. Check the selected chat and try again.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
             }
             if let error = actionItems.error {
                 Text(error).font(.caption).foregroundStyle(.red)

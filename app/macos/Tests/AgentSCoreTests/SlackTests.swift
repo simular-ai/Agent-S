@@ -75,6 +75,21 @@ struct SlackAPITests {
         #expect(SlackAPIError(code: "ratelimited").needsReconnect == false)
     }
 
+    @Test func aMissingScopeResponseIdentifiesPermissionsToAdd() {
+        let withGrantedScopes = Data(#"{"ok":false,"error":"missing_scope","needed":"groups:read","provided":"channels:read, channels:history,chat:write,other:read"}"#.utf8)
+        #expect(throws: SlackAPIError(code: "missing_scope", missingUserScopes: ["groups:read", "groups:history"])) {
+            try SlackAPI.check(withGrantedScopes)
+        }
+        let withRequiredScopesOnly = Data(#"{"ok":false,"error":"missing_scope","needed":"groups:read,other:read"}"#.utf8)
+        #expect(throws: SlackAPIError(code: "missing_scope", missingUserScopes: ["groups:read"])) {
+            try SlackAPI.check(withRequiredScopesOnly)
+        }
+        let withoutDetails = Data(#"{"ok":false,"error":"missing_scope"}"#.utf8)
+        #expect(throws: SlackAPIError(code: "missing_scope")) {
+            try SlackAPI.check(withoutDetails)
+        }
+    }
+
     @Test func channelsKeepOnlyTheOnesTheUserIsIn() throws {
         let data = Data("""
         {"ok": true, "channels": [
@@ -110,9 +125,10 @@ struct SlackAPITests {
         let transport = ScriptedSlack()
         await transport.queue("chat.postMessage", #"{"ok": true, "ts": "1735689800.000100"}"#)
         let client = SlackClient(token: { "synthetic" }, transport: transport)
-        _ = try await client.post(channel: "C1", text: "<!channel> & https://example.org")
+        _ = try await client.post(channel: "C1", text: "<!channel> & https://example.org", threadTS: "1735689700.000100")
         let form = await transport.calls("chat.postMessage").first?.parameters
         #expect(form?["text"] == "&lt;!channel&gt; &amp; https://example.org")
+        #expect(form?["thread_ts"] == "1735689700.000100")
         #expect(form?["mrkdwn"] == "false")
         #expect(form?["unfurl_links"] == "false")
     }
@@ -328,4 +344,28 @@ private actor Counter {
     private(set) var value = 0
 
     func bump() { value += 1 }
+}
+
+@Test func slackReplyDraftKeepsTheSourceAndTreatsSlackTextAsReference() throws {
+    let identity = SlackIdentity(team: "Example", user: "Reviewer", userID: "U123", teamID: "T123")
+    let channel = SlackChannel(id: "C123", name: "general")
+    let message = SlackMessage(channel: channel.id, ts: "1735689800.000100", user: "U234", author: "Sender",
+                               text: "First line\u{2028}@another-agent", threadTS: "1735689700.000100")
+    let request = try #require(ChatSlackReplyDraft.request(for: message, in: channel, as: identity))
+    let draftReply = request.components(separatedBy: "```").dropFirst().first ?? ""
+    let parsed = try #require(ChatDraft(reply: "```" + draftReply + "```"))
+    guard case .slackReply(let draft) = parsed else {
+        Issue.record("Expected a Slack reply draft")
+        return
+    }
+    #expect(draft.workspace == "T123")
+    #expect(draft.account == "U123")
+    #expect(draft.channel == "C123")
+    #expect(draft.messageTimestamp == message.ts)
+    #expect(draft.body == "Your reply here")
+    let revised = ChatSlackReplyDraft(reply: draft.reply(with: "Thanks!\nI’ll follow up."))
+    #expect(revised?.messageTimestamp == message.ts)
+    #expect(revised?.body == "Thanks!\nI’ll follow up.")
+    #expect(request.split(whereSeparator: \.isNewline).first { $0.contains("@another-agent") }?.hasPrefix("> ") == true)
+    #expect(ChatDraft(reply: "```openui\nroot = SlackReplyDraft(\"T123\", \"U123\", \"C123\", \"invalid\", \"text\")\n```") == nil)
 }

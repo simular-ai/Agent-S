@@ -27,7 +27,6 @@ final class SlackRuntime: ObservableObject {
     @Published private(set) var channels: [SlackChannel] = []
     @Published private(set) var followed: Set<String> = []
     @Published private(set) var summary: SlackInbox.Summary?
-    @Published private(set) var digest = ""
     @Published private(set) var lastTick: SlackSync.Tick?
     @Published private(set) var isBusy = false
     @Published private(set) var error: String?
@@ -35,6 +34,7 @@ final class SlackRuntime: ObservableObject {
     private let directory: URL
     private var connection: Connection?
     private var routine: SlackRoutine?
+    private var sendingDraftIDs = Set<String>()
     private var started = false
     private var unavailableChannels = Set<String>()
 
@@ -120,7 +120,6 @@ final class SlackRuntime: ObservableObject {
         unavailableChannels = []
         followed = []
         summary = nil
-        digest = ""
         lastTick = nil
         error = nil
         await routine?.stop()
@@ -192,8 +191,9 @@ final class SlackRuntime: ObservableObject {
 
     func recentMessages() async -> [SlackMessage] {
         guard let connection else { return [] }
-        let messages = await connection.inbox.recent(limit: 40)
-        guard self.connection === connection else { return [] }
+        let excluded = unavailableChannels
+        let messages = await connection.inbox.recent(excluding: excluded, limit: 40)
+        guard self.connection === connection, unavailableChannels == excluded else { return [] }
         return messages.reversed().filter { followed.contains($0.channel) }
     }
 
@@ -216,6 +216,50 @@ final class SlackRuntime: ObservableObject {
         return destination
     }
 
+    func draftChannel(_ draft: ChatSlackReplyDraft) -> SlackChannel? {
+        guard let identity, identity.teamID == draft.workspace, identity.userID == draft.account,
+              followed.contains(draft.channel) else { return nil }
+        return destination(channelID: draft.channel)?.1
+    }
+
+    func draftSource(_ draft: ChatSlackReplyDraft) async -> SlackMessage? {
+        guard draftChannel(draft) != nil, let connection else { return nil }
+        let source = await connection.inbox.message(channel: draft.channel, ts: draft.messageTimestamp)
+        guard self.connection === connection, draftChannel(draft) != nil else { return nil }
+        return source
+    }
+
+    func sendDraft(_ draft: ChatSlackReplyDraft, text: String, messageID: String) async throws -> String {
+        guard draftChannel(draft) != nil, let (connection, channel) = destination(channelID: draft.channel) else {
+            throw DraftError("The original Slack account or channel is unavailable.")
+        }
+        guard UserDefaults.standard.string(forKey: SlackDraftEdits.sentKey(messageID)) == nil,
+              sendingDraftIDs.insert(messageID).inserted else {
+            throw DraftError("This reply was already sent or is being sent.")
+        }
+        defer { sendingDraftIDs.remove(messageID) }
+        guard let original = await connection.inbox.message(channel: channel.id, ts: draft.messageTimestamp),
+              draftChannel(draft) == channel, destination(channelID: draft.channel)?.0 === connection else {
+            throw DraftError("The original Slack message is no longer available.")
+        }
+        let thread = original.threadTS ?? original.ts
+        guard let post = SlackTool.Post(["channel": channel.id, "text": text, "thread_ts": thread]) else {
+            throw DraftError("Enter a valid Slack reply of up to 4,000 characters.")
+        }
+        do {
+            let sent = try await connection.client.post(channel: post.channel, text: post.text, threadTS: post.thread)
+            UserDefaults.standard.set(sent.ts, forKey: SlackDraftEdits.sentKey(messageID))
+            return sent.ts
+        } catch {
+            throw DraftError("Slack could not confirm the reply. Check Slack before retrying. \(Self.failure(error))")
+        }
+    }
+
+    private struct DraftError: LocalizedError {
+        let errorDescription: String?
+        init(_ message: String) { errorDescription = message }
+    }
+
     private func report(_ tick: SlackSync.Tick, from connection: Connection) async {
         guard self.connection === connection, !Task.isCancelled else { return }
         lastTick = tick
@@ -229,15 +273,18 @@ final class SlackRuntime: ObservableObject {
     private func publish(_ connection: Connection) async {
         let followed = await connection.inbox.tracked()
         let summary = await connection.inbox.summary()
-        let digest = await connection.inbox.digest(excluding: unavailableChannels, maxCharacters: 16_000)
         guard self.connection === connection, !Task.isCancelled else { return }
         self.followed = Set(followed.map(\.id)).subtracting(unavailableChannels)
         self.summary = summary
-        self.digest = digest
     }
 
     static func failure(_ error: Error) -> String {
-        if let error = error as? SlackAPIError { return error.code }
-        return "Check your connection and try again."
+        guard let error = error as? SlackAPIError else { return "Check your connection and try again." }
+        guard error.code == "missing_scope" else { return error.code }
+        let missing = error.missingUserScopes.joined(separator: ", ")
+        let permissions = missing.isEmpty
+            ? "The token is missing required Slack permissions."
+            : "This token still needs these Slack permissions — \(missing)."
+        return "\(permissions) Add the required scopes under User Token Scopes, reinstall the Slack app, then reconnect with the updated User OAuth Token."
     }
 }

@@ -90,11 +90,20 @@ public actor SlackInbox {
     }
 
     /// Sorted newest last, which is the order a transcript reads in.
-    public func recent(channel: String? = nil, limit: Int = 100) -> [SlackMessage] {
+    public func recent(channel: String? = nil, excluding excluded: Set<String> = [], limit: Int = 100) -> [SlackMessage] {
         try? load()
         let all: [SlackMessage]
-        if let channel { all = index[channel] ?? [] } else { all = index.values.flatMap { $0 } }
+        if let channel {
+            all = excluded.contains(channel) ? [] : index[channel] ?? []
+        } else {
+            all = index.filter { !excluded.contains($0.key) }.values.flatMap { $0 }
+        }
         return Array(all.sorted(by: SlackMessage.before).suffix(max(0, limit)))
+    }
+
+    public func message(channel: String, ts: String) -> SlackMessage? {
+        try? load()
+        return index[channel]?.first { $0.ts == ts }
     }
 
     public func summary() -> Summary {

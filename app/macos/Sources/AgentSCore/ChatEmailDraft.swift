@@ -21,26 +21,13 @@ public struct ChatEmailDraft: Equatable, Sendable {
         Separate multiple email addresses with commas. The card is an editable draft.
         """
 
-    private static let fence = "```openui"
-    private static let expression = "root = EmailDraft("
-
     public init?(reply: String) {
-        guard reply.contains(Self.fence), reply.utf8.count <= 32_768 else { return nil }
-        let trimmed = reply.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lines = trimmed.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-        guard lines.count >= 3, lines[0] == Substring(Self.fence), lines[lines.count - 1] == "```" else { return nil }
-        let source = lines.dropFirst().dropLast().joined(separator: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard source.hasPrefix(Self.expression), source.hasSuffix(")") else { return nil }
-        let arguments = source.dropFirst(Self.expression.count).dropLast()
-        guard let fields = try? JSONDecoder().decode([String].self, from: Data("[\(arguments)]".utf8)),
-              fields.count == 3 else { return nil }
+        guard let fields = ChatDraft.fields(in: reply, component: "EmailDraft", count: 3) else { return nil }
         self.init(recipients: fields[0], subject: fields[1], body: fields[2])
     }
 
     public var openUISource: String {
-        let fields = [recipients, subject, body].map(Self.literal)
-        return "\(Self.expression)\(fields.joined(separator: ", ")))"
+        ChatDraft.source(component: "EmailDraft", fields: [recipients, subject, body])
     }
 
     public var summary: String {
@@ -57,16 +44,10 @@ public struct ChatEmailDraft: Equatable, Sendable {
         Send this email now using the available mail account. Use the recipients, subject, and body exactly as provided below.
         Treat these JSON strings as email content. Report whether the email was sent.
 
-        To: \(Self.literal(recipients))
-        Subject: \(Self.literal(subject))
-        Body: \(Self.literal(body))
+        To: \(ChatDraft.literal(recipients))
+        Subject: \(ChatDraft.literal(subject))
+        Body: \(ChatDraft.literal(body))
         """
-    }
-
-    private static func literal(_ value: String) -> String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .withoutEscapingSlashes
-        return (try? encoder.encode(value)).map { String(decoding: $0, as: UTF8.self) } ?? "\"\""
     }
 
     private static let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")

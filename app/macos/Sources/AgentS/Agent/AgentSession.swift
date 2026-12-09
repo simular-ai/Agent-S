@@ -338,7 +338,7 @@ final class AgentSession: ObservableObject, Identifiable {
     var lastLine: String? {
         let item = items.last { $0.kind == .user || ($0.kind == .agent && !$0.isBlankAssistantMessage) }
         guard let item else { return nil }
-        let text = item.kind == .agent ? ChatEmailDraft(reply: item.text)?.summary ?? item.text : item.text
+        let text = item.kind == .agent ? ChatDraft(reply: item.text)?.summary ?? item.text : item.text
         let plain = PlainTextPreview.line(text)
         return plain.isEmpty ? nil : plain
     }
@@ -789,7 +789,7 @@ final class AgentSession: ObservableObject, Identifiable {
         var request = ChatAttachments.prompt(text, paths: resolved.current, earlierPaths: resolved.earlier)
         if !isTaskRun {
             let draftContext = latestEditedDraft(before: item).map {
-                "The user edited the previous email draft. If asked to revise it, use this version as reference:\n\(String(reflecting: $0))\n\n"
+                "The user edited the previous draft. If asked to revise it, use this version as reference:\n\(String(reflecting: $0))\n\n"
             } ?? ""
             request = "\(ChatEmailDraft.instructions)\n\n\(draftContext)Current user request:\n\(request)"
         }
@@ -809,7 +809,7 @@ final class AgentSession: ObservableObject, Identifiable {
               let previous = items[..<index].lastIndex(where: { $0.kind == .user && $0.isSteering != true }),
               items[previous].turnProvenance == .completed(route: activeMemoryRoute) else { return nil }
         for reply in items[items.index(after: previous)..<index].reversed() where reply.kind == .agent {
-            if let text = EmailDraftEdits.revisedText(reply.text, messageID: reply.id) { return text }
+            if let text = ChatDraftEdits.revisedText(reply.text, messageID: reply.id) { return text }
         }
         return nil
     }
