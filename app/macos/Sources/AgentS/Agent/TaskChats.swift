@@ -1761,7 +1761,7 @@ final class TaskChats: ObservableObject {
         }.joined(separator: "; ")
         func referenceText(_ message: TaskChatMessage) -> String {
             guard message.agentAuthorID != nil else { return message.text }
-            return EmailDraftEdits.revisedText(message.text, messageID: message.id.uuidString) ?? message.text
+            return ChatDraftEdits.revisedText(message.text, messageID: message.id.uuidString) ?? message.text
         }
         let context = request.cloneNumber == nil ? room.messages[...] : room.messages[...rootIndex]
         let history = context.suffix(24).compactMap { message -> String? in

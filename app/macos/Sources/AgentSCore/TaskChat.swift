@@ -135,7 +135,7 @@ public enum TaskChatReply {
     public static func preview(of message: TaskChatMessage, limit: Int = 200) -> String {
         let text = message.text.isEmpty
             ? (message.attachmentNames ?? []).joined(separator: ", ")
-            : message.agentAuthorID.flatMap { _ in ChatEmailDraft(reply: message.text)?.summary } ?? message.text
+            : message.agentAuthorID.flatMap { _ in ChatDraft(reply: message.text)?.summary } ?? message.text
         let flat = text.split(whereSeparator: \.isNewline).joined(separator: " ")
             .trimmingCharacters(in: .whitespaces)
         guard flat.count > limit else { return flat }

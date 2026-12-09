@@ -257,6 +257,10 @@ private struct ConversationWorkspace: View {
                             } else if selection == .context {
                                 SlackContextPanel(runtime: model.slack, actionItems: model.actionItems,
                                                   ask: attachAction,
+                                                  requestDraft: { prompt in
+                                                      if let room = groupRoom { return taskChats.send(prompt, to: room.id) }
+                                                      return model.send(prompt, to: model.agent)
+                                                  },
                                                   showActionItems: {
                                                       if showsTask { selectGroupTab(.actionItems) }
                                                       else { selectAgentTab(.actionItems) }

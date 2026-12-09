@@ -4,8 +4,12 @@ import Foundation
 /// or a failure we name ourselves (`missing_token`, `http_503`, `malformed_response`).
 public struct SlackAPIError: Error, Equatable, Sendable, CustomStringConvertible {
     public let code: String
+    public let missingUserScopes: [String]
 
-    public init(code: String) { self.code = code }
+    public init(code: String, missingUserScopes: [String] = []) {
+        self.code = code
+        self.missingUserScopes = missingUserScopes
+    }
 
     public var description: String { code }
 
@@ -132,11 +136,33 @@ public enum SlackAPI {
 
     /// Throws Slack's own `error` when `ok` is false, so callers see `invalid_auth`, not "empty".
     public static func check(_ data: Data) throws {
-        struct Envelope: Decodable { let ok: Bool; let error: String? }
+        struct Envelope: Decodable {
+            let ok: Bool
+            let error: String?
+        }
         guard let envelope = try? JSONDecoder().decode(Envelope.self, from: data) else {
             throw SlackAPIError(code: "malformed_response")
         }
-        guard envelope.ok else { throw SlackAPIError(code: envelope.error ?? "unknown_error") }
+        guard !envelope.ok else { return }
+        let code = envelope.error ?? "unknown_error"
+        guard code == "missing_scope" else { throw SlackAPIError(code: code) }
+
+        struct ScopeDetails: Decodable {
+            let needed: String?
+            let provided: String?
+        }
+        let details = try? JSONDecoder().decode(ScopeDetails.self, from: data)
+        let needed = scopes(in: details?.needed)
+        let provided = scopes(in: details?.provided)
+        let missing = userScopes.filter { scope in
+            if let provided { return !provided.contains(scope) }
+            return needed?.contains(scope) == true
+        }
+        throw SlackAPIError(code: code, missingUserScopes: missing)
+    }
+
+    private static func scopes(in value: String?) -> Set<String>? {
+        value.map { Set($0.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }) }
     }
 
     public static func identity(from data: Data) throws -> SlackIdentity {

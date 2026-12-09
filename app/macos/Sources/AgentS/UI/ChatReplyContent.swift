@@ -19,11 +19,16 @@ struct ChatReplyContent: View {
     var body: some View {
         if !latestBlockOnly, let suggestions = ActionItem.suggestions(in: text) {
             ActionItemSuggestions(suggestions: suggestions)
-        } else if !latestBlockOnly, let draft = ChatEmailDraft(reply: text) {
-            if isEmailDraftEditable {
-                SavedEmailDraft(draft: draft, messageID: messageID)
-            } else {
-                ArchivedEmailDraft(draft: draft, messageID: messageID)
+        } else if !latestBlockOnly, let draft = ChatDraft(reply: text) {
+            switch draft {
+            case .email(let email):
+                if isEmailDraftEditable {
+                    SavedEmailDraft(draft: email, messageID: messageID)
+                } else {
+                    ArchivedEmailDraft(draft: email, messageID: messageID)
+                }
+            case .slackReply(let reply):
+                SlackReplyDraftCard(draft: reply, messageID: messageID)
             }
         } else {
             ChatMarkdown(markdown: text, mentionFormatting: mentionFormatting, latestBlockOnly: latestBlockOnly)
@@ -95,15 +100,24 @@ private struct ArchivedEmailDraft: View {
     }
 }
 
+enum ChatDraftEdits {
+    static func revisedText(_ text: String, messageID: String) -> String? {
+        switch ChatDraft(reply: text) {
+        case .email(let draft):
+            guard let state = UserDefaults.standard.string(forKey: EmailDraftEdits.key(for: messageID)),
+                  (try? OpenUIState(json: state)) != nil else { return nil }
+            return EmailDraftEdits.applying(state, to: draft).plainText
+        case .slackReply(let draft):
+            guard let body = UserDefaults.standard.string(forKey: SlackDraftEdits.bodyKey(messageID)) else { return nil }
+            return draft.reply(with: body)
+        case nil:
+            return nil
+        }
+    }
+}
+
 enum EmailDraftEdits {
     static func key(for messageID: String) -> String { "chatEmailDraft.\(messageID)" }
-
-    static func revisedText(_ text: String, messageID: String) -> String? {
-        guard let draft = ChatEmailDraft(reply: text),
-              let json = UserDefaults.standard.string(forKey: key(for: messageID)),
-              let state = try? OpenUIState(json: json) else { return nil }
-        return applying(state, to: draft).plainText
-    }
 
     static func applying(_ json: String, to draft: ChatEmailDraft) -> ChatEmailDraft {
         guard let state = try? OpenUIState(json: json) else { return draft }
