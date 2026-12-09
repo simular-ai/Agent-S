@@ -16,12 +16,14 @@ struct SlackToolsTests {
         #expect(session.pendingMacApprovals.isEmpty)
     }
 
-    @Test func claudeAllowsSlackToolsAlongsideTheMacCommand() {
+    @Test func claudeAllowsContextToolsAlongsideTheMacCommand() {
         let command = MacClaudeCommand(prompt: "Example", resume: nil, model: "example", provider: .claudeAccount,
                                        apiKey: "", baseURL: "", macToolPath: "/usr/local/bin/mac")
-        let args = command.arguments(mcpConfig: "{}", slackTools: true)
+        let args = command.arguments(mcpConfig: "{}", contextTools: true)
         let allowed = args.drop(while: { $0 != "--allowedTools" }).dropFirst().first
-        #expect(allowed == ([MacAgent.mcpCommandTool] + MacAgent.mcpSlackTools).joined(separator: ","))
+        let contextTools = ContextTool.definitions.compactMap { $0["name"] as? String }
+        #expect(contextTools == ["slack_context", "slack_send", "github_context"])
+        #expect(allowed == ([MacAgent.mcpCommandTool] + contextTools.map { "mcp__agent_s__" + $0 }).joined(separator: ","))
     }
 
     @Test func validatesDestinationMessageAndThreadBeforeApproval() {

@@ -255,7 +255,8 @@ private struct ConversationWorkspace: View {
                                 ComputerPanel(showSettings: $showSettings, maximized: $maximized,
                                               takeOver: $takeOverSandbox)
                             } else if selection == .context {
-                                SlackContextPanel(runtime: model.slack, actionItems: model.actionItems,
+                                SlackContextPanel(runtime: model.slack, github: model.githubContext,
+                                                  actionItems: model.actionItems,
                                                   ask: attachAction,
                                                   requestDraft: { prompt in
                                                       if let room = groupRoom { return taskChats.send(prompt, to: room.id) }
