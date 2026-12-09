@@ -14,13 +14,13 @@ The same trap applies to anything else added to `AgentSession` as conversation s
 **Symptom.** Long group chats sometimes drew a blank transcript with the composer still working.
 
 **Cause.** `TaskChatMessage.transcriptOrder` is optional and older messages were saved without one,
-so `orderInTranscript` returned `0` for 346 of 482 messages in the main room. The view sorts by that
+so `orderInTranscript` returned `0` for messages without a stored position. The view sorts by that
 value and Swift's sort is not stable, so the visible order was undefined. Separately, the bottom
 scroll anchor resolves against estimated row heights in a `LazyVStack`; when the estimate overshoots,
 the clip view sits past the end of the document and nothing repopulates the viewport.
 
-**Cost.** Reported as "when i type message sometimes, it becomes blank" — intermittent, so it read
-as a typing bug rather than an ordering and scrolling bug.
+**Cost.** The blank transcript was intermittent and surfaced while typing, which obscured
+the ordering and scrolling conditions that caused it.
 
 **Rule.** Two rules. (1) Assign a position once, from the stored order, when a transcript without
 positions is loaded; do not sort on equal keys. (2) Clamp the clip view inside the document after a
@@ -32,9 +32,8 @@ layout change, and never while the user is live-scrolling, so the rubber band st
 
 ## 2026-12-07 — the recorder learned routing preferences from questions about routing
 
-**Symptom.** Two stored assignment lessons, both learned from messages asking *how routing works*:
-"but there are some rules like if something happens, call someone" → one member, "or if something
-happens, call an agent that looks like something" → another.
+**Symptom.** The room stored assignment lessons from questions about routing and associated them
+with the members who answered.
 
 **Cause.** `assignmentExample` accepted any standalone user message with two content terms, and the
 picker's own prompt lets the model append `learn` when it thinks the choice is durable. A question
@@ -52,8 +51,7 @@ prompts, members) unless it also names a concrete artifact (file, repo, PR, test
 
 ## 2026-12-07 — the classifier copied its own prompt example
 
-**Symptom.** 67 of 96 task records were titled "Fix local VM clipboard", and none of the 67 source
-messages mentioned the clipboard.
+**Symptom.** Unrelated task records shared the title from the classifier prompt example.
 
 **Cause.** The classifier prompt contained a literal example
 `{"action":"new","title":"Fix local VM clipboard"}`; the on-device model echoed it as its answer,

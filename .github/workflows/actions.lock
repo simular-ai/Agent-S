@@ -8,6 +8,8 @@ workflows:
     '.github/workflows/lint.yml':
         - 'actions/checkout@v3.7.0'
         - 'actions/setup-python@v4.9.1'
+    '.github/workflows/macos-app.yml':
+        - 'actions/checkout@v4.4.0'
     '.github/workflows/pages.yml':
         - 'actions/checkout@v6.1.0'
         - 'actions/configure-pages@v5.0.0'

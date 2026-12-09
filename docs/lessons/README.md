@@ -9,7 +9,7 @@ check that stops it recurring. Write it in the same PR as the fix.
 ````md
 ## YYYY-MM-DD — what went wrong, in the past tense
 
-**Symptom.** What the user saw, in their words where possible.
+**Symptom.** What the user saw, paraphrased as a reproducible symptom.
 
 **Cause.** The specific file, symbol or assumption that was wrong.
 
@@ -27,4 +27,7 @@ check that stops it recurring. Write it in the same PR as the fix.
 - State the check. "Be careful" is not a check.
 - If a fix covers one caller, one route or one room type, say which ones it does **not** cover.
   Most of the entries here are that mistake.
-- Documentation is not evidence that a test passed. Paste the run, not the intention.
+- Follow the [repository privacy rule](../../AGENTS.md). Recreate reports and fixtures with synthetic
+  data. Record expected and observed behaviour, relevant code, and the checks.
+- Report the test command and observed result. Share only the output needed to explain a failure
+  after checking it for private information.

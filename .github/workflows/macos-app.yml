@@ -1,0 +1,26 @@
+name: macOS app
+
+on:
+  pull_request:
+    paths:
+      - 'app/macos/**'
+      - '.github/workflows/macos-app.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'app/macos/**'
+      - '.github/workflows/macos-app.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: macOS app tests
+    runs-on: xcode-27
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4.4.0
+      - name: Run the macOS test suite
+        run: app/macos/scripts/test.sh

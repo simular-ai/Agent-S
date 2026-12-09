@@ -23,8 +23,8 @@ author before the merge commit exists.
 
 ## 2026-12-07 — a count reported without a timestamp
 
-**Symptom.** The number of junk task records was reported as 67, then 75 in the next message, with
-no explanation of the change.
+**Symptom.** Two reports gave different counts of duplicate task records without explaining
+when each count was taken.
 
 **Cause.** The running build was still creating them while the count was being read, and the two
 numbers came from two different reads.

@@ -7,8 +7,7 @@ true for all of them.
 
 ## 2026-12-07 — a follow-up lost the file it was given
 
-**Symptom.** "If I drag a file to attachment and ask it to do something in the local vm, it doesn't
-have the file in the vm."
+**Symptom.** A task running in the local VM could not find the file attached to the request.
 
 **Cause.** Two independent faults. `copyToSandbox` staged into
 `/home/<user>/.agent-s-attachments-<uuid>/<index>/<name>` — dot-prefixed, outside `~/work` where
@@ -17,8 +16,7 @@ file if it quoted the path out of its prompt verbatim. And `turnAttachments` is 
 of the turn, so a follow-up turn got a prompt with no path at all while the file still sat on the
 guest.
 
-**Cost.** The user reported the same bug twice: once as "no file in the vm", once as "anything else
-not fixed?", because the first fix only covered the attachment turn.
+**Cost.** The issue recurred on follow-up turns after the original attachment turn was fixed.
 
 **Rule.** Stage inside the harness working directory (`~/work/agent-s-attachments/<uuid>/<index>`),
 and keep the staged paths for the whole conversation, not one turn.
@@ -67,8 +65,8 @@ old unreferenced one is removed.
 
 ## 2026-12-07 — one route was verified, and all of them were described
 
-**Symptom.** A report claimed the in-app harness routes "call `modelPrompt(for:)` with no paths at
-all". They do get the Mac file paths on the attachment turn, via `turnAttachments`.
+**Symptom.** A verification report overlooked the Mac file paths that the in-app harness routes get
+on the attachment turn via `turnAttachments`.
 
 **Cause.** The claim was generalised from the guest path plumbing without reading the `This Mac`
 branch of `modelPrompt`, which substitutes `turnAttachments?.files` for the guest paths.
@@ -137,8 +135,8 @@ room state, not replace it.
 
 ## 2026-12-08 — the room's copy was deleted at the end of the turn that used it
 
-**Symptom.** In a group chat, the message that carried the file worked. The *next* message in the
-same room — "now run it" — named no file, even though the file was still on the computer.
+**Symptom.** The original attachment turn worked. A text-only follow-up in the same room lost
+access to the file even though the original was still on the computer.
 
 **Cause.** `AppModel.launchTaskRun` called `ChatAttachments.stageForTurn` for every route, including
 This Mac, which copied the room's batch into a fresh per-reply folder under
