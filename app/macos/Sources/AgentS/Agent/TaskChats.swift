@@ -133,11 +133,17 @@ struct TaskChatRoom: Identifiable, Codable {
 
     /// An empty list means the group will choose a responder.
     func addressedRecipients(in text: String, hasAttachments: Bool = false, replyingTo target: TaskChatMessage? = nil) -> [UUID]? {
-        let agentID = target?.agentAuthorID
+        let agentID = quotedRecipient(in: text, replyingTo: target)
         let offers = continuationOffers(for: text, hasAttachments: hasAttachments, replyingToAgent: agentID != nil)
         if !offers.isEmpty { return offers.map(\.id) }
         return TaskChatRouting.addressedRecipients(in: text, members: members, reservedHandles: reservedHandles,
                                                    replyingTo: agentID)
+    }
+
+    func quotedRecipient(in text: String, replyingTo target: TaskChatMessage?) -> UUID? {
+        guard let id = target?.agentAuthorID,
+              !TaskChatResponder.requestsFreshPass(text, quote: target) else { return nil }
+        return id
     }
 
     fileprivate func continuationOffers(for text: String, hasAttachments: Bool, replyingToAgent: Bool) -> [TaskContinuationOffer] {
@@ -284,6 +290,7 @@ final class TaskChats: ObservableObject {
         var handoff: Handoff?
         var choseToWait = false
         var canLearnAssignment = false
+        var eligibleMemberIDs: Set<UUID>?
         var steering: SteeringState?
         var cloneNumber: Int?
 
@@ -299,6 +306,8 @@ final class TaskChats: ObservableObject {
         var tried: Set<UUID> = []
         /// One takeover per request: a second member that stops means the group, not the member.
         var handovers = 0
+        /// Keep original contributors out of delegated replies and takeovers on an independent pass.
+        var contributors: Set<UUID> = []
     }
 
     private struct RunningRequest {
@@ -309,7 +318,7 @@ final class TaskChats: ObservableObject {
 
     private struct ResponderSelection {
         enum Completion {
-            case decision(TaskChatResponder.Decision?)
+            case interpreted(TaskChatResponder.Interpretation?)
             case deadline
         }
 
@@ -584,12 +593,26 @@ final class TaskChats: ObservableObject {
             sendErrors[id] = "The original message is no longer available. Cancel the reply to send a new message."
             return false
         }
-        let isAgentReply = target?.agentAuthorID != nil
+        let freshPass = TaskChatResponder.requestsFreshPass(text, quote: target)
+        let isAgentReply = room.quotedRecipient(in: text, replyingTo: target) != nil
         let offers = room.continuationOffers(for: text, hasAttachments: hasAttachments, replyingToAgent: isAgentReply)
         guard let recipients = room.addressedRecipients(in: text, hasAttachments: hasAttachments, replyingTo: target) else {
             sendErrors[id] = isAgentReply ? "The agent you’re replying to is no longer in this group."
                 : "Choose a group member for each @mention."
             return false
+        }
+        var contributors = Set<UUID>()
+        if freshPass, !recipients.isEmpty {
+            let context = TaskChatResponder.Context(
+                text: text, history: Array(room.messages.suffix(8)), candidates: [],
+                previousResponderID: room.messages.reversed().compactMap(\.agentAuthorID).first,
+                hasAttachments: hasAttachments, quotedMessage: target,
+                artifactReplies: TaskChatResponder.repliesAboutArtifacts(in: text, quote: target, history: room.messages))
+            contributors = TaskChatResponder.contributors(in: context)
+            if !contributors.isDisjoint(with: recipients) {
+                sendErrors[id] = "An addressed agent worked on this. Choose a different reviewer or remove the @mention."
+                return false
+            }
         }
         guard !room.members.isEmpty else {
             sendErrors[id] = "Add an agent before sending a message."
@@ -689,7 +712,8 @@ final class TaskChats: ObservableObject {
 
         rounds[message.id] = Round(originalUserMessageID: offers.first?.reply.originalUserMessageID ?? message.id,
                                    routes: updated[index].routes,
-                                   scheduledReplies: Dictionary(uniqueKeysWithValues: recipients.map { ($0, 1) }), attachments: attachments)
+                                   scheduledReplies: Dictionary(uniqueKeysWithValues: recipients.map { ($0, 1) }),
+                                   attachments: attachments, contributors: contributors)
         if recipients.isEmpty {
             queue.append(Request(taskID: id, rootID: message.id, triggerIDs: [message.id], botID: nil,
                                  includesAttachments: hasAttachments, addressed: false,
@@ -1281,21 +1305,14 @@ final class TaskChats: ObservableObject {
                     assignResponder(&request)
                     announceTakeover(from: recovery.name, to: decision.responderID, for: request)
                 } else {
-                    guard let fallback = TaskChatResponder.fallbackDecision(for: context) else {
-                        skip(request, note: "No eligible agent could respond. Review the group’s members and try again.")
-                        continue
-                    }
-                    let continuing = TaskChatRouting.isContinuationRequest(context.text)
-                    if !continuing, context.candidates.count > 1, HandoffDraftService.onDeviceAvailable {
+                    if model != nil, !context.candidates.isEmpty, !TaskChatRouting.isContinuationRequest(context.text),
+                       HandoffDraftService.onDeviceAvailable {
                         chooseResponder(for: request, context: context)
                         choosingResponders.insert(room.id)
                         blockedRooms.insert(room.id)
                         continue
                     }
-                    let previous = context.candidates.first { $0.id == context.previousResponderID }?.id
-                    request.botID = continuing ? previous ?? fallback.responderID : fallback.responderID
-                    request.canLearnAssignment = !continuing && fallback.canLearn
-                    assignResponder(&request)
+                    guard applyRouting(TaskChatResponder.route(context), to: &request) else { continue }
                 }
             }
             guard let botID = request.botID, let member = room.members.first(where: { $0.id == botID }) else {
@@ -1407,6 +1424,8 @@ final class TaskChats: ObservableObject {
                   authorized == Self.routingConfig(bot.config),
                   // A member that already ran this request stopped for a reason of its own.
                   !round.tried.contains(member.id),
+                  !round.contributors.contains(member.id),
+                  request.eligibleMemberIDs?.contains(member.id) != false,
                   !request.includesAttachments || AppModel.canAttachFiles(to: bot.config),
                   !requiresThisMac || AppModel.canReceiveLocalFileReferences(bot.config) else { return nil }
             let config = bot.config
@@ -1437,10 +1456,14 @@ final class TaskChats: ObservableObject {
             if case let .bot(id, _, _, _) = message.author { return id }
             return nil
         }.first
-        return .init(text: room.messages[index].text, history: history, candidates: candidates,
+        let message = room.messages[index]
+        let quoted = TaskChatReply.quotedMessage(for: message, in: room.messages)
+        let artifactReplies = TaskChatResponder.repliesAboutArtifacts(in: message.text, quote: quoted,
+                                                                      history: Array(room.messages[..<index]) + repliesWhileQueued)
+        return .init(text: message.text, history: history, candidates: candidates,
                      previousResponderID: request.previousResponderID ?? lastResponder,
                      hasAttachments: request.includesAttachments, groupDescription: room.description,
-                     assignmentMemory: room.assignmentMemory ?? [])
+                     assignmentMemory: room.assignmentMemory ?? [], quotedMessage: quoted, artifactReplies: artifactReplies)
     }
 
     private func chooseResponder(for request: Request, context: TaskChatResponder.Context) {
@@ -1448,8 +1471,8 @@ final class TaskChats: ObservableObject {
             let response = try? await HandoffDraftService.draft(instructions: TaskChatResponder.instructions,
                                                                prompt: TaskChatResponder.prompt(for: context), using: .onDevice)
             guard !Task.isCancelled else { return }
-            let selected = response.flatMap { TaskChatResponder.routingDecision(from: $0, candidates: context.candidates) }
-            self?.finishResponderSelection(requestID: request.id, completion: .decision(selected))
+            let interpretation = response.flatMap { TaskChatResponder.interpretation(from: $0, in: context) }
+            self?.finishResponderSelection(requestID: request.id, completion: .interpreted(interpretation))
         }
         let deadline = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .seconds(4)) } catch { return }
@@ -1463,14 +1486,14 @@ final class TaskChats: ObservableObject {
     private func finishResponderSelection(requestID: UUID, completion: ResponderSelection.Completion) {
         guard let selection = responderSelections.removeValue(forKey: requestID) else { return }
         // Launching a reply can check the current task's cancellation state.
-        let selected: TaskChatResponder.Decision?
+        let interpretation: TaskChatResponder.Interpretation?
         switch completion {
-        case let .decision(responder):
+        case let .interpreted(result):
             selection.deadline.cancel()
-            selected = responder
+            interpretation = result
         case .deadline:
             selection.decision.cancel()
-            selected = nil
+            interpretation = nil
         }
         defer { advance() }
         guard let model, var request = queue.first(where: { $0.id == requestID }),
@@ -1478,18 +1501,27 @@ final class TaskChats: ObservableObject {
               let context = routingContext(for: request, in: room, agents: model.agents),
               selection.groupDescription == context.groupDescription,
               selection.assignmentMemory == context.assignmentMemory else { return }
-        let decision = if let selected, context.candidates.contains(where: { $0.id == selected.responderID }) {
-            selected
-        } else {
-            TaskChatResponder.fallbackDecision(for: context)
-        }
-        if let decision {
+        applyRouting(TaskChatResponder.route(context, interpretation: interpretation), to: &request)
+    }
+
+    @discardableResult
+    private func applyRouting(_ outcome: TaskChatResponder.RoutingOutcome, to request: inout Request) -> Bool {
+        switch outcome {
+        case let .assign(decision, eligibleMemberIDs, contributors):
             request.botID = decision.responderID
-            request.canLearnAssignment = context.candidates.count > 1 && decision.canLearn
+            request.canLearnAssignment = decision.canLearn
+            request.eligibleMemberIDs = eligibleMemberIDs
+            rounds[request.rootID]?.contributors = contributors
             assignResponder(&request)
-        } else {
+            return true
+        case .clarify:
+            skip(request, note: "Which work should the group use for this request? Link the work or reply to the relevant message.")
+        case .noIndependentMember:
+            skip(request, note: "No eligible agent is available for an independent pass on this work.")
+        case .noEligibleMember:
             skip(request, note: "No eligible agent could respond. Review the group’s members and try again.")
         }
+        return false
     }
 
     private func assignResponder(_ request: inout Request) {
@@ -1573,7 +1605,10 @@ final class TaskChats: ObservableObject {
                 // A finished reply joins the transcript at its end, under whatever the reader is watching,
                 // rather than above the messages that arrived while this member was still writing.
                 updated[index].messages.insertInTranscript(reply)
-                let members = updated[index].members.filter { rounds[request.rootID]?.routes[$0.id] != nil }
+                let round = rounds[request.rootID]
+                let members = updated[index].members.filter {
+                    round?.routes[$0.id] != nil && round?.contributors.contains($0.id) == false
+                }
                 let queued = queue.filter { $0.rootID == request.rootID && $0.isUserRequest && $0.steering == nil }
                 let plan = TaskChatRouting.followUps(in: text, from: active.member.id, members: members,
                     queuedUserReplies: Set(queued.compactMap(\.botID)), scheduledReplies: rounds[request.rootID]?.scheduledReplies ?? [:])
@@ -1670,7 +1705,10 @@ final class TaskChats: ObservableObject {
               TaskChatRecovery.canHandOver(after: failure.text,
                                            needsOpenRouterKey: failure.needsOpenRouterKey == true),
               let round = rounds[request.rootID], round.handovers == 0,
-              round.routes.keys.contains(where: { !round.tried.contains($0) }) else { return nil }
+              round.routes.keys.contains(where: {
+                  !round.tried.contains($0) && !round.contributors.contains($0)
+                      && request.eligibleMemberIDs?.contains($0) != false
+              }) else { return nil }
         return Recovery(name: run.displayName, setup: Self.setup(of: run.session.config), failure: failure.text)
     }
 

@@ -865,8 +865,34 @@ struct TaskChatsTests {
         try test(TaskChats(files: files), files)
     }
 
+    @Test func aFreshReviewOfQuotedWorkRoutesToAnotherMember() throws {
+        let roomID = UUID()
+        let peer = AgentConfig(name: "Review peer", privacy: .localVM, harness: .codex,
+                               provider: .openRouter, ollamaModel: "", openRouterModel: "")
+        let original = TaskChatMessage(author: .user, text: "Open a PR for the notes.")
+        let author = TaskChatMessage(
+            author: .bot(id: agent.id, name: "\(agent.name) · Clone 2", avatarColor: nil, avatarImage: nil),
+            text: "Opened https://github.com/example/project/pull/12", originalUserMessageID: original.id)
+        let files = try makeFixture([roomID], peers: [peer], messages: [original, author])
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+        let text = "Review this PR from another agent"
+
+        let handle = TaskChatRouting.members(for: [(agent.id, agent.name)])[0].handle
+        #expect(!chats.send("@\(handle) \(text)", to: roomID, replyTo: author.id))
+        try #require(chats.send(text, to: roomID, replyTo: author.id))
+
+        var members: [UUID] = []
+        chats.advance(agents: [AgentSession(config: agent), AgentSession(config: peer)]) { prompt, session, _ in
+            members.append(session.modelCredentialID)
+            #expect(prompt.contains(author.text))
+            return .started
+        }
+        #expect(members == [peer.id])
+    }
+
     private func makeFixture(_ roomIDs: [UUID], peers: [AgentConfig] = [],
-                             primary: AgentConfig? = nil) throws -> GuestFiles {
+                             primary: AgentConfig? = nil, messages: [TaskChatMessage] = []) throws -> GuestFiles {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let files = GuestFiles(root: root)
         try files.ensureFolders()
@@ -884,7 +910,7 @@ struct TaskChatsTests {
                 "id": id.uuidString,
                 "title": "Test room",
                 "members": try JSONSerialization.jsonObject(with: stream.encode(members)),
-                "messages": [],
+                "messages": try JSONSerialization.jsonObject(with: stream.encode(messages)),
                 "routes": try JSONSerialization.jsonObject(with: stream.encode(routes)),
                 "unfinishedRuns": 0,
                 "reservedHandles": [],
