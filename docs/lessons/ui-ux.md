@@ -16,6 +16,11 @@ transcript, routing, saved state, and file issues.
 | Saved task rows copied the classifier's example title. | Derive titles from the source request. Recover affected older records on load and preserve unrelated titles. Cover both rooms and individual chat. | [#451](https://github.com/simular-ai/Agent-S/pull/451), `GroupChatTasksTests` and both saved-title recovery tests in `TaskChatsTests`. |
 | Claude weekly usage could stay on “Waiting for usage” until a live turn supplied an event. | Refresh when the usage surface opens for an eligible subscription route. Only use the CLI's advertised built-in usage command and select the all-models weekly window. Keep account and computer routes separate. | [#455](https://github.com/simular-ai/Agent-S/pull/455), `WeeklySubscriptionLimitTests` covers CLI gating and parsing. Smoke-test the panel and group usage before a turn on This Mac and on a signed-in sandbox. The live sandbox lookup remains unverified. |
 | A quoted reply could ignore explicitly mentioned members. | Retain the quoted member and include resolved mentions. | [#468](https://github.com/simular-ai/Agent-S/pull/468), `TaskChatTests.aQuotedReplyReachesTheQuotedAgentAndAnyoneItNames`. |
+| Group chat member rows hide the model, machine, and provider behind the Profile popover. | In New group chat and Manage members, show each member's name, configured model, execution machine in text, and provider on the row itself. | Open New group chat with synthetic members configured with different models, machines, and providers. Check that each row shows all three values with the Profile popover closed. Save, reopen the group, and repeat in Manage members. The UI fix and native check are pending. |
+
+The member status update removed the route caption from `TaskChatMemberLine` in
+`TaskChatView.swift`. The Profile popover still displays the configured route. The row's
+computer icon leaves the execution machine unnamed. [PR #448](https://github.com/simular-ai/Agent-S/pull/448)
 
 ## Open problems
 
@@ -23,7 +28,6 @@ These scenarios describe the desired acceptance checks for a future fix.
 
 | User-visible problem | Code and acceptance check |
 | --- | --- |
-| Group chat member details omit the model, machine, and provider. | Open the member details in a group with members configured to use different models, computers, and providers. Verify that each member shows its own configured model, execution machine, and provider. Repeat after reopening the saved group. |
 | “Steer current work” is disabled for quoted agent replies. | `TaskChats.busyOffers` disables quoted steering because `steerTaskRun` sends text only. A fix should preserve the exact quote and check the active run identity before enabling steering. Verify Wait retains the chosen member, Clone requires an explicit choice, and attachments or unsupported routes still take a supported path. Check visible feedback when steering succeeds or fails. |
 | An email draft with an unknown recipient can leave the user with a disabled Send button and no recovery prompt in the card. | `ChatEmailDraft.init(reply:)` expects a single fenced card, `ChatReplyContent` chooses either that card or Markdown, and the Send button checks only for a blank recipient. Reproduce with a missing address while the subject and body are known. The user should be able to resolve or enter the address without losing the draft. Check malformed recipients, multiple addresses, literal edited fields, and that composing or resolving the address never sends the message. Test both macOS chat surfaces. Windows has no native email draft card at this baseline. |
 
