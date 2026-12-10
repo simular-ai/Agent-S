@@ -35,7 +35,7 @@ struct TaskChatRecoveryTests {
         let decision = try #require(TaskChatRecovery.handover(for: context, avoiding: "codex|thisMac"))
         #expect(decision.responderID == sai.id)
         // Taking over does not change who a similar request belongs to.
-        #expect(!decision.canLearn)
+        #expect(decision.assignmentCondition == nil)
     }
 
     @Test func theOnlyMemberLeftTakesTheRequestEvenOnTheSameSetup() throws {

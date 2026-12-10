@@ -299,7 +299,7 @@ final class TaskChats: ObservableObject {
         var allowsParallelReply = false
         var handoff: Handoff?
         var choseToWait = false
-        var canLearnAssignment = false
+        var assignmentCondition: TaskChatResponder.AssignmentCondition?
         var eligibleMemberIDs: Set<UUID>?
         var steering: SteeringState?
         var cloneNumber: Int?
@@ -480,7 +480,9 @@ final class TaskChats: ObservableObject {
         guard let index = rooms.firstIndex(where: { $0.id == roomID }),
               let message = rooms[index].messages.first(where: { $0.id == messageID }),
               assignmentCandidates(for: message, in: rooms[index]).contains(where: { $0.id == responderID }),
-              let lesson = TaskChatResponder.AssignmentLesson(message: message, preferredResponderID: responderID) else {
+              let lesson = TaskChatResponder.AssignmentLesson(
+                message: message, preferredResponderID: responderID,
+                condition: rooms[index].assignmentMemory?.first { $0.id == messageID }?.condition) else {
             error = "This request or agent is no longer available for assignment memory."
             return false
         }
@@ -1522,7 +1524,7 @@ final class TaskChats: ObservableObject {
         switch outcome {
         case let .assign(decision, eligibleMemberIDs, contributors):
             request.botID = decision.responderID
-            request.canLearnAssignment = decision.canLearn
+            request.assignmentCondition = decision.assignmentCondition
             request.eligibleMemberIDs = eligibleMemberIDs
             rounds[request.rootID]?.contributors = contributors
             assignResponder(&request)
@@ -1645,14 +1647,14 @@ final class TaskChats: ObservableObject {
                     }
                     updated[index].pausedReplies = paused
                 }
-                if request.canLearnAssignment, request.isUserRequest,
+                if let condition = request.assignmentCondition, request.isUserRequest,
                    plan.enqueue.isEmpty, plan.redirect.isEmpty, plan.limited.isEmpty,
                    let round = rounds[request.rootID], round.attachments?.containsLocalReferences != true,
                    round.routes[active.member.id] == updated[index].routes[active.member.id],
                    let message = updated[index].messages.first(where: { $0.id == request.rootID }),
                    assignmentCandidates(for: message, in: updated[index]).contains(where: { $0.id == active.member.id }),
                    let memory = TaskChatResponder.learnAssignment(from: message, responderID: active.member.id,
-                       memory: updated[index].assignmentMemory ?? []) {
+                       condition: condition, memory: updated[index].assignmentMemory ?? []) {
                     updated[index].assignmentMemory = memory
                 }
                 if persist(updated, recording: record(for: reply), in: index) {

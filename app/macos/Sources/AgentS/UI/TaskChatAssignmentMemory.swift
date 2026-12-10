@@ -11,18 +11,22 @@ struct TaskChatAssignmentMemory: View {
 
     var body: some View {
         let room = taskChats.rooms.first { $0.id == roomID }
-        let lessons = room?.assignmentMemory ?? []
+        let memory = room?.assignmentMemory ?? []
+        let lessons = memory.filter { !$0.isLegacyAutomaticExample }
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if lessons.isEmpty {
-                        Text("Agent S remembers clear agent matches after a reply finishes. You can change or remove them here.")
+                        Text("Agent S can learn a routing rule after an agent finishes a task with a clear match.")
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     } else {
                         ForEach(lessons.reversed()) { lesson in
                             row(lesson, room: room)
                         }
+                        Text("Else use normal task assignment.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
                 .padding(14)
@@ -37,7 +41,7 @@ struct TaskChatAssignmentMemory: View {
             Divider()
             HStack {
                 Button("Clear Memory…") { confirmClear = true }
-                    .disabled(lessons.isEmpty)
+                    .disabled(memory.isEmpty)
                 Spacer()
             }
             .padding(14)
@@ -64,6 +68,9 @@ struct TaskChatAssignmentMemory: View {
         }
         let member = room?.members.first { $0.id == lesson.preferredResponderID }
         return VStack(alignment: .leading, spacing: 5) {
+            Text(verbatim: lesson.condition.map { "If \($0.text)" } ?? "If the request is similar to “\(lesson.request)”")
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
             HStack {
                 Menu {
                     ForEach(candidates) { candidate in
@@ -80,9 +87,8 @@ struct TaskChatAssignmentMemory: View {
                         }
                     }
                 } label: {
-                    Text(verbatim: member.map { "\($0.name) (@\($0.handle))" } ?? "Unavailable agent")
+                    Text(verbatim: member.map { "Then assign to \($0.name) (@\($0.handle))" } ?? "Then assign to an unavailable agent")
                 }
-                .fixedSize()
                 .disabled(candidates.isEmpty)
                 Spacer()
                 Button("Remove", role: .destructive) {
@@ -90,9 +96,6 @@ struct TaskChatAssignmentMemory: View {
                     failure = removed ? nil : taskChats.error ?? "Couldn’t remove the assignment."
                 }
             }
-            Text(verbatim: lesson.request).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
             if lesson.automaticallyLearned == true {
                 Text("Learned automatically").font(.caption).foregroundStyle(.secondary)
             }
