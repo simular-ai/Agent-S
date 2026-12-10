@@ -286,6 +286,59 @@ struct TaskChatsTests {
         #expect(messages.dropLast().last?.text == "Review the follow-up")
     }
 
+    @Test func concurrentStreamedRepliesStayWithTheirRequestsInCompletionOrderAfterReload() throws {
+        let id = UUID()
+        let peer = AgentConfig(name: "Peer agent", privacy: .thisMac, harness: .codex,
+                               provider: .codexAccount, ollamaModel: "", openRouterModel: "")
+        let files = try makeFixture([id], peers: [peer])
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+        let agents = [AgentSession(config: agent), AgentSession(config: peer)]
+        var launched: [AgentSession] = []
+
+        try #require(chats.send("@test-agent Review A", to: id))
+        let firstRequest = try #require(chats.rooms.first?.messages.last)
+        chats.advance(agents: agents) { _, session, _ in
+            launched.append(session)
+            return .started
+        }
+        let first = try #require(launched.first)
+        first.receiveStreamEvent(.textDelta(id: "reply", text: "First "))
+
+        try #require(chats.send("@peer-agent Review B", to: id))
+        let secondRequest = try #require(chats.rooms.first?.messages.last)
+        chats.advance(agents: agents) { _, session, _ in
+            launched.append(session)
+            return .started
+        }
+        try #require(launched.count == 2)
+        let second = launched[1]
+        second.receiveStreamEvent(.textDelta(id: "reply", text: "Second "))
+        first.receiveStreamEvent(.textDelta(id: "reply", text: "answer"))
+        second.receiveStreamEvent(.textDelta(id: "reply", text: "answer"))
+        try #require(chats.send("A newer request", to: id))
+        #expect(chats.rooms.first?.messages.count == 3)
+
+        // Feed each stream's finish event, then signal the harness exit through its callback.
+        second.receiveStreamEvent(.finished(result: nil, isError: false, costUSD: nil))
+        let finishSecond = try #require(second.onTurnEnded)
+        finishSecond(second, true)
+        first.receiveStreamEvent(.finished(result: nil, isError: false, costUSD: nil))
+        let finishFirst = try #require(first.onTurnEnded)
+        finishFirst(first, true)
+
+        let restored = TaskChats(files: files)
+        let room = try #require(restored.rooms.first)
+        // The newer request is still queued, so reloading can also add an interruption notice.
+        let messages = room.messages.filter { $0.author == .user || $0.agentAuthorID != nil }
+            .sorted { $0.orderInTranscript < $1.orderInTranscript }
+        #expect(messages.map(\.text) ==
+                [firstRequest.text, secondRequest.text, "A newer request", "Second answer", "First answer"])
+        let replies = messages.filter { $0.agentAuthorID != nil }
+        #expect(replies.map(\.agentAuthorID) == [peer.id, agent.id])
+        #expect(replies.map(\.originalUserMessageID) == [secondRequest.id, firstRequest.id])
+    }
+
     @Test func trajectoryRetentionRemovesOldFilesWithoutRemovingMessages() throws {
         let id = UUID()
         try withRooms([id]) { chats, files in
