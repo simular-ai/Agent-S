@@ -28,7 +28,10 @@ struct IndividualChatTasksSidebar: View {
             moveToTask: agent.moveIndividualMessage,
             updateTask: agent.updateIndividualTask,
             taskStatus: { $0.status == .open && $0.id == activeTask ? .inProgress : $0.status },
-            activeMembers: { $0 == activeTask ? [agent.config.name] : [] },
+            activeWorkers: { taskID in
+                guard taskID == activeTask else { return [] }
+                return [ChatTaskWorker(session: agent, name: agent.config.name, label: agent.config.name)]
+            },
             mentionFormatting: nil,
             attachmentURL: { taskChats.savedAttachment(for: $0, at: $1, in: agent.id) },
             fileURL: { url, message in

@@ -255,17 +255,17 @@ private struct ConversationWorkspace: View {
                                 ComputerPanel(showSettings: $showSettings, maximized: $maximized,
                                               takeOver: $takeOverSandbox)
                             } else if selection == .context {
-                                SlackContextPanel(runtime: model.slack, github: model.githubContext,
-                                                  actionItems: model.actionItems,
-                                                  ask: attachAction,
-                                                  requestDraft: { prompt in
-                                                      if let room = groupRoom { return taskChats.send(prompt, to: room.id) }
-                                                      return model.send(prompt, to: model.agent)
-                                                  },
-                                                  showActionItems: {
-                                                      if showsTask { selectGroupTab(.actionItems) }
-                                                      else { selectAgentTab(.actionItems) }
-                                                  })
+                                ContextPanel(runtime: model.slack, github: model.githubContext,
+                                             actionItems: model.actionItems,
+                                             ask: attachAction,
+                                             requestDraft: { prompt in
+                                                 if let room = groupRoom { return taskChats.send(prompt, to: room.id) }
+                                                 return model.send(prompt, to: model.agent)
+                                             },
+                                             showActionItems: {
+                                                 if showsTask { selectGroupTab(.actionItems) }
+                                                 else { selectAgentTab(.actionItems) }
+                                             })
                             } else if selection == .actionItems {
                                 ActionItemsView(queue: model.actionItems, slack: model.slack,
                                                 ask: attachAction, discover: discoverActions, showsAgentApprovals: !showsTask)

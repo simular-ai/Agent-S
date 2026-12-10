@@ -133,13 +133,46 @@ public enum TaskChatReply {
 
     /// A short quote preview. Attachments stand in when the message has no text.
     public static func preview(of message: TaskChatMessage, limit: Int = 200) -> String {
-        let text = message.text.isEmpty
-            ? (message.attachmentNames ?? []).joined(separator: ", ")
-            : message.agentAuthorID.flatMap { _ in ChatDraft(reply: message.text)?.summary } ?? message.text
+        let text = quotableText(of: message)
         let flat = text.split(whereSeparator: \.isNewline).joined(separator: " ")
             .trimmingCharacters(in: .whitespaces)
         guard flat.count > limit else { return flat }
         return flat.prefix(limit).trimmingCharacters(in: .whitespaces) + "…"
+    }
+
+    /// The quote body a reply card shows: the same text as `preview(of:)` but with its line breaks
+    /// kept, so a multi-line message reads as a paragraph block instead of one long line.
+    public static func quoteBody(of message: TaskChatMessage, limit: Int = 600) -> String {
+        let text = quotableText(of: message).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.count > limit else { return text }
+        return text.prefix(limit).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+    }
+
+    /// Attachments stand in when the message has no text, and a draft collapses to its summary.
+    private static func quotableText(of message: TaskChatMessage) -> String {
+        let text = message.agentAuthorID.flatMap { _ in ChatDraft(reply: message.text)?.summary } ?? message.text
+        let readable = strippingOpenUIPayload(text)
+        guard !readable.isEmpty else { return (message.attachmentNames ?? []).joined(separator: ", ") }
+        return readable
+    }
+
+    /// A message can carry a draft card's source as a fenced block; quoting that payload shows the
+    /// reader machine text, so the fence is dropped and the prose around it is kept.
+    static func strippingOpenUIPayload(_ text: String) -> String {
+        guard text.contains("```openui") else { return text }
+        var kept: [String] = []
+        var insideFence = false
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed == "```openui" {
+                insideFence = true
+            } else if insideFence, trimmed == "```" {
+                insideFence = false
+            } else if !insideFence {
+                kept.append(String(line))
+            }
+        }
+        return kept.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Tells the agent which earlier message the user answered. Group history is capped, so the
@@ -262,17 +295,21 @@ public enum TaskChatRouting {
         return recipients.isEmpty ? nextRecipients(members.map(\.id), members: members, excluding: []) : recipients
     }
 
-    /// A quoted agent reply takes precedence over mentions. Nil means the address is unavailable.
-    /// An empty result leaves the choice to the caller.
+    /// A quoted agent reply keeps the quoted agent and adds everyone the text mentions, so a reply
+    /// can pull in a second member without dropping the one it answers. Nil means an address is
+    /// unavailable. An empty result leaves the choice to the caller.
     public static func addressedRecipients(in text: String, members: [TaskChatMember], reservedHandles: Set<String> = [],
                                            replyingTo agentID: UUID? = nil) -> [UUID]? {
-        if let agentID {
-            return members.contains(where: { $0.id == agentID }) ? [agentID] : nil
-        }
         let mentions = mentions(in: text, members: members, reservedHandles: reservedHandles)
-        let recipients = mentions.compactMap(\.id)
-        guard recipients.count == mentions.count else { return nil }
-        return nextRecipients(recipients, members: members, excluding: [])
+        let mentioned = mentions.compactMap(\.id)
+        guard let agentID else {
+            guard mentioned.count == mentions.count else { return nil }
+            return nextRecipients(mentioned, members: members, excluding: [])
+        }
+        guard members.contains(where: { $0.id == agentID }) else { return nil }
+        // A quoted reply already has a destination, so an @handle that no longer resolves is left
+        // as prose rather than blocking the send.
+        return nextRecipients([agentID] + mentioned, members: members, excluding: [])
     }
 
     public static func mentionRanges(in text: String, members: [TaskChatMember],

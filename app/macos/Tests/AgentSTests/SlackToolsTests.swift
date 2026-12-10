@@ -8,7 +8,9 @@ struct SlackToolsTests {
     @Test func slackCallsFromAnEndedTurnAreRejectedBeforeAnyApproval() async {
         let session = AgentSession(config: AgentConfig(name: "Synthetic", privacy: .thisMac, harness: .claudeCode,
                                                         provider: .claudeAccount, ollamaModel: "", openRouterModel: ""))
-        let runtime = SlackRuntime(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let runtime = SlackRuntime(directory: directory.appendingPathComponent("Slack"),
+                                   actionItems: ActionItems(file: directory.appendingPathComponent("action-items.json")))
         let result = await session.runSlackTool(SlackTool.send, arguments: ["channel": "C123", "text": "Example"],
                                                 turn: "ended", runtime: runtime)
         #expect(!result.success)

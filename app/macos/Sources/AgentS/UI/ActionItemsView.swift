@@ -29,7 +29,9 @@ struct ActionItemsView: View {
                 let current = queue.items.filter { $0.state != .dismissed }
                 let approvals = showsAgentApprovals ? agent.pendingActionItems : []
                 if current.isEmpty, approvals.isEmpty {
-                    Text("No action items yet. Add a Slack message from Context or ask an agent to find follow-ups.")
+                    Text(slack.followed.isEmpty
+                         ? "Follow Slack channels in Context to find requests automatically."
+                         : "Requests directed to you will appear here as your followed Slack channels sync.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
 
@@ -270,7 +272,7 @@ private struct ActionReviewSheet: View {
     @State private var gmailBody: String
     @State private var gmailRecipient = ""
     @State private var gmailSender = ""
-    @State private var footnote = false
+    @AppStorage(SlackDraftFooter.preferenceKey) private var footnote = SlackDraftFooter.includesByDefault
     @State private var error: String?
 
     init(item: ActionItem, queue: ActionItems, slack: SlackRuntime, agent: AgentSession, close: @escaping () -> Void) {
@@ -288,7 +290,7 @@ private struct ActionReviewSheet: View {
     private var destination: (SlackRuntime.Connection, SlackChannel)? {
         item.slackThread.flatMap { slack.destination(for: $0) }
     }
-    private var outgoingText: String { footnote ? text + "\n\nSent via Agent S" : text }
+    private var outgoingText: String { SlackDraftFooter.compose(text, includeFooter: footnote) }
     private var canApprove: Bool {
         let body = gmailReply ? gmailBody : text
         guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }

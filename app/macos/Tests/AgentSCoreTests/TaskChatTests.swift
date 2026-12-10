@@ -107,14 +107,22 @@ struct TaskChatTests {
         #expect(TaskChatReply.promptContext(for: message, in: room).isEmpty)
     }
 
-    @Test func quotedAgentIsTheOnlyRecipient() {
+    @Test func aQuotedReplyReachesTheQuotedAgentAndAnyoneItNames() {
         let answer = TaskChatMessage(author: .bot(id: analyst, name: "Data Analyst · Clone 2",
                                                   avatarColor: nil, avatarImage: nil), text: "Analysis complete")
 
-        for text in ["Why?", "", "Continue", "Compare this with @reviewer's findings", "@removed-agent"] {
+        // A reply that names nobody still answers only the quoted agent. An @handle that no longer
+        // resolves is prose here, because the reply already has a destination.
+        for text in ["Why?", "", "Continue", "@removed-agent"] {
             #expect(TaskChatRouting.addressedRecipients(in: text, members: roster,
                                                         replyingTo: answer.agentAuthorID) == [analyst])
         }
+        // A mention written beside the quote is asked too, with the quoted agent first.
+        #expect(TaskChatRouting.addressedRecipients(in: "@reviewer: check this", members: roster,
+                                                    replyingTo: answer.agentAuthorID) == [analyst, reviewer])
+        #expect(TaskChatRouting.addressedRecipients(in: "Compare this with @reviewer's findings", members: roster,
+                                                    replyingTo: answer.agentAuthorID) == [analyst, reviewer])
+        // The quoted agent must still be in the group, whatever the text says.
         #expect(TaskChatRouting.addressedRecipients(in: "@reviewer", members: roster.filter { $0.id != analyst },
                                                     replyingTo: answer.agentAuthorID) == nil)
         let ownMessage = TaskChatMessage(author: .user, text: "Any updates?")
@@ -159,6 +167,34 @@ struct TaskChatTests {
         #expect(preview.count <= 41)
         #expect(preview.hasSuffix("…"))
         #expect(TaskChatReply.preview(of: images) == "screen.png")
+    }
+
+    @Test func quoteBodyKeepsEveryLineForTheReplyCard() {
+        let text = "Ang · @deepseek-zdr I don't know who's who?\n\nAlso the link is not clickable."
+        let message = TaskChatMessage(author: .user, text: text)
+
+        #expect(TaskChatReply.quoteBody(of: message) == text)
+        // The one-line banner preview still flattens the same text.
+        #expect(!TaskChatReply.preview(of: message).contains("\n"))
+    }
+
+    @Test func quoteBodyShortensOnlyPastItsLimit() {
+        let long = TaskChatMessage(author: .user, text: String(repeating: "y", count: 700))
+        let short = TaskChatMessage(author: .user, text: String(repeating: "y", count: 500))
+        let body = TaskChatReply.quoteBody(of: long, limit: 40)
+
+        #expect(body.count == 41)
+        #expect(body.hasSuffix("…"))
+        #expect(TaskChatReply.quoteBody(of: short) == short.text)
+    }
+
+    @Test func quoteBodyFallsBackToAttachmentsAndHidesDraftSource() {
+        let images = TaskChatMessage(author: .user, text: "", attachmentNames: ["screen.png", "log.txt"])
+        let mixed = TaskChatMessage(author: .bot(id: lead, name: "Lead", avatarColor: nil, avatarImage: nil),
+                                    text: "Here is my reply.\n\n```openui\nroot = EmailDraft(\"a@b.c\", \"Hi\", \"Body\")\n```")
+
+        #expect(TaskChatReply.quoteBody(of: images) == "screen.png, log.txt")
+        #expect(TaskChatReply.quoteBody(of: mixed) == "Here is my reply.")
     }
 
     @Test func promptNamesTheMessageTheUserRepliedTo() {

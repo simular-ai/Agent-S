@@ -131,17 +131,27 @@ struct TaskChatRoom: Identifiable, Codable {
         return sandboxAutoApproves == otherComputersAutoApprove ? sandboxAutoApproves : nil
     }
 
-    /// An empty list means the group will choose a responder.
-    func addressedRecipients(in text: String, hasAttachments: Bool = false, replyingTo target: TaskChatMessage? = nil) -> [UUID]? {
-        let agentID = quotedRecipient(in: text, replyingTo: target)
+    /// An empty list means the group will choose a responder. `chosenReply` is the member the
+    /// person picked in the composer, which lets a reply keep its quote and answer someone else.
+    func addressedRecipients(in text: String, hasAttachments: Bool = false, replyingTo target: TaskChatMessage? = nil,
+                             chosenReply: UUID? = nil) -> [UUID]? {
+        let agentID = chosenReply.map { id in
+            members.contains { $0.id == id } ? id : nil
+        } ?? quotedRecipient(in: text, replyingTo: target)
         let offers = continuationOffers(for: text, hasAttachments: hasAttachments, replyingToAgent: agentID != nil)
         if !offers.isEmpty { return offers.map(\.id) }
         return TaskChatRouting.addressedRecipients(in: text, members: members, reservedHandles: reservedHandles,
                                                    replyingTo: agentID)
     }
 
-    func quotedRecipient(in text: String, replyingTo target: TaskChatMessage?) -> UUID? {
-        guard let id = target?.agentAuthorID,
+    /// Whether the text's @handles leave a half-typed mention, which must finish before sending.
+    func unfinishedMention(in text: String) -> Bool {
+        TaskChatRouting.addressedRecipients(in: text, members: members, reservedHandles: reservedHandles)?.isEmpty != false
+    }
+
+    /// The member a reply answers: the one the person picked, else the quoted message's author.
+    func quotedRecipient(in text: String, replyingTo target: TaskChatMessage?, chosen: UUID? = nil) -> UUID? {
+        guard let id = chosen ?? target?.agentAuthorID,
               !TaskChatResponder.requestsFreshPass(text, quote: target) else { return nil }
         return id
     }
@@ -350,6 +360,7 @@ final class TaskChats: ObservableObject {
     /// replies on the same computer share one copy; the second waits instead of writing a duplicate.
     private var stagingInFlight: [String: UUID] = [:]
     @Published private(set) var recognizingTasksIn: Set<UUID> = []
+    private var summarizedTaskHistoryIn: Set<UUID> = []
 
     init(files: GuestFiles) {
         self.files = files
@@ -415,6 +426,7 @@ final class TaskChats: ObservableObject {
         waitingReasons.removeValue(forKey: id)
         nextCloneNumber.removeValue(forKey: id)
         recognizingTasksIn.remove(id)
+        summarizedTaskHistoryIn.remove(id)
         // Include requests whose delivery is still being confirmed.
         cancelQueued { $0.taskID == id }
         for run in activeRuns(for: id) { stopRun(run.session) }
@@ -583,7 +595,8 @@ final class TaskChats: ObservableObject {
     }
 
     @discardableResult
-    func send(_ text: String, to id: UUID, attachmentURLs: [URL] = [], replyTo: UUID? = nil) -> Bool {
+    func send(_ text: String, to id: UUID, attachmentURLs: [URL] = [], replyTo: UUID? = nil,
+              replyRecipient: UUID? = nil) -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasAttachments = !attachmentURLs.isEmpty
         guard !text.isEmpty || hasAttachments, let index = rooms.firstIndex(where: { $0.id == id }) else { return false }
@@ -593,10 +606,13 @@ final class TaskChats: ObservableObject {
             sendErrors[id] = "The original message is no longer available. Cancel the reply to send a new message."
             return false
         }
+        // A chosen replier only applies while a message is quoted.
+        let chosen = target == nil ? nil : replyRecipient
         let freshPass = TaskChatResponder.requestsFreshPass(text, quote: target)
-        let isAgentReply = room.quotedRecipient(in: text, replyingTo: target) != nil
+        let isAgentReply = room.quotedRecipient(in: text, replyingTo: target, chosen: chosen) != nil
         let offers = room.continuationOffers(for: text, hasAttachments: hasAttachments, replyingToAgent: isAgentReply)
-        guard let recipients = room.addressedRecipients(in: text, hasAttachments: hasAttachments, replyingTo: target) else {
+        guard let recipients = room.addressedRecipients(in: text, hasAttachments: hasAttachments, replyingTo: target,
+                                                        chosenReply: chosen) else {
             sendErrors[id] = isAgentReply ? "The agent you’re replying to is no longer in this group."
                 : "Choose a group member for each @mention."
             return false
@@ -2002,8 +2018,20 @@ extension TaskChats {
 
     private func recognizeTasks(in roomID: UUID) async {
         defer { recognizingTasksIn.remove(roomID) }
-        while let room = rooms.first(where: { $0.id == roomID }),
-              let position = room.messages.firstIndex(where: { $0.author == .user && room.taskIndex?.decisions[$0.id] == nil }) {
+        while let room = rooms.first(where: { $0.id == roomID }) {
+            guard let position = room.messages.firstIndex(where: {
+                $0.author == .user && room.taskIndex?.decisions[$0.id] == nil
+            }) else {
+                guard let index = room.taskIndex, summarizedTaskHistoryIn.insert(roomID).inserted else { return }
+                let summaries = await summarizeSavedChatTasks(in: room.messages, index: index)
+                guard var latest = rooms.first(where: { $0.id == roomID })?.taskIndex else { return }
+                var changed = false
+                for (task, result) in summaries where latest.applySummary(result, to: task) {
+                    changed = true
+                }
+                if changed, !editTaskIndex(in: roomID, { $0 = latest }) { return }
+                continue
+            }
             let requestID = room.messages[position].id
             let result = await recognizeChatTask(at: position, in: room.messages,
                                                  index: room.taskIndex ?? GroupChatTaskIndex())
@@ -2065,12 +2093,12 @@ extension TaskChats {
         return persist(updated)
     }
 
-    func activeTaskMembers(_ taskID: UUID, in room: TaskChatRoom) -> [String] {
+    func activeTaskRuns(_ taskID: UUID, in room: TaskChatRoom) -> [TaskChatRun] {
         guard let index = room.taskIndex else { return [] }
-        return Set(running.compactMap { current in
+        return running.compactMap { current in
             current.request.taskID == room.id && index.taskID(forRequest: current.request.rootID) == taskID
-                ? current.run.displayName : nil
-        }).sorted()
+                ? current.run : nil
+        }
     }
 
     func taskFileURL(_ url: URL, from message: TaskChatMessage, in room: TaskChatRoom) -> URL? {

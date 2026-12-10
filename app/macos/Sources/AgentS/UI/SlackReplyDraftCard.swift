@@ -22,6 +22,7 @@ private struct SlackReplyDraftEditor: View {
     let messageID: String
     @AppStorage private var editedText: String?
     @AppStorage private var sentTimestamp: String?
+    @AppStorage(SlackDraftFooter.preferenceKey) private var includesFooter = SlackDraftFooter.includesByDefault
     @State private var original: SlackMessage?
     @State private var isSending = false
     @State private var error: String?
@@ -58,13 +59,17 @@ private struct SlackReplyDraftEditor: View {
                     .foregroundStyle(.secondary)
             }
         } actions: {
+            if !sent {
+                Toggle("Add Agent S footer", isOn: $includesFooter)
+                    .help(Text(verbatim: SlackDraftFooter.defaultText))
+            }
             Spacer()
             if sent {
                 Label("Sent", systemImage: "checkmark.circle")
                     .foregroundStyle(.secondary)
             } else {
                 Button(isSending ? "Sending…" : "Send") {
-                    let body = text.wrappedValue
+                    let body = SlackDraftFooter.compose(text.wrappedValue, includeFooter: includesFooter)
                     isSending = true
                     error = nil
                     Task {
@@ -74,7 +79,7 @@ private struct SlackReplyDraftEditor: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(channel == nil || original == nil || isSending || text.wrappedValue.utf16.count > 4_000
+                .disabled(channel == nil || original == nil || isSending || outgoing.utf16.count > 4_000
                           || text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         } status: {
@@ -83,11 +88,16 @@ private struct SlackReplyDraftEditor: View {
             } else if !sent, channel != nil, original == nil {
                 Text("The original Slack message is unavailable.")
                     .font(.caption).foregroundStyle(.secondary)
-            } else if !sent, text.wrappedValue.utf16.count > 4_000 {
+            } else if !sent, outgoing.utf16.count > 4_000 {
                 Text("Slack replies can contain up to 4,000 characters.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
         .task(id: channel != nil) { original = await runtime.draftSource(draft) }
+    }
+
+    /// Exactly what gets posted, footer included, so the 4,000-character limit is checked on the real payload.
+    private var outgoing: String {
+        SlackDraftFooter.compose(editedText ?? draft.body, includeFooter: includesFooter)
     }
 }

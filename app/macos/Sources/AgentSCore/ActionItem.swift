@@ -74,6 +74,17 @@ public struct ActionItem: Codable, Equatable, Identifiable, Sendable {
         self.slackThread = slackThread
     }
 
+    public init?(slackMessage message: SlackMessage, identity: SlackIdentity, title: String) {
+        guard let workspace = identity.teamID,
+              let url = Self.slackURL(workspace: workspace, channel: message.channel,
+                                      timestamp: message.ts, thread: message.threadTS),
+              let source = Source(author: message.author ?? message.user ?? "Slack sender",
+                                  quote: message.text, url: url) else { return nil }
+        let thread = SlackThread(workspace: workspace, user: identity.userID,
+                                 channel: message.channel, thread: message.threadTS ?? message.ts)
+        self.init(title: title, proposedAction: "", sources: [source], slackThread: thread)
+    }
+
     public static func slackURL(workspace: String, channel: String, timestamp: String,
                                 thread: String? = nil) -> URL? {
         let ids = [workspace, channel]

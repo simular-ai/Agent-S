@@ -39,6 +39,7 @@ public actor SlackInbox {
     private var trackedChannels: [String: Tracked] = [:]
     private var index: [String: [SlackMessage]] = [:]
     private var seen = Set<String>()
+    private var names: [String: String] = [:]
     private var loaded = false
 
     public init(directory: URL, retention: TimeInterval = 30 * 24 * 60 * 60, cap: Int = 5_000) {
@@ -49,6 +50,7 @@ public actor SlackInbox {
 
     public nonisolated var transcriptURL: URL { directory.appendingPathComponent("slack-messages.jsonl") }
     public nonisolated var channelsURL: URL { directory.appendingPathComponent("slack-channels.json") }
+    public nonisolated var peopleURL: URL { directory.appendingPathComponent("slack-people.json") }
 
     // MARK: reading what is stored
 
@@ -59,6 +61,10 @@ public actor SlackInbox {
         if FileManager.default.fileExists(atPath: channelsURL.path) {
             let stored = try JSONDecoder().decode([Tracked].self, from: Data(contentsOf: channelsURL))
             trackedChannels = Dictionary(stored.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        }
+        if FileManager.default.fileExists(atPath: peopleURL.path) {
+            let stored = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: peopleURL))
+            names = stored
         }
         if FileManager.default.fileExists(atPath: transcriptURL.path) {
             let text = try String(contentsOf: transcriptURL, encoding: .utf8)
@@ -101,6 +107,14 @@ public actor SlackInbox {
         return Array(all.sorted(by: SlackMessage.before).suffix(max(0, limit)))
     }
 
+    public func actionItemSuggestions(as identity: SlackIdentity, excluding channels: Set<String>) -> [ActionItem] {
+        recent(excluding: channels, limit: cap).reversed().compactMap { message in
+            guard !Task.isCancelled,
+                  let title = SlackActionItems.title(for: message, addressedTo: identity.userID) else { return nil }
+            return ActionItem(slackMessage: message, identity: identity, title: title)
+        }
+    }
+
     public func message(channel: String, ts: String) -> SlackMessage? {
         try? load()
         return index[channel]?.first { $0.ts == ts }
@@ -123,6 +137,36 @@ public actor SlackInbox {
         }
     }
 
+    // MARK: who is who
+
+    /// Keeps the workspace's user ID → name lookup, so a card shows `Ana` where Slack stores
+    /// `U09Q41419DY`. Merged, not replaced: people who left stop appearing in `users.list` but
+    /// their old messages still need a name.
+    public func recordNames(_ incoming: [String: String]) throws {
+        try load()
+        guard incoming.contains(where: { names[$0.key] != $0.value }) else { return }
+        names.merge(incoming) { _, new in new }
+        try saveNames()
+    }
+
+    public func knownNames() -> [String: String] {
+        try? load()
+        return names
+    }
+
+    public func name(for user: String) -> String? {
+        try? load()
+        return names[user]
+    }
+
+    private func saveNames() throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(names).write(to: peopleURL, options: .atomic)
+    }
+
     public func cursor(for channel: String) -> String? {
         try? load()
         return trackedChannels[channel]?.lastTS
@@ -137,33 +181,49 @@ public actor SlackInbox {
 
     @discardableResult
     public func track(_ channel: SlackChannel) throws -> Tracked {
+        try track([channel])[0]
+    }
+
+    @discardableResult
+    public func track(_ channels: [SlackChannel]) throws -> [Tracked] {
         try load()
-        let previous = trackedChannels[channel.id]
-        var entry = previous ?? Tracked(id: channel.id, name: channel.name,
-                                                           isPrivate: channel.isPrivate)
-        entry.name = channel.name
-        entry.isPrivate = channel.isPrivate
-        trackedChannels[channel.id] = entry
+        guard !channels.isEmpty else { return [] }
+        let previous = trackedChannels
+        let entries = channels.map { channel in
+            Tracked(id: channel.id, name: channel.name, isPrivate: channel.isPrivate,
+                    lastTS: previous[channel.id]?.lastTS)
+        }
+        for entry in entries {
+            trackedChannels[entry.id] = entry
+        }
         do { try saveChannels() }
         catch {
-            trackedChannels[channel.id] = previous
+            trackedChannels = previous
             throw error
         }
-        return entry
+        return entries
     }
 
     public func untrack(_ channel: String) throws {
+        try untrack([channel])
+    }
+
+    public func untrack(_ channels: Set<String>) throws {
         try load()
-        guard trackedChannels[channel] != nil else { return }
-        let kept = index.filter { $0.key != channel }
+        let removed = channels.intersection(trackedChannels.keys)
+        guard !removed.isEmpty else { return }
+        let kept = index.filter { !removed.contains($0.key) }
         try rewriteTranscript(kept.values.flatMap { $0 })
-        for message in index.removeValue(forKey: channel) ?? [] {
-            seen.remove("\(message.channel)|\(message.ts)")
+        let previous = trackedChannels
+        for channel in removed {
+            for message in index.removeValue(forKey: channel) ?? [] {
+                seen.remove("\(message.channel)|\(message.ts)")
+            }
+            trackedChannels.removeValue(forKey: channel)
         }
-        let previous = trackedChannels.removeValue(forKey: channel)
         do { try saveChannels() }
         catch {
-            trackedChannels[channel] = previous
+            trackedChannels = previous
             throw error
         }
     }
@@ -244,6 +304,8 @@ public actor SlackInbox {
     public func clear() throws {
         try load()
         try rewriteTranscript([])
+        try? FileManager.default.removeItem(at: peopleURL)
+        names = [:]
         index = [:]
         seen = []
     }
@@ -281,7 +343,7 @@ public actor SlackInbox {
             lines.append(items.isEmpty ? "\(channel.label) (\(channel.id)) — nothing synced yet"
                                        : "\(channel.label) (\(channel.id))")
             for message in items {
-                lines.append("  \(Self.stamp(message.ts)) \(clamped(message.display))")
+                lines.append("  \(Self.stamp(message.ts)) \(clamped(display(message)))")
             }
         }
         let text = lines.joined(separator: "\n")
@@ -289,6 +351,15 @@ public actor SlackInbox {
             return String(text.prefix(maxCharacters)) + "\n… Use a channel ID to read one followed channel at a time."
         }
         return text
+    }
+
+    /// One digest line's worth of a message: the person's name when it is known, and the text
+    /// with Slack markup removed — a prompt should not carry `<@U123>` or `<url|label>`.
+    private func display(_ message: SlackMessage) -> String {
+        let who = message.user.flatMap { names[$0] } ?? message.author
+            ?? (message.isBot ? "bot" : "someone")
+        let said = SlackMarkup.plain(message.text, names: names).split(whereSeparator: \.isNewline).joined(separator: " ")
+        return "\(message.isReply ? "↳ " : "")\(who): \(said)"
     }
 
     /// `2025-01-06 14:02`, in UTC, so the same message always reads the same in a test.

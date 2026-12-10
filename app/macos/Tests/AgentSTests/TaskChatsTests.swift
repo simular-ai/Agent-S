@@ -8,6 +8,36 @@ struct TaskChatsTests {
     private let agent = AgentConfig(name: "Test agent", privacy: .thisMac, harness: .codex,
                                     provider: .codexAccount, ollamaModel: "", openRouterModel: "")
 
+    @Test func taskCardsTrackOnlyLiveRunsForTheirRequests() throws {
+        let roomID = UUID()
+        let peer = AgentConfig(name: "Peer agent", privacy: .thisMac, harness: .deepSeek,
+                               provider: .ollama, ollamaModel: "", openRouterModel: "")
+        let files = try makeFixture([roomID], peers: [peer])
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+        try #require(chats.send("@test-agent @peer-agent Review the notes", to: roomID))
+        let request = try #require(chats.rooms.first?.messages.last)
+        let task = try #require(chats.createTask(from: request, title: "Review notes", in: roomID))
+        let queuedRoom = try #require(chats.rooms.first)
+        #expect(chats.activeTaskRuns(task, in: queuedRoom).isEmpty)
+
+        chats.advance(agents: [AgentSession(config: agent), AgentSession(config: peer)]) { _, _, _ in .started }
+
+        try #require(chats.send("@test-agent Check the build", to: roomID))
+        let otherRequest = try #require(chats.rooms.first?.messages.last)
+        let otherTask = try #require(chats.createTask(from: otherRequest, title: "Check build", in: roomID))
+        let room = try #require(chats.rooms.first)
+        let runs = chats.activeTaskRuns(task, in: room)
+        #expect(Set(runs.map(\.member.handle)) == ["test-agent", "peer-agent"])
+        #expect(chats.activeTaskRuns(otherTask, in: room).isEmpty)
+
+        let finished = try #require(runs.first { $0.member.id == agent.id }?.session)
+        finished.onTurnEnded?(finished, true)
+        let updated = try #require(chats.rooms.first)
+        #expect(chats.activeTaskRuns(task, in: updated).map(\.member.handle) == ["peer-agent"])
+        #expect(chats.activeTaskRuns(otherTask, in: updated).isEmpty)
+    }
+
     @Test func deletingSelectedRoomClearsQueueAndPersistsRemainingRoom() throws {
         let deleted = UUID()
         let remaining = UUID()
@@ -889,6 +919,31 @@ struct TaskChatsTests {
             return .started
         }
         #expect(members == [peer.id])
+    }
+
+    @Test func aQuotedReplyCanBeHandedToAnotherMember() throws {
+        let roomID = UUID()
+        let peer = AgentConfig(name: "Review peer", privacy: .localVM, harness: .codex,
+                               provider: .openRouter, ollamaModel: "", openRouterModel: "")
+        let original = TaskChatMessage(author: .user, text: "Open a PR for the notes.")
+        let author = TaskChatMessage(
+            author: .bot(id: agent.id, name: "\(agent.name) · Clone 2", avatarColor: nil, avatarImage: nil),
+            text: "Opened https://github.com/example/project/pull/12", originalUserMessageID: original.id)
+        let files = try makeFixture([roomID], peers: [peer], messages: [original, author])
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+
+        // The quote stays, but the person picked another member to answer it.
+        try #require(chats.send("Please take this over", to: roomID, replyTo: author.id, replyRecipient: peer.id))
+
+        var started: [UUID] = []
+        chats.advance(agents: [AgentSession(config: agent), AgentSession(config: peer)]) { _, session, _ in
+            started.append(session.modelCredentialID)
+            return .started
+        }
+        #expect(started == [peer.id])
+        // The message still points at the quote, so the transcript shows what was answered.
+        #expect(chats.rooms.first?.messages.last?.replyToMessageID == author.id)
     }
 
     private func makeFixture(_ roomIDs: [UUID], peers: [AgentConfig] = [],
