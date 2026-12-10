@@ -24,6 +24,8 @@ struct ContextPanel: View {
     @State private var token = ""
     @State private var channelSearch = ""
     @State private var draftError = false
+    /// Which cards a long message has been opened in, keyed by channel and timestamp.
+    @State private var expanded = Set<String>()
     @State private var section: Section = .feed
 
     var body: some View {
@@ -263,6 +265,12 @@ struct ContextPanel: View {
         .disabled(runtime.isBusy)
     }
 
+    private func expandedBinding(_ key: String) -> Binding<Bool> {
+        Binding(get: { expanded.contains(key) }, set: { isOpen in
+            if isOpen { expanded.insert(key) } else { expanded.remove(key) }
+        })
+    }
+
     @ViewBuilder
     private func messageActions(_ item: ActionItem, message: SlackMessage) -> some View {
         if let identity = runtime.identity,
@@ -283,6 +291,11 @@ struct ContextPanel: View {
             Text("Last checked \(tick.at.formatted(date: .omitted, time: .shortened))")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            if runtime.namesUnavailable {
+                Text("This Slack token can’t read the workspace’s people, so cards show user IDs. Disconnect and connect again to show names.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             let failedChannels = tick.errors.keys.filter { runtime.followed.contains($0) }.sorted()
             if !failedChannels.isEmpty {
                 DisclosureGroup("Slack sync issues") {
@@ -303,13 +316,18 @@ struct ContextPanel: View {
         ForEach(Array(messages.enumerated()), id: \.offset) { _, message in
             if let item = runtime.actionItem(for: message), let source = item.sources.first {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(verbatim: source.author).font(.callout.weight(.semibold))
+                    HStack(spacing: 6) {
+                        SlackAuthorBadge(name: runtime.resolvedAuthor(source.author))
+                        Text(verbatim: runtime.resolvedAuthor(source.author))
+                            .font(.callout.weight(.semibold))
+                    }
                     if let channel = runtime.channels.first(where: { $0.id == message.channel }) {
                         Text(channel.label + " · " + Date(timeIntervalSince1970: SlackMessage.time(message.ts))
                             .formatted(date: .abbreviated, time: .shortened))
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    ActionItemQuote(text: source.quote)
+                    SlackMessageBody(text: source.quote, names: runtime.names,
+                                     expanded: expandedBinding("\(message.channel)|\(message.ts)"))
                     Link("Open in Slack", destination: source.url).font(.caption)
                     ViewThatFits(in: .horizontal) {
                         HStack { messageActions(item, message: message) }
@@ -328,5 +346,62 @@ struct ContextPanel: View {
         if let error = actionItems.error {
             Text(error).font(.caption).foregroundStyle(.red)
         }
+    }
+}
+
+/// A Slack message as the person wrote it: clickable links, real names for mentions, and a long
+/// message folded to six lines until it is asked for.
+private struct SlackMessageBody: View {
+    let text: String
+    let names: [String: String]
+    @Binding var expanded: Bool
+
+    private var isLong: Bool {
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).count
+        return lines > 6 || text.count > 420
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(SlackMarkup.attributed(text, names: names))
+                .font(.callout)
+                .textSelection(.enabled)
+                .lineLimit(expanded ? nil : 6)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityLabel("Message text")
+                .accessibilityValue(Text(verbatim: SlackMarkup.plain(text, names: names)))
+            if isLong {
+                Button(expanded ? "Show less" : "Show more") { expanded.toggle() }
+                    .buttonStyle(.link)
+                    .font(.caption)
+                    .accessibilityHint("Shows the rest of the message")
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.bubble, in: RoundedRectangle(cornerRadius: 6))
+        .overlay(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 1).fill(.secondary.opacity(0.5)).frame(width: 2)
+        }
+    }
+}
+
+/// Who wrote it, at a glance: the person's initials, so a card is not just another line of text.
+private struct SlackAuthorBadge: View {
+    let name: String
+
+    private var initials: String {
+        let letters = name.split(separator: " ").prefix(2).compactMap(\.first)
+        return letters.isEmpty ? "?" : String(letters).uppercased()
+    }
+
+    var body: some View {
+        Circle()
+            .fill(Theme.bubble)
+            .overlay { Circle().strokeBorder(Theme.hairline) }
+            .overlay { Text(verbatim: initials).font(.caption2.weight(.semibold)).foregroundStyle(.secondary) }
+            .frame(width: 22, height: 22)
+            .accessibilityHidden(true)
     }
 }

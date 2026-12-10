@@ -143,6 +143,30 @@ struct SlackAPITests {
     }
 }
 
+struct SlackUserLookupTests {
+    @Test func theClientPagesThroughUsersSoACardCanShowNames() async throws {
+        let scripted = ScriptedSlack()
+        await scripted.queue("users.list", """
+        {"ok": true, "members": [{"id": "U1", "name": "ana", "profile": {"display_name": "Ana"}}],
+         "response_metadata": {"next_cursor": "next"}}
+        """)
+        await scripted.queue("users.list", """
+        {"ok": true, "members": [{"id": "U2", "name": "bo", "profile": {"display_name": "Bo"}}]}
+        """)
+        let client = SlackClient(token: { "xoxp-test" }, transport: scripted)
+        let users = try await client.users()
+        #expect(users.map(\.label) == ["Ana", "Bo"])
+        #expect(await scripted.calls("users.list").map { $0.parameters["cursor"] } == [nil, "next"])
+    }
+
+    @Test func aTokenWithoutUsersReadSaysWhichScopeIsMissing() {
+        let reply = #"{"ok": false, "error": "missing_scope", "needed": "users:read", "provided": "channels:read,chat:write"}"#
+        #expect(throws: SlackAPIError(code: "missing_scope", missingUserScopes: ["users:read"])) {
+            try SlackAPI.users(from: Data(reply.utf8))
+        }
+    }
+}
+
 struct SlackInboxTests {
     @Test func theSameMessageIsStoredOnceAndMovesTheCursor() async throws {
         let inbox = temporaryInbox()

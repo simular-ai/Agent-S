@@ -25,6 +25,10 @@ final class SlackRuntime: ObservableObject {
 
     @Published private(set) var hasToken = SlackAccount.token.exists
     @Published private(set) var identity: SlackIdentity?
+    /// Slack user ID → the name a card shows, learned from `users.list`.
+    @Published private(set) var names: [String: String] = [:]
+    /// True when the saved token predates `users:read`, so cards fall back to raw IDs.
+    @Published private(set) var namesUnavailable = false
     @Published private(set) var channels: [SlackChannel] = []
     @Published private(set) var followed: Set<String> = []
     @Published private(set) var summary: SlackInbox.Summary?
@@ -37,6 +41,7 @@ final class SlackRuntime: ObservableObject {
     private var connection: Connection?
     private var routine: SlackRoutine?
     private var sendingDraftIDs = Set<String>()
+    private var fetchingNames = false
     private var started = false
     private var unavailableChannels = Set<String>()
 
@@ -102,6 +107,7 @@ final class SlackRuntime: ObservableObject {
             }
             self.routine = routine
             await publish(connection)
+            await refreshNames()
             await routine.start()
         } catch {
             self.error = "Couldn’t connect to Slack. \(Self.failure(error))"
@@ -118,6 +124,8 @@ final class SlackRuntime: ObservableObject {
         }
         connection = nil
         identity = nil
+        names = [:]
+        namesUnavailable = false
         hasToken = false
         channels = []
         unavailableChannels = []
@@ -159,6 +167,43 @@ final class SlackRuntime: ObservableObject {
         }
         await publish(connection)
         await routine?.start()
+    }
+
+    /// Slack stores an author as `U09Q41419DY`. A card, and a prompt, show the person's name.
+    func resolvedAuthor(_ author: String) -> String { names[author] ?? author }
+
+    func displayName(for message: SlackMessage) -> String {
+        if let user = message.user, let name = names[user] { return name }
+        return message.author ?? message.user ?? "Slack sender"
+    }
+
+    /// Asks `users.list` who is who. A token without `users:read` keeps syncing messages: the
+    /// cards show raw IDs and `namesUnavailable` says why.
+    func refreshNames() async {
+        guard let connection, !fetchingNames else { return }
+        fetchingNames = true
+        defer { fetchingNames = false }
+        do {
+            let people = try await connection.client.users()
+            try await connection.inbox.recordNames(SlackAPI.names(of: people))
+            guard self.connection === connection else { return }
+            names = await connection.inbox.knownNames()
+            namesUnavailable = false
+        } catch let error as SlackAPIError {
+            guard self.connection === connection else { return }
+            names = await connection.inbox.knownNames()
+            namesUnavailable = error.code == "missing_scope" || error.missingUserScopes.contains("users:read")
+        } catch {
+            names = await connection.inbox.knownNames()
+        }
+    }
+
+    /// A message can arrive from someone who was not in the workspace at connect time.
+    private func resolveMissingNames(_ connection: Connection) async {
+        guard !namesUnavailable, !fetchingNames else { return }
+        let unknown = await connection.inbox.recent(limit: 60).compactMap(\.user).filter { names[$0] == nil }
+        guard !unknown.isEmpty, self.connection === connection else { return }
+        await refreshNames()
     }
 
     func setFollowed(_ selection: [SlackChannel], to enabled: Bool) async {
@@ -204,8 +249,15 @@ final class SlackRuntime: ObservableObject {
     }
 
     func actionItem(for message: SlackMessage) -> ActionItem? {
-        guard let (connection, channel) = destination(channelID: message.channel) else { return nil }
-        return ActionItem(slackMessage: message, identity: connection.identity, title: "Reply in \(channel.label)")
+        guard let (connection, channel) = destination(channelID: message.channel),
+              let workspace = connection.identity.teamID,
+              let url = ActionItem.slackURL(workspace: workspace, channel: message.channel,
+                                            timestamp: message.ts, thread: message.threadTS),
+              let source = ActionItem.Source(author: displayName(for: message),
+                                             quote: message.text, url: url) else { return nil }
+        let thread = ActionItem.SlackThread(workspace: workspace, user: connection.identity.userID,
+                                           channel: channel.id, thread: message.threadTS ?? message.ts)
+        return ActionItem(title: "Reply in \(channel.label)", proposedAction: "", sources: [source], slackThread: thread)
     }
 
     func destination(for thread: ActionItem.SlackThread) -> (Connection, SlackChannel)? {
@@ -279,6 +331,7 @@ final class SlackRuntime: ObservableObject {
         let suggestions = await connection.inbox.actionItemSuggestions(as: connection.identity, excluding: unavailableChannels)
         guard self.connection === connection, !Task.isCancelled else { return }
         connection.scannedForActionItems = actionItems.addSlackSuggestions(suggestions)
+        await resolveMissingNames(connection)
     }
 
     private func publish(_ connection: Connection) async {

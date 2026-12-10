@@ -65,6 +65,23 @@ public struct SlackIdentity: Equatable, Sendable {
     }
 }
 
+/// One person in the workspace. Slack stores an author as `U09Q41419DY`; a card should show the
+/// name the person set, which is why this app asks `users.list` who is who.
+public struct SlackUser: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let name: String
+    public let displayName: String
+
+    public init(id: String, name: String, displayName: String) {
+        self.id = id
+        self.name = name
+        self.displayName = displayName
+    }
+
+    /// What a card and a prompt show: the display name when the person set one.
+    public var label: String { displayName.isEmpty ? name : displayName }
+}
+
 /// One message, already normalised: which channel it came from, when (Slack's `ts`, seconds since
 /// the epoch with a microsecond suffix), who, and what it says.
 public struct SlackMessage: Codable, Equatable, Sendable {
@@ -111,7 +128,7 @@ public enum SlackAPI {
     /// What the Slack app has to be allowed to do: read the channels the person is in and post as
     /// them. Nothing here reads channels they are not a member of.
     public static let userScopes = ["channels:read", "channels:history", "groups:read",
-                                    "groups:history", "chat:write"]
+                                    "groups:history", "chat:write", "users:read"]
 
     /// Slack's JSON envelope carries `ok` on every reply; the rest differs per method.
     public static func request(_ call: SlackRequest, token: String) -> URLRequest? {
@@ -191,6 +208,30 @@ public enum SlackAPI {
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
+    /// `users.list` members, dropping deleted accounts and anyone with no usable name.
+    public static func users(from data: Data) throws -> [SlackUser] {
+        try check(data)
+        struct Envelope: Decodable { let members: [RawUser] }
+        guard let raw = try? JSONDecoder().decode(Envelope.self, from: data).members else {
+            throw SlackAPIError(code: "malformed_response")
+        }
+        return raw.compactMap { user in
+            guard let id = user.id, user.deleted != true else { return nil }
+            let display = (user.profile?.display_name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let real = (user.profile?.real_name ?? user.real_name ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let handle = (user.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let label = [display, real, handle].first { !$0.isEmpty }
+            guard let label else { return nil }
+            return SlackUser(id: id, name: handle.isEmpty ? label : handle, displayName: label)
+        }
+    }
+
+    /// `users.list` as the lookup a card needs: Slack user ID to the name to show.
+    public static func names(of users: [SlackUser]) -> [String: String] {
+        Dictionary(users.map { ($0.id, $0.label) }, uniquingKeysWith: { first, _ in first })
+    }
+
     public static func nextCursor(from data: Data) -> String? {
         struct Envelope: Decodable {
             struct Metadata: Decodable { let next_cursor: String? }
@@ -237,6 +278,19 @@ public enum SlackAPI {
         let subtype: String?
         let thread_ts: String?
         let bot_id: String?
+    }
+
+    struct RawUser: Decodable {
+        struct Profile: Decodable {
+            let display_name: String?
+            let real_name: String?
+        }
+
+        let id: String?
+        let name: String?
+        let real_name: String?
+        let deleted: Bool?
+        let profile: Profile?
     }
 
     struct RawChannel: Decodable {
@@ -340,6 +394,24 @@ public actor SlackClient {
             cursor = next
         } while cursor != nil
         return found.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    /// The workspace's people, paging through `users.list`, so a card can show `Ana` where Slack
+    /// stores `U09Q41419DY`. Needs `users:read`; a token that lacks it still syncs messages.
+    public func users() async throws -> [SlackUser] {
+        var found: [SlackUser] = []
+        var cursor: String?
+        var cursors = Set<String>()
+        repeat {
+            var parameters = ["limit": "200"]
+            if let cursor { parameters["cursor"] = cursor }
+            let data = try await send(SlackRequest(method: "users.list", parameters: parameters))
+            found += try SlackAPI.users(from: data)
+            guard let next = SlackAPI.nextCursor(from: data) else { break }
+            guard cursors.insert(next).inserted else { throw SlackAPIError(code: "invalid_cursor") }
+            cursor = next
+        } while cursor != nil
+        return found
     }
 
     /// Messages newer than `oldest` (a `ts`), oldest first.
