@@ -67,3 +67,16 @@ harness that documents reading the file; everything else gets the facts in its p
 `--system-prompt` value out of `MacClaudeCommand.arguments(mcpConfig:)` — the arguments the turn is
 actually launched with. Not covered: a live model quoting the card, and Claude over SSH to a Box,
 which is unchanged and still gets no card.
+
+## 2026-12-09 — the atomic-write check reported a missing card
+
+**Symptom.** The macOS CI run failed with a missing `AGENTS.md` in the atomic-publication fixture.
+
+**Cause.** `WorkspaceCardTests.aCardIsNeverVisibleHalfWritten` stopped polling after ten seconds
+and read the destination without checking whether the writer had finished or returned an error.
+
+**Rule.** Observe the destination while the writer runs, await the write result before checking the
+final file, and let the test timeout bound the whole operation. Propagate any writer error.
+
+**Check.** `WorkspaceCardTests.aCardIsNeverVisibleHalfWritten` checks that any observed card is
+complete and that the published file contains the expected bytes.

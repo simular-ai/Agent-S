@@ -111,8 +111,7 @@ struct TaskChatTests {
         let answer = TaskChatMessage(author: .bot(id: analyst, name: "Data Analyst · Clone 2",
                                                   avatarColor: nil, avatarImage: nil), text: "Analysis complete")
 
-        // A reply that names nobody still answers only the quoted agent. An @handle that no longer
-        // resolves is prose here, because the reply already has a destination.
+        // A reply with no resolved mentions still answers only the quoted agent.
         for text in ["Why?", "", "Continue", "@removed-agent"] {
             #expect(TaskChatRouting.addressedRecipients(in: text, members: roster,
                                                         replyingTo: answer.agentAuthorID) == [analyst])
@@ -340,7 +339,7 @@ struct TaskChatTests {
         let edited = TaskChatRouting.members(for: [(analyst, "Analysis"), (reviewer, "Lead")],
                                              retaining: initial, reservedHandles: reserved)
         #expect(edited.map(\.handle) == ["analyst", "lead-2"])
-        #expect(TaskChatRouting.userRecipients(in: "@lead check this", members: edited, reservedHandles: reserved) == nil)
+        #expect(TaskChatRouting.addressedRecipients(in: "@lead check this", members: edited, reservedHandles: reserved) == [])
         #expect(TaskChatRouting.userRecipients(in: "@analyst check this", members: edited, reservedHandles: reserved) == [analyst])
         #expect(TaskChatRouting.userRecipients(in: "@lead-2 check this", members: edited, reservedHandles: reserved) == [reviewer])
     }
@@ -352,20 +351,23 @@ struct TaskChatTests {
         #expect(TaskChatRouting.userRecipients(in: "@lead,@reviewer", members: roster) == [lead, reviewer])
     }
 
-    @Test func distinguishesUnaddressedMessagesFromExplicitAndInvalidAddresses() {
+    @Test func addressesOnlyResolvedMentions() {
         #expect(TaskChatRouting.addressedRecipients(in: "Check `@lead` and test@example.test.", members: roster) == [])
+        #expect(TaskChatRouting.addressedRecipients(in: "Ask @unknown.", members: roster) == [])
         #expect(TaskChatRouting.addressedRecipients(in: "@reviewer and @Data Analyst and @reviewer", members: roster)
                 == [reviewer, analyst])
-        #expect(TaskChatRouting.addressedRecipients(in: "@reviewer and @unknown", members: roster) == nil)
+        let mixed = "@reviewer and @unknown"
+        #expect(TaskChatRouting.addressedRecipients(in: mixed, members: roster) == [reviewer])
+        #expect(TaskChatRouting.mentionRanges(in: mixed, members: roster).map { String(mixed[$0]) } == ["@reviewer"])
     }
 
-    @Test func refusesUnknownAndAmbiguousExplicitMentions() {
-        #expect(TaskChatRouting.userRecipients(in: "Ask @unknown.", members: roster) == nil)
-        #expect(TaskChatRouting.userRecipients(in: "Ask @lead and @unknown.", members: roster) == nil)
-        #expect(TaskChatRouting.userRecipients(in: "Ask @leader.", members: roster) == nil)
-        #expect(TaskChatRouting.userRecipients(in: "Ask @lead-other.", members: roster) == nil)
+    @Test func leavesUnknownAndAmbiguousMentionsAsProse() {
+        #expect(TaskChatRouting.userRecipients(in: "Ask @unknown.", members: roster) == [lead, analyst, reviewer])
+        #expect(TaskChatRouting.userRecipients(in: "Ask @lead and @unknown.", members: roster) == [lead])
+        #expect(TaskChatRouting.addressedRecipients(in: "Ask @leader.", members: roster) == [])
+        #expect(TaskChatRouting.addressedRecipients(in: "Ask @lead-other.", members: roster) == [])
         let duplicates = TaskChatRouting.members(for: [(lead, "Review Team"), (reviewer, "Review Team")])
-        #expect(TaskChatRouting.userRecipients(in: "Ask @Review Team.", members: duplicates) == nil)
+        #expect(TaskChatRouting.addressedRecipients(in: "Ask @Review Team.", members: duplicates) == [])
         #expect(TaskChatRouting.userRecipients(in: "Ask @review-team-2.", members: duplicates) == [reviewer])
     }
 
