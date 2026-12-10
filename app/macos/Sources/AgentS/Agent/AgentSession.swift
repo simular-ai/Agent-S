@@ -219,6 +219,7 @@ final class AgentSession: ObservableObject, Identifiable {
     /// How many saved task titles this chat had recovered from their own requests on load.
     private(set) var retitledLegacyTasks = 0
     @Published private(set) var isRecognizingIndividualTasks = false
+    private var summarizedTaskHistory = false
     @Published private(set) var isRunning = false
     @Published private(set) var canSteer = false
     @Published private(set) var steeringFollowUpID: UUID?
@@ -2215,6 +2216,7 @@ final class AgentSession: ObservableObject, Identifiable {
             }
         }
         handoffConversationID = UUID()
+        summarizedTaskHistory = false
         memorySessions = [:]
         activeTurnItemID = nil
         stop()
@@ -2439,11 +2441,24 @@ extension AgentSession {
 
     private func recognizeIndividualTasks() async {
         defer { isRecognizingIndividualTasks = false }
-        while let item = items.first(where: {
-            $0.kind == .user && $0.isSteering != true
-                && individualTaskIndex.decisions[IndividualTaskTranscript.messageID(for: $0.id)] == nil
-        }) {
+        while true {
             let conversation = handoffConversationID
+            guard let item = items.first(where: {
+                $0.kind == .user && $0.isSteering != true
+                    && individualTaskIndex.decisions[IndividualTaskTranscript.messageID(for: $0.id)] == nil
+            }) else {
+                guard !summarizedTaskHistory else { return }
+                summarizedTaskHistory = true
+                let summaries = await summarizeSavedChatTasks(in: IndividualTaskTranscript(self).messages,
+                    index: individualTaskIndex)
+                guard conversation == handoffConversationID else { continue }
+                var changed = false
+                for (task, result) in summaries where individualTaskIndex.applySummary(result, to: task) {
+                    changed = true
+                }
+                if changed { onChange?() }
+                continue
+            }
             let requestID = IndividualTaskTranscript.messageID(for: item.id)
             let transcript = IndividualTaskTranscript(self).messages
             guard let position = transcript.firstIndex(where: { $0.id == requestID }) else { return }

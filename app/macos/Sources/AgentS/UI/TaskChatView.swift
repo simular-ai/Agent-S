@@ -1358,13 +1358,7 @@ private struct TaskChatLiveRun: View {
 
     var body: some View {
         let approvals = session.pendingActionItems
-        let status = if session.isStopping {
-            String(localized: "Stopping…")
-        } else if !approvals.isEmpty {
-            String(localized: "Needs approval")
-        } else {
-            TaskChatLiveStatus.status(in: session.items, isRunning: session.isRunning)
-        }
+        let status = TaskChatLiveStatus.status(for: session, needsApproval: !approvals.isEmpty)
         let avatar = AgentAvatar(config: session.config, size: TaskChatMessageLayout.avatarSize)
         TaskChatAgentRow(avatar: avatar) {
             content(approvals: approvals, status: status)

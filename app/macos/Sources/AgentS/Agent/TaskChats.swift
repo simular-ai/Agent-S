@@ -360,6 +360,7 @@ final class TaskChats: ObservableObject {
     /// replies on the same computer share one copy; the second waits instead of writing a duplicate.
     private var stagingInFlight: [String: UUID] = [:]
     @Published private(set) var recognizingTasksIn: Set<UUID> = []
+    private var summarizedTaskHistoryIn: Set<UUID> = []
 
     init(files: GuestFiles) {
         self.files = files
@@ -425,6 +426,7 @@ final class TaskChats: ObservableObject {
         waitingReasons.removeValue(forKey: id)
         nextCloneNumber.removeValue(forKey: id)
         recognizingTasksIn.remove(id)
+        summarizedTaskHistoryIn.remove(id)
         // Include requests whose delivery is still being confirmed.
         cancelQueued { $0.taskID == id }
         for run in activeRuns(for: id) { stopRun(run.session) }
@@ -2016,8 +2018,20 @@ extension TaskChats {
 
     private func recognizeTasks(in roomID: UUID) async {
         defer { recognizingTasksIn.remove(roomID) }
-        while let room = rooms.first(where: { $0.id == roomID }),
-              let position = room.messages.firstIndex(where: { $0.author == .user && room.taskIndex?.decisions[$0.id] == nil }) {
+        while let room = rooms.first(where: { $0.id == roomID }) {
+            guard let position = room.messages.firstIndex(where: {
+                $0.author == .user && room.taskIndex?.decisions[$0.id] == nil
+            }) else {
+                guard let index = room.taskIndex, summarizedTaskHistoryIn.insert(roomID).inserted else { return }
+                let summaries = await summarizeSavedChatTasks(in: room.messages, index: index)
+                guard var latest = rooms.first(where: { $0.id == roomID })?.taskIndex else { return }
+                var changed = false
+                for (task, result) in summaries where latest.applySummary(result, to: task) {
+                    changed = true
+                }
+                if changed, !editTaskIndex(in: roomID, { $0 = latest }) { return }
+                continue
+            }
             let requestID = room.messages[position].id
             let result = await recognizeChatTask(at: position, in: room.messages,
                                                  index: room.taskIndex ?? GroupChatTaskIndex())
@@ -2079,12 +2093,12 @@ extension TaskChats {
         return persist(updated)
     }
 
-    func activeTaskMembers(_ taskID: UUID, in room: TaskChatRoom) -> [String] {
+    func activeTaskRuns(_ taskID: UUID, in room: TaskChatRoom) -> [TaskChatRun] {
         guard let index = room.taskIndex else { return [] }
-        return Set(running.compactMap { current in
+        return running.compactMap { current in
             current.request.taskID == room.id && index.taskID(forRequest: current.request.rootID) == taskID
-                ? current.run.displayName : nil
-        }).sorted()
+                ? current.run : nil
+        }
     }
 
     func taskFileURL(_ url: URL, from message: TaskChatMessage, in room: TaskChatRoom) -> URL? {

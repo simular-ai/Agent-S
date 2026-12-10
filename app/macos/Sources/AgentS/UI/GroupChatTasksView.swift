@@ -28,7 +28,13 @@ struct GroupChatTasksSidebar: View {
             moveToTask: { taskChats.moveToTask($0, message: $1, in: room.id) },
             updateTask: { taskChats.updateTask($0, in: room.id, title: $1, status: $2) },
             taskStatus: { taskChats.taskStatus($0, in: room) },
-            activeMembers: { taskChats.activeTaskMembers($0, in: room) },
+            activeWorkers: { taskID in
+                taskChats.activeTaskRuns(taskID, in: room).map { run in
+                    let handle = "@\(run.member.handle)"
+                    let label = run.cloneNumber.map { "\(handle) · Clone \($0)" } ?? handle
+                    return ChatTaskWorker(session: run.session, name: run.displayName, label: label)
+                }
+            },
             mentionFormatting: room.mentionFormatting,
             attachmentURL: { taskChats.savedAttachment(for: $0, at: $1, in: room.id) },
             fileURL: { taskChats.taskFileURL($0, from: $1, in: room) })
@@ -50,7 +56,7 @@ struct ChatTasksView: View {
     let moveToTask: (UUID?, TaskChatMessage) -> Void
     let updateTask: (UUID, String?, GroupChatTask.Status?) -> Bool
     let taskStatus: (GroupChatTask) -> GroupChatTask.Status
-    let activeMembers: (UUID) -> [String]
+    let activeWorkers: (UUID) -> [ChatTaskWorker]
     let mentionFormatting: ChatMentionFormatting?
     let attachmentURL: (TaskChatMessage, Int) -> URL?
     let fileURL: (URL, TaskChatMessage) -> URL?
@@ -87,7 +93,7 @@ struct ChatTasksView: View {
     }
 
     private var taskList: some View {
-        let (tasks, unreadTasks) = taskListContents
+        let (tasks, unreadTasks, previews) = taskListContents
         return VStack(spacing: 0) {
             HStack {
                 TextField("Search tasks", text: $query)
@@ -121,7 +127,7 @@ struct ChatTasksView: View {
                             .frame(maxWidth: .infinity)
                     }
                     ForEach(tasks) { task in
-                        taskRow(task, isUnread: unreadTasks.contains(task.id))
+                        taskRow(task, isUnread: unreadTasks.contains(task.id), subtitle: task.summary ?? previews[task.id])
                     }
                 }
                 .padding(20)
@@ -131,15 +137,29 @@ struct ChatTasksView: View {
         }
     }
 
-    private var taskListContents: (tasks: [GroupChatTask], unread: Set<UUID>) {
+    private var taskListContents: (tasks: [GroupChatTask], unread: Set<UUID>, previews: [UUID: String]) {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
         var latest: [UUID: Int] = [:]
         var matches = Set<UUID>()
         var unread = Set<UUID>()
+        let tasksByID = Dictionary(index.tasks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var previewPositions: [UUID: Int] = [:]
+        var previews: [UUID: String] = [:]
         for (position, message) in self.messages.enumerated() {
             guard let taskID = index.taskID(for: message) else { continue }
             latest[taskID] = position
             if readReceipts.isUnread(message) { unread.insert(taskID) }
+            if let task = tasksByID[taskID], task.summary == nil,
+               message.author != .notice, message.isPartialReply != true {
+                let previousDate = previewPositions[taskID].flatMap { self.messages[$0].sentAt }
+                if (message.sentAt ?? .distantPast) >= (previousDate ?? .distantPast) {
+                    let preview = TaskChatReply.preview(of: message)
+                    if !preview.isEmpty, preview.caseInsensitiveCompare(task.title) != .orderedSame {
+                        previews[taskID] = preview
+                        previewPositions[taskID] = position
+                    }
+                }
+            }
             if !search.isEmpty, message.text.localizedCaseInsensitiveContains(search)
                 || (message.attachmentNames ?? []).contains(where: { $0.localizedCaseInsensitiveContains(search) }) {
                 matches.insert(taskID)
@@ -147,16 +167,17 @@ struct ChatTasksView: View {
         }
         let tasks = index.tasks.filter { task in
             (statusFilter == nil || statusFilter == taskStatus(task))
-                && (search.isEmpty || task.title.localizedCaseInsensitiveContains(search) || matches.contains(task.id))
+                && (search.isEmpty || task.title.localizedCaseInsensitiveContains(search)
+                    || task.summary?.localizedCaseInsensitiveContains(search) == true || matches.contains(task.id))
         }.sorted {
             let left = latest[$0.id, default: -1]
             let right = latest[$1.id, default: -1]
             return left == right ? $0.id.uuidString < $1.id.uuidString : left > right
         }
-        return (tasks, unread)
+        return (tasks, unread, previews)
     }
 
-    private func taskRow(_ task: GroupChatTask, isUnread: Bool) -> some View {
+    private func taskRow(_ task: GroupChatTask, isUnread: Bool, subtitle: String?) -> some View {
         let status = taskStatus(task)
         let shape = RoundedRectangle(cornerRadius: 9)
         return Button {
@@ -166,8 +187,20 @@ struct ChatTasksView: View {
                 SwiftUI.Image(systemName: status.symbol).foregroundStyle(status == .done ? Color.green : Color.accentColor)
                 Circle().fill(isUnread ? Color.accentColor : Color.clear).frame(width: 6, height: 6)
                     .accessibilityHidden(true)
-                SwiftUI.Text(verbatim: task.title).font(.callout.weight(isUnread ? .bold : .semibold))
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 3) {
+                    SwiftUI.Text(verbatim: task.title).font(.callout.weight(isUnread ? .bold : .semibold))
+                        .lineLimit(1)
+                        .help(task.title)
+                    if let subtitle {
+                        SwiftUI.Text(verbatim: subtitle).font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .help(subtitle)
+                    }
+                    ForEach(activeWorkers(task.id)) { worker in
+                        ChatTaskWorkerRow(worker: worker)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 SwiftUI.Text(status.label).font(.caption).foregroundStyle(.secondary)
                 SwiftUI.Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
             }
@@ -229,6 +262,10 @@ struct ChatTasksView: View {
                         .lineLimit(2).textSelection(.enabled)
                         .help(task.title)
                         .accessibilityAddTraits(.isHeader)
+                    if let summary = task.summary {
+                        SwiftUI.Text(verbatim: summary).font(.callout).foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
                 }
                 .padding(.horizontal, 20).padding(.vertical, 12)
                 Divider()
@@ -255,7 +292,7 @@ struct ChatTasksView: View {
             $0.agentAuthorID != nil && $0.isPartialReply != true
                 && !TaskChatReply.preview(of: $0).isEmpty
         }
-        let activeAgents = activeMembers(taskID)
+        let activeAgents = Set(activeWorkers(taskID).map(\.name)).sorted()
         var seenNames = Set(activeAgents)
         let agents = activeAgents + recentMessages.compactMap { message -> String? in
             guard case let .bot(_, name, _, _) = message.author, seenNames.insert(name).inserted else { return nil }
@@ -323,11 +360,8 @@ struct ChatTasksView: View {
                         }
                         .id(message.id)
                     }
-                    ForEach(activeMembers(taskID), id: \.self) { name in
-                        HStack {
-                            ProgressView().controlSize(.small)
-                            SwiftUI.Text("\(name) is working…").font(.caption).foregroundStyle(.secondary)
-                        }
+                    ForEach(activeWorkers(taskID)) { worker in
+                        ChatTaskWorkerRow(worker: worker)
                     }
                 }
                 .padding(18)
@@ -414,6 +448,49 @@ struct ChatTasksView: View {
 
     private func assetLabel(_ title: String, symbol: String) -> some View {
         Label { SwiftUI.Text(verbatim: title).lineLimit(2) } icon: { SwiftUI.Image(systemName: symbol) }
+    }
+}
+
+struct ChatTaskWorker: Identifiable {
+    let id: UUID
+    let session: AgentSession
+    let name: String
+    let label: String
+
+    @MainActor
+    init(session: AgentSession, name: String, label: String) {
+        id = session.id
+        self.session = session
+        self.name = name
+        self.label = label
+    }
+}
+
+private struct ChatTaskWorkerRow: View {
+    private let worker: ChatTaskWorker
+    @ObservedObject private var session: AgentSession
+
+    init(worker: ChatTaskWorker) {
+        self.worker = worker
+        session = worker.session
+    }
+
+    var body: some View {
+        let status = TaskChatLiveStatus.status(for: session, needsApproval: !session.pendingActionItems.isEmpty)
+        let identification = worker.name == worker.label ? worker.name : "\(worker.name) (\(worker.label))"
+        HStack(spacing: 5) {
+            AgentAvatar(config: session.config, size: 16)
+                .accessibilityHidden(true)
+            SwiftUI.Text(verbatim: worker.label)
+                .fontWeight(.medium)
+            SwiftUI.Text("·").foregroundStyle(.secondary).accessibilityHidden(true)
+            SwiftUI.Text(verbatim: status)
+                .foregroundStyle(.secondary)
+        }
+        .font(.caption)
+        .lineLimit(1)
+        .help("\(identification)\n\(status)")
+        .accessibilityElement(children: .combine)
     }
 }
 

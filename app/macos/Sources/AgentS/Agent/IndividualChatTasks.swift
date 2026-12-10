@@ -69,12 +69,31 @@ struct IndividualTaskTranscript {
 
 @concurrent
 func recognizeChatTask(at position: Int, in messages: [TaskChatMessage],
-                       index: GroupChatTaskIndex) async -> GroupChatTaskRecognition.Result {
+                       index: GroupChatTaskIndex, summarizingSavedTask: Bool = false) async -> GroupChatTaskRecognition.Result {
     let context = index.recognitionContext(at: position, in: messages)
     if let immediate = GroupChatTaskRecognition.immediateResult(for: context) { return immediate }
     if messages[position].text.allSatisfy(\.isWhitespace) { return .conversation }
-    let response = try? await HandoffDraftService.draft(instructions: GroupChatTaskRecognition.instructions,
+    let instructions = summarizingSavedTask
+        ? GroupChatTaskRecognition.savedTaskInstructions
+        : GroupChatTaskRecognition.instructions
+    let response = try? await HandoffDraftService.draft(instructions: instructions,
         prompt: GroupChatTaskRecognition.prompt(for: context), using: .onDevice)
-    return response.flatMap { GroupChatTaskRecognition.result(from: $0, in: context) }
-        ?? GroupChatTaskRecognition.fallback(for: context)
+    return response.flatMap {
+        GroupChatTaskRecognition.result(from: $0, in: context, summarizingSavedTask: summarizingSavedTask)
+    } ?? GroupChatTaskRecognition.fallback(for: context)
+}
+
+@concurrent
+func summarizeSavedChatTasks(in messages: [TaskChatMessage], index: GroupChatTaskIndex) async
+    -> [(GroupChatTask, GroupChatTaskRecognition.Result)] {
+    let requests = Dictionary(messages.enumerated().filter { $0.element.author == .user }
+        .map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+    var summaries: [(GroupChatTask, GroupChatTaskRecognition.Result)] = []
+    for task in index.tasks {
+        guard let position = requests[task.id], index.needsSummary(for: task, request: messages[position]) else { continue }
+        // The task is already indexed. Ask for its presentation without comparing against itself.
+        let result = await recognizeChatTask(at: position, in: messages, index: GroupChatTaskIndex(), summarizingSavedTask: true)
+        if case let .new(_, summary) = result, summary != nil { summaries.append((task, result)) }
+    }
+    return summaries
 }

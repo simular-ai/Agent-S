@@ -8,21 +8,51 @@ import FoundationModels
 private typealias Recognition = GroupChatTaskRecognition
 
 struct GroupChatTasksTests {
-    @Test func derivesTitlesFromRequestsAndIgnoresModelTitles() {
+    @Test func usesGeneratedPresentationAndFallsBackForMissingOrCopiedValues() {
         let context = Recognition.Context(message: "@codex-local add a dark mode toggle\nKeep the current default.",
                                           candidates: [clipboard])
         #expect(Recognition.immediateResult(for: context) == nil)
-        #expect(Recognition.result(from: copiedTitleResponse, in: context) == .new("add a dark mode toggle"))
-        #expect(Recognition.result(from: #"{"action":"new"}"#, in: context) == .new("add a dark mode toggle"))
+        let fallback: Recognition.Result = .new("add a dark mode toggle",
+            summary: "add a dark mode toggle Keep the current default.")
+        #expect(Recognition.result(from: copiedTitleResponse, in: context) == fallback)
+        #expect(Recognition.result(from: #"{"action":"new"}"#, in: context) == fallback)
+        let response = #"{"action":"new","title":"Add a dark mode toggle","summary":"Add a dark mode toggle while keeping the current default."}"#
+        let firstTask = Recognition.Context(message: context.message)
+        #expect(Recognition.immediateResult(for: firstTask) == nil)
+        #expect(Recognition.result(from: response, in: firstTask) ==
+            .new("Add a dark mode toggle", summary: "Add a dark mode toggle while keeping the current default."))
         #expect(!Recognition.instructions.contains(clipboard.title))
 
         let approval = Recognition.Context(message: "ok build it",
             history: ["User: Can we add a Tasks tab?", "Assistant: Add a Tasks tab with related conversations."],
             candidates: [clipboard], hasUntrackedProposal: true)
-        #expect(Recognition.result(from: copiedTitleResponse, in: approval) == .new("Can we add a Tasks tab?"))
+        #expect(Recognition.result(from: copiedTitleResponse, in: approval) == .new("add a Tasks tab", summary: "Can we add a Tasks tab?"))
     }
 
-    @Test(arguments: ["go or rust?", "done", "ok approve it", "it's merged"])
+    @Test func updatesLegacyPresentationWithoutChangingStatusOrOverwritingAnEditedTitle() throws {
+        let request = TaskChatMessage(author: .user, text: "Can you add a toggle? Keep the default.")
+        var index = GroupChatTaskIndex()
+        index.record(.new("Can you add a toggle? Keep the default."), for: request.id)
+        index.tasks[0].status = .done
+        let original = try #require(index.tasks.first)
+        #expect(index.needsSummary(for: original, request: request))
+        let response = #"{"title":"Add a toggle","summary":"Add a toggle and keep the current default."}"#
+        let context = Recognition.Context(message: request.text)
+        let presentation = try #require(Recognition.result(from: response, in: context, summarizingSavedTask: true))
+        var editedIndex = index
+        editedIndex.tasks[0].title = "User-chosen title"
+        let appliedToEdited = editedIndex.applySummary(presentation, to: original)
+        let applied = index.applySummary(presentation, to: original)
+        #expect(!appliedToEdited)
+        #expect(applied)
+
+        let saved = try JSONDecoder().decode(GroupChatTaskIndex.self, from: JSONEncoder().encode(index))
+        #expect(saved.tasks.first?.summary == "Add a toggle and keep the current default.")
+        #expect(saved.tasks.first?.status == .done)
+        #expect(saved.taskID(for: request) == request.id)
+    }
+
+    @Test(arguments: ["go or rust?", "done", "ok approve it", "it's merged", "no need to create", "or merge them"])
     func shorthandDoesNotCreateANewTask(_ message: String) {
         let context = Recognition.Context(message: message, candidates: [routing], recentTaskID: routing.taskID)
         #expect(Recognition.result(from: copiedTitleResponse, in: context) == .link(routing.taskID))
@@ -382,7 +412,7 @@ private func candidate(_ title: String, _ excerpt: String) -> Recognition.Candid
 }
 
 private let clipboard = candidate("Fix local VM clipboard", "Copy paste stopped working in local VM.")
-private let copiedTitleResponse = #"{"action":"new","title":"Fix local VM clipboard"}"#
+private let copiedTitleResponse = #"{"action":"new","title":"Fix local VM clipboard","summary":"Restore copy and paste in the VM."}"#
 private let routing = candidate("Benchmark Apple Intelligence routing", "Prepare a benchmark and iterate the task assignment prompt.")
 private let viewer = candidate("Improve local VM viewer", "Bring the Box layout and controls to the local viewer.")
 

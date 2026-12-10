@@ -8,6 +8,13 @@ enum TaskChatLiveStatus {
     /// Longer lines are cut, because the row shows a single line.
     static let limit = 120
 
+    @MainActor
+    static func status(for session: AgentSession, needsApproval: Bool) -> String {
+        if session.isStopping { return String(localized: "Stopping…") }
+        if needsApproval { return String(localized: "Needs approval") }
+        return status(in: session.items, isRunning: session.isRunning)
+    }
+
     /// Read only the end of the current turn. The expanded activity view builds the full transcript.
     static func status(in items: [ChatItem], isRunning: Bool) -> String {
         var foundActivity = false
