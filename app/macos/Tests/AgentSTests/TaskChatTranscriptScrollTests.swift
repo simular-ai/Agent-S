@@ -31,7 +31,7 @@ struct TaskChatTranscriptScrollTests {
             abs(document.bounds.maxY - scrollView.contentView.bounds.maxY) <= 1
         }
 
-        func scrollUp(by distance: CGFloat) async throws -> CGFloat {
+        func scrollUp(by distance: CGFloat, at location: SourceLocation = #_sourceLocation) throws -> CGFloat {
             let clip = scrollView.contentView
             let offset = clip.bounds.minY - distance
             let center = NotificationCenter.default
@@ -42,12 +42,12 @@ struct TaskChatTranscriptScrollTests {
             center.post(name: NSScrollView.didEndLiveScrollNotification, object: scrollView)
 
             // The lazy stack need not publish geometry for the offscreen end of a reply.
-            try await waitForLayout { abs(clip.bounds.minY - offset) <= 1 && !atBottom() }
-            return offset
+            try #require(abs(clip.bounds.minY - offset) <= 1 && !atBottom(), sourceLocation: location)
+            return clip.bounds.minY
         }
 
         try await waitForLayout { atBottom() && scrollView.contentView.bounds.minY > 300 }
-        _ = try await scrollUp(by: 300)
+        _ = try scrollUp(by: 300)
 
         // The send and the creation of its live row are published in the same update.
         transcript.update = Update(sent: true, replyHeight: 34)
@@ -63,7 +63,7 @@ struct TaskChatTranscriptScrollTests {
                 transcript.liveFrame.maxY > 0 && transcript.liveFrame.maxY <= scrollView.contentView.bounds.height
         }
 
-        let readingOffset = try await scrollUp(by: 120)
+        let readingOffset = try scrollUp(by: 120)
         let previousHeight = document.bounds.height
         transcript.update.replyHeight = 460
         try await waitForLayout { document.bounds.height >= previousHeight + 99 }
