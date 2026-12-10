@@ -126,6 +126,10 @@ def parse_dag(text):
         return None
 
 
+# Matches an 'agent' function call with any arguments, including quoted strings
+AGENT_FUNCTION_PATTERN = r'agent\.[a-zA-Z_]+\((?:[^()\'"]|\'[^\']*\'|"[^"]*")*\)'
+
+
 def parse_single_code_from_string(input_string):
     input_string = input_string.strip()
     if input_string.strip() in ["WAIT", "DONE", "FAIL"]:
@@ -164,6 +168,10 @@ def parse_single_code_from_string(input_string):
 
     if len(codes) <= 0:
         return "fail"
+    # A response must hold exactly one action: running the first one and silently
+    # dropping the rest would leave the agent acting on a plan it only half executed.
+    if len(codes) > 1 or len(re.findall(AGENT_FUNCTION_PATTERN, codes[0])) > 1:
+        raise ValueError("Grounded action must be a single agent action.")
     return codes[0]
 
 
@@ -187,11 +195,8 @@ def sanitize_code(code):
 
 
 def extract_first_agent_function(code_string):
-    # Regular expression pattern to match 'agent' functions with any arguments, including nested parentheses
-    pattern = r'agent\.[a-zA-Z_]+\((?:[^()\'"]|\'[^\']*\'|"[^"]*")*\)'
-
     # Find all matches in the string
-    matches = re.findall(pattern, code_string)
+    matches = re.findall(AGENT_FUNCTION_PATTERN, code_string)
 
     # Return the first match if found, otherwise return None
     return matches[0] if matches else None

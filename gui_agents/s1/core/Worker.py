@@ -224,12 +224,12 @@ class Worker(BaseModule):
         logger.info("EXECTUOR COST: %s", self.cost_this_turn)
 
         # Extract code block from the plan
-        plan_code = common_utils.parse_single_code_from_string(
-            plan.split("Grounded Action")[-1]
-        )
-        plan_code = common_utils.sanitize_code(plan_code)
-        plan_code = common_utils.extract_first_agent_function(plan_code)
         try:
+            plan_code = common_utils.parse_single_code_from_string(
+                plan.split("Grounded Action")[-1]
+            )
+            plan_code = common_utils.sanitize_code(plan_code)
+            plan_code = common_utils.extract_first_agent_function(plan_code)
             exec_code = dispatch_agent_action(agent, plan_code)
         except Exception as e:
             logger.error("Error in parsing plan code: %s", e)
