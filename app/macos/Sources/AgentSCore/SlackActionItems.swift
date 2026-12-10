@@ -1,10 +1,14 @@
 import Foundation
 
 enum SlackActionItems {
+    static var mention: Regex<(Substring, Substring)> {
+        #/<@([A-Z0-9]+)(?:\|[^>]+)?>/#
+    }
+
     static func title(for message: SlackMessage, addressedTo user: String) -> String? {
         guard !message.isBot, let sender = message.user, sender != user, message.text.contains("<@") else { return nil }
 
-        let mention = #/<@([A-Z0-9]+)(?:\|[^>]+)?>/#
+        let mention = Self.mention
         let link = #/<https?:\/\/[^>]+>/#
         let request = #/
             (?i)^
@@ -22,13 +26,7 @@ enum SlackActionItems {
             (.{0,80}?\b(?:wireframe|design|mockup|draft|proposal|document|spec|prototype|deck|plan)\b)
             /#
 
-        // Remove code and Slack block quotes before checking for addresses or requests.
-        let content = message.text.replacingOccurrences(of: #"(?s)```.*?(?:```|$)"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: #"`[^`\n]*`"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: #"(?m)^[ \t]*(?:>>>|&gt;&gt;&gt;)[\s\S]*"#, with: "", options: .regularExpression)
-        let lines = content.split(whereSeparator: \.isNewline).map {
-            $0.trimmingCharacters(in: .whitespaces)
-        }.filter { !$0.hasPrefix(">") && !$0.hasPrefix("&gt;") }
+        let lines = requestLines(in: message.text)
         let hasRecipientLine = lines.contains { line in
             line.matches(of: mention).contains { $0.1 == user }
                 && line.replacing(mention, with: "").trimmingCharacters(in: .whitespaces).isEmpty
@@ -60,6 +58,16 @@ enum SlackActionItems {
             }
         }
         return nil
+    }
+
+    static func requestLines(in text: String) -> [String] {
+        // Remove code and Slack block quotes before checking for addresses or requests.
+        let content = text.replacingOccurrences(of: #"(?s)```.*?(?:```|$)"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"`[^`\n]*`"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"(?m)^[ \t]*(?:>>>|&gt;&gt;&gt;)[\s\S]*"#, with: "", options: .regularExpression)
+        return content.split(whereSeparator: \.isNewline).map {
+            $0.trimmingCharacters(in: .whitespaces)
+        }.filter { !$0.hasPrefix(">") && !$0.hasPrefix("&gt;") }
     }
 
     private static func displayTitle(_ text: some StringProtocol) -> String {

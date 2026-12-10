@@ -18,7 +18,6 @@ struct ContextPanel: View {
     let ask: (ActionItem) -> Void
     let requestDraft: (String) -> Bool
     let showActionItems: () -> Void
-    @State private var messages: [SlackMessage] = []
     @State private var showConnect = false
     @State private var confirmDisconnect = false
     @State private var token = ""
@@ -52,10 +51,6 @@ struct ContextPanel: View {
                 .padding(16)
             }
             .id(section)
-        }
-        .task(id: runtime.summary) { messages = await runtime.recentMessages() }
-        .onChange(of: runtime.followed) {
-            messages.removeAll { !runtime.followed.contains($0.channel) }
         }
         .sheet(isPresented: $showConnect, onDismiss: { token = "" }) {
             VStack(alignment: .leading, spacing: 12) {
@@ -292,7 +287,7 @@ struct ContextPanel: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if runtime.namesUnavailable {
-                Text("This Slack token can’t read the workspace’s people, so cards show user IDs. Disconnect and connect again to show names.")
+                Text("This Slack token can’t read the workspace’s people, so cards may show user IDs. Add users:read under User Token Scopes, reinstall the Slack app, then reconnect with the updated token to show names and photos.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -310,32 +305,45 @@ struct ContextPanel: View {
                 .font(.caption)
             }
         }
-        if messages.isEmpty {
-            Text("No messages synced yet.").font(.callout).foregroundStyle(.secondary)
+        let dismissed = runtime.identity.map { actionItems.dismissedSlackPaths(as: $0) } ?? []
+        let cards = runtime.pendingMessages.compactMap { message -> (message: SlackMessage, item: ActionItem)? in
+            guard runtime.followed.contains(message.channel),
+                  let item = runtime.actionItem(for: message), let source = item.sources.first,
+                  !dismissed.contains(source.url.path) else { return nil }
+            return (message, item)
         }
-        ForEach(Array(messages.enumerated()), id: \.offset) { _, message in
-            if let item = runtime.actionItem(for: message), let source = item.sources.first {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 6) {
-                        SlackAuthorBadge(name: runtime.resolvedAuthor(source.author))
-                        Text(verbatim: runtime.resolvedAuthor(source.author))
-                            .font(.callout.weight(.semibold))
+        if cards.isEmpty {
+            Text(runtime.lastTick == nil ? "Checking Slack…" : "No unaddressed requests.")
+                .font(.callout).foregroundStyle(.secondary)
+        }
+        ActionItemAgeTimeline(items: cards.map(\.item)) { now in
+            let ranked = ActionItem.ranked(cards, item: { $0.item }, at: now)
+            ForEach(ranked.prefix(40), id: \.value.message.id) { entry in
+                let (message, item) = entry.value
+                if let source = item.sources.first {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            let author = SlackMarkup.authorName(source.author, names: runtime.names)
+                            SlackAuthorBadge(name: author, photo: message.user.flatMap { runtime.avatars[$0] })
+                            Text(verbatim: author)
+                                .font(.callout.weight(.semibold))
+                            ActionItemPriorityBadge(priority: entry.priority)
+                        }
+                        if let date = source.slackMessageDate {
+                            SlackMessageTimestamp(date: date, now: now,
+                                                  channel: runtime.channels.first { $0.id == message.channel }?.label)
+                        }
+                        SlackMessageBody(text: source.quote, names: runtime.names,
+                                         expanded: expandedBinding(message.id))
+                        Link("Open in Slack", destination: source.url).font(.caption)
+                        ViewThatFits(in: .horizontal) {
+                            HStack { messageActions(item, message: message) }
+                            VStack(alignment: .leading) { messageActions(item, message: message) }
+                        }
+                        .controlSize(.small)
                     }
-                    if let channel = runtime.channels.first(where: { $0.id == message.channel }) {
-                        Text(channel.label + " · " + Date(timeIntervalSince1970: SlackMessage.time(message.ts))
-                            .formatted(date: .abbreviated, time: .shortened))
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    SlackMessageBody(text: source.quote, names: runtime.names,
-                                     expanded: expandedBinding("\(message.channel)|\(message.ts)"))
-                    Link("Open in Slack", destination: source.url).font(.caption)
-                    ViewThatFits(in: .horizontal) {
-                        HStack { messageActions(item, message: message) }
-                        VStack(alignment: .leading) { messageActions(item, message: message) }
-                    }
-                    .controlSize(.small)
+                    .modifier(ActionItemCardStyle())
                 }
-                .modifier(ActionItemCardStyle())
             }
         }
         if draftError {
@@ -387,9 +395,10 @@ private struct SlackMessageBody: View {
     }
 }
 
-/// Who wrote it, at a glance: the person's initials, so a card is not just another line of text.
-private struct SlackAuthorBadge: View {
+/// A Slack profile photo with an initials fallback.
+struct SlackAuthorBadge: View {
     let name: String
+    let photo: URL?
 
     private var initials: String {
         let letters = name.split(separator: " ").prefix(2).compactMap(\.first)
@@ -401,6 +410,16 @@ private struct SlackAuthorBadge: View {
             .fill(Theme.bubble)
             .overlay { Circle().strokeBorder(Theme.hairline) }
             .overlay { Text(verbatim: initials).font(.caption2.weight(.semibold)).foregroundStyle(.secondary) }
+            .overlay {
+                if let photo {
+                    AsyncImage(url: photo) { phase in
+                        if let image = phase.image {
+                            image.resizable().scaledToFill()
+                        }
+                    }
+                    .clipShape(Circle())
+                }
+            }
             .frame(width: 22, height: 22)
             .accessibilityHidden(true)
     }

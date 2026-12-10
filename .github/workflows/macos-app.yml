@@ -1,0 +1,25 @@
+name: macOS app
+
+on:
+  pull_request:
+    paths: ['app/macos/**', '.github/workflows/macos-app.yml']
+  push:
+    branches: [main]
+    paths: ['app/macos/**', '.github/workflows/macos-app.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: app/macos
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - run: swift test

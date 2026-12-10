@@ -1408,7 +1408,7 @@ final class AgentSession: ObservableObject, Identifiable {
                 return ("The Slack connection or destination changed. Ask for approval again.", false)
             }
             do {
-                let sent = try await connection.client.post(channel: channel.id, text: post.text, threadTS: post.thread)
+                let sent = try await runtime.post(using: connection, channel: channel.id, text: post.text, thread: post.thread)
                 return ("Slack confirmed the message in \(channel.label) (\(sent.ts)).", true)
             } catch {
                 return ("Slack could not confirm the message. Check Slack before retrying. \(SlackRuntime.failure(error))", false)

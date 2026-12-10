@@ -1,4 +1,4 @@
-import AgentSCore
+@testable import AgentSCore
 import Foundation
 import Testing
 @testable import AgentS
@@ -47,7 +47,8 @@ import Testing
     let previouslyAdded = ActionItem(title: "Read the deck", proposedAction: "", sources: [source])
 
     #expect(queue.add(previouslyAdded))
-    #expect(queue.addSlackSuggestions([discovered, discovered, differentChannel]))
+    queue.reconcileSlack(.init(pending: [], suggestions: [discovered, discovered, differentChannel],
+                               addressedPaths: [], pendingPaths: []), as: identity)
     #expect(queue.items == [discovered, previouslyAdded])
     #expect(queue.contains(manual))
     #expect(queue.add(manual))
@@ -56,6 +57,14 @@ import Testing
     #expect(queue.update(dismissed, from: .pending))
 
     let reopened = ActionItems(file: file)
-    #expect(reopened.addSlackSuggestions([manual, differentChannel]))
+    reopened.reconcileSlack(.init(pending: [], suggestions: [manual, differentChannel],
+                                  addressedPaths: [permalink.path], pendingPaths: []), as: identity)
+    #expect(reopened.items.first == dismissed)
+    #expect(reopened.items.last?.slackAddressed == true)
+    #expect(reopened.dismissedSlackPaths(as: identity) == [try #require(discovered.sources.first).url.path])
+    #expect(ActionItems(file: file).items.last?.slackAddressed == true)
+
+    reopened.reconcileSlack(.init(pending: [], suggestions: [], addressedPaths: [],
+                                  pendingPaths: [permalink.path]), as: identity)
     #expect(reopened.items == [dismissed, previouslyAdded])
 }

@@ -49,6 +49,13 @@ public enum SlackMarkup {
         return runs
     }
 
+    /// The author a card shows. A saved message or action item stores the ID Slack sent (`U123`),
+    /// so it is looked up in the people cache each time it is drawn; a name already resolved, or a
+    /// person Slack will not describe, is shown unchanged.
+    public static func authorName(_ stored: String, names: [String: String]) -> String {
+        names[stored] ?? stored
+    }
+
     /// The same text with no markup — for prompts, tests and tooltips.
     public static func plain(_ text: String, names: [String: String] = [:]) -> String {
         runs(text, names: names).map { run in

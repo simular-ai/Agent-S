@@ -71,11 +71,13 @@ public struct SlackUser: Codable, Equatable, Sendable, Identifiable {
     public let id: String
     public let name: String
     public let displayName: String
+    public let avatarURL: URL?
 
-    public init(id: String, name: String, displayName: String) {
+    public init(id: String, name: String, displayName: String, avatarURL: URL? = nil) {
         self.id = id
         self.name = name
         self.displayName = displayName
+        self.avatarURL = avatarURL
     }
 
     /// What a card and a prompt show: the display name when the person set one.
@@ -84,7 +86,22 @@ public struct SlackUser: Codable, Equatable, Sendable, Identifiable {
 
 /// One message, already normalised: which channel it came from, when (Slack's `ts`, seconds since
 /// the epoch with a microsecond suffix), who, and what it says.
-public struct SlackMessage: Codable, Equatable, Sendable {
+public struct SlackMessage: Codable, Equatable, Sendable, Identifiable {
+    public struct Reaction: Codable, Equatable, Sendable {
+        public let name: String
+        public let users: [String]
+
+        public init(name: String, users: [String]) {
+            self.name = name
+            self.users = users
+        }
+
+        var acknowledges: Bool {
+            ["white_check_mark", "heavy_check_mark", "eyes", "thumbsup", "+1"].contains(name)
+                || name.hasPrefix("+1::skin-tone-") || name.hasPrefix("thumbsup::skin-tone-")
+        }
+    }
+
     public let channel: String
     public let ts: String
     public let user: String?
@@ -92,9 +109,10 @@ public struct SlackMessage: Codable, Equatable, Sendable {
     public let text: String
     public let threadTS: String?
     public let isBot: Bool
+    public let reactions: [Reaction]?
 
     public init(channel: String, ts: String, user: String?, author: String?, text: String,
-                threadTS: String? = nil, isBot: Bool = false) {
+                threadTS: String? = nil, isBot: Bool = false, reactions: [Reaction]? = nil) {
         self.channel = channel
         self.ts = ts
         self.user = user
@@ -102,6 +120,7 @@ public struct SlackMessage: Codable, Equatable, Sendable {
         self.text = text
         self.threadTS = threadTS
         self.isBot = isBot
+        self.reactions = reactions
     }
 
     /// Slack orders messages by `ts`, which sorts correctly as a number, not as a string.
@@ -109,6 +128,13 @@ public struct SlackMessage: Codable, Equatable, Sendable {
 
     public static func before(_ a: SlackMessage, _ b: SlackMessage) -> Bool {
         (time(a.ts), a.ts) < (time(b.ts), b.ts)
+    }
+
+    public var threadRoot: String { threadTS ?? ts }
+    public var id: String { "\(channel)|\(ts)" }
+
+    public func acknowledged(by user: String) -> Bool {
+        reactions?.contains { $0.acknowledges && $0.users.contains(user) } == true
     }
 
     /// A thread reply is marked so a digest read out of context still shows the reply's place.
@@ -237,7 +263,10 @@ public enum SlackAPI {
             let handle = (user.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let label = [display, real, handle].first { !$0.isEmpty }
             guard let label else { return nil }
-            return SlackUser(id: id, name: handle.isEmpty ? label : handle, displayName: label)
+            let avatar = [user.profile?.image_48, user.profile?.image_72]
+                .compactMap { $0 }.compactMap { URL(string: $0) }
+                .first { $0.scheme == "https" && $0.host != nil && $0.user == nil && $0.password == nil }
+            return SlackUser(id: id, name: handle.isEmpty ? label : handle, displayName: label, avatarURL: avatar)
         }
     }
 
@@ -292,11 +321,14 @@ public enum SlackAPI {
         let subtype: String?
         let thread_ts: String?
         let bot_id: String?
+        let reactions: [SlackMessage.Reaction]?
     }
 
     struct RawUser: Decodable {
         struct Profile: Decodable {
             let display_name: String?
+            let image_48: String?
+            let image_72: String?
             let real_name: String?
         }
 
@@ -323,7 +355,7 @@ public enum SlackAPI {
         return SlackMessage(channel: channel, ts: ts, user: raw.user,
                             author: raw.username ?? raw.user,
                             text: text, threadTS: raw.thread_ts,
-                            isBot: raw.bot_id != nil || raw.username != nil)
+                            isBot: raw.bot_id != nil || raw.username != nil, reactions: raw.reactions)
     }
 
     private static func placeholder(for subtype: String?) -> String {
@@ -462,6 +494,30 @@ public actor SlackClient {
             }
         }
         return messages.sorted(by: SlackMessage.before)
+    }
+
+    /// The parent and replies for a tracked thread, including current reactions.
+    func replies(channel: String, thread: String) async throws -> [SlackMessage] {
+        var parameters = ["channel": channel, "ts": thread, "limit": "15"]
+        var messages: [SlackMessage] = []
+        var visited = Set<String>()
+        while true {
+            let data = try await send(SlackRequest(method: "conversations.replies", parameters: parameters))
+            let page = try SlackAPI.messages(from: data, channel: channel)
+            messages += page
+            if let cursor = SlackAPI.nextCursor(from: data) {
+                guard visited.insert("cursor:\(cursor)").inserted else { throw SlackAPIError(code: "invalid_cursor") }
+                parameters["cursor"] = cursor
+            } else {
+                struct Page: Decodable { let has_more: Bool? }
+                guard try JSONDecoder().decode(Page.self, from: data).has_more == true else { return messages }
+                guard let latest = page.last?.ts, latest != thread, visited.insert("oldest:\(latest)").inserted else {
+                    throw SlackAPIError(code: "invalid_cursor")
+                }
+                parameters["cursor"] = nil
+                parameters["oldest"] = latest
+            }
+        }
     }
 
     public func post(channel: String, text: String, threadTS: String? = nil) async throws -> SlackMessage {

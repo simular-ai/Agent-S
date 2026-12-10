@@ -48,10 +48,14 @@ private struct SlackReplyDraftEditor: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 if let original {
-                    Text(verbatim: original.display)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
+                    let name = runtime.displayName(for: original)
+                    HStack(spacing: 6) {
+                        SlackAuthorBadge(name: name, photo: original.user.flatMap { runtime.avatars[$0] })
+                        Text(verbatim: "\(name): \(original.text)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
                 }
             } else if !sent {
                 Text("The original Slack account or channel is unavailable.")
