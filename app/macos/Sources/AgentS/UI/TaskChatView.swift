@@ -138,6 +138,8 @@ struct TaskChatView: View {
     @State private var isFileDropTargeted = false
     /// The message each group chat's composer is replying to.
     @State private var replyTargets: [UUID: UUID] = [:]
+    /// The member each group chat's quoted reply is addressed to, when it is not the quoted author.
+    @State private var replyChoices: [UUID: UUID] = [:]
     @State private var editing: TaskChatEditSheet?
     @State private var isTitleHovered = false
     @State private var sendRevision = 0
@@ -210,6 +212,7 @@ struct TaskChatView: View {
         .onChange(of: taskChats.rooms.map(\.id)) { _, rooms in
             attachmentDrafts = attachmentDrafts.filter { rooms.contains($0.key) }
             replyTargets = replyTargets.filter { rooms.contains($0.key) }
+            replyChoices = replyChoices.filter { rooms.contains($0.key) }
         }
     }
 
@@ -220,7 +223,8 @@ struct TaskChatView: View {
             VStack(spacing: 0) {
                 transcript(room)
                 TaskChatComposer(room: room, draft: taskChats.draft(for: room.id), target: replyTarget(in: room),
-                                 replyTo: $replyTargets[room.id], attachments: $attachmentDrafts[room.id],
+                                 replyTo: $replyTargets[room.id], replyChoice: $replyChoices[room.id],
+                                 attachments: $attachmentDrafts[room.id],
                                  isFileDropTargeted: isFileDropTargeted, composerFocused: $composerFocused,
                                  pickAttachments: {
                                      attachmentPickerRoom = room.id
@@ -521,6 +525,7 @@ private struct TaskChatComposer: View {
     let draft: TaskChatDraft
     let target: TaskChatMessage?
     @Binding var replyTo: UUID?
+    @Binding var replyChoice: UUID?
     @Binding var attachments: ComposerAttachmentDraft?
     let isFileDropTargeted: Bool
     @FocusState.Binding var composerFocused: Bool
@@ -537,7 +542,9 @@ private struct TaskChatComposer: View {
             highlightedMember = nil
             hidesSuggestions = false
         })
-        let suggestions = target?.agentAuthorID == nil ? mentionSuggestions(in: draft.text, members: room.members) : []
+        // Mentions are offered inside a quoted reply as well: the reply reaches the quoted agent and
+        // every member its text names.
+        let suggestions = mentionSuggestions(in: draft.text, members: room.members)
         let action = composerAction(in: draft.text, suggestions: suggestions)
         let selectedMember = if case let .completeMention(id) = action { id } else { nil as UUID? }
         return VStack(alignment: .leading, spacing: 6) {
@@ -554,6 +561,7 @@ private struct TaskChatComposer: View {
         .onChange(of: draft.actionItem?.id) { _, itemID in
             if itemID != nil { composerFocused = true }
         }
+        .onChange(of: target?.id) { replyChoice = nil }
     }
 
     private func composer(text: Binding<String>, suggestions: [TaskChatMember],
@@ -561,8 +569,10 @@ private struct TaskChatComposer: View {
         let draftText = text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachmentDraft = attachments ?? ComposerAttachmentDraft()
         let hasAttachments = !attachmentDraft.files.isEmpty
-        let recipients = room.addressedRecipients(in: draftText, hasAttachments: hasAttachments, replyingTo: target)
-        let recipientSummary = if recipients == nil, room.quotedRecipient(in: draftText, replyingTo: target) != nil {
+        let recipients = room.addressedRecipients(in: draftText, hasAttachments: hasAttachments, replyingTo: target,
+                                                  chosenReply: replyAgent)
+        let recipientSummary = if recipients == nil,
+                                  room.quotedRecipient(in: draftText, replyingTo: target, chosen: replyAgent) != nil {
             "The agent you’re replying to is no longer in this group."
         } else {
             recipientLabel(recipients, members: room.members)
@@ -573,9 +583,7 @@ private struct TaskChatComposer: View {
         let actionLabel = if case .completeMention = action { "Select agent mention" } else { "Send message" }
         return VStack(alignment: .leading, spacing: 5) {
             if let recipientSummary {
-                Text(recipientSummary)
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    .padding(.leading, 4)
+                recipientSummaryLine(recipientSummary)
             }
             VStack(alignment: .leading, spacing: 4) {
                 if let target {
@@ -692,6 +700,48 @@ private struct TaskChatComposer: View {
         }
     }
 
+    /// The member this reply answers: the one picked in the To menu, else the quoted author.
+    private var replyAgent: UUID? {
+        if let choice = replyChoice, room.members.contains(where: { $0.id == choice }) { return choice }
+        return target?.agentAuthorID
+    }
+
+    /// While a message is quoted, the "To" line is a picker so the reply can answer another member
+    /// without dropping the quote.
+    @ViewBuilder private func recipientSummaryLine(_ summary: String) -> some View {
+        if target == nil {
+            Text(summary)
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                .padding(.leading, 4)
+        } else {
+            Menu {
+                ForEach(room.members, id: \.id) { member in
+                    Button {
+                        replyChoice = member.id
+                        composerFocused = true
+                    } label: {
+                        if member.id == replyAgent { Label("@\(member.handle)", systemImage: "checkmark") }
+                        else { Text("@\(member.handle)") }
+                    }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Text(summary).lineLimit(1)
+                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .padding(.leading, 4)
+            .help("Choose which member answers this reply")
+            .accessibilityLabel("Reply recipient: \(summary)")
+        }
+    }
+
     private func recipientLabel(_ recipients: [UUID]?, members: [TaskChatMember]) -> String? {
         guard !members.isEmpty else { return "Add members to send a message." }
         guard let recipients else { return "Choose a group member for each @mention." }
@@ -747,14 +797,16 @@ private struct TaskChatComposer: View {
     }
 
     private func replyBanner(_ target: TaskChatMessage) -> some View {
-        let quote = TaskChatQuoteExcerpt(message: target, inComposer: true)
+        let quote = TaskChatQuoteCard(message: target, mentionFormatting: room.mentionFormatting,
+                                      inComposer: true, isClipped: .constant(false))
         return HStack(spacing: 4) {
             quote
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text("Replying to \(quote.speaker): \(quote.preview)"))
+                .accessibilityLabel(Text("Replying to \(quote.speaker): \(TaskChatReply.preview(of: target))"))
             Button {
                 replyTo = nil
+                replyChoice = nil
                 composerFocused = true
             } label: {
                 Image(systemName: "xmark")
@@ -769,8 +821,6 @@ private struct TaskChatComposer: View {
             .help("Cancel reply")
         }
         .padding(.trailing, 4)
-        .background(Theme.bubble, in: RoundedRectangle(cornerRadius: 8))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
         .padding(.horizontal, 8)
     }
 
@@ -796,9 +846,12 @@ private struct TaskChatComposer: View {
         let attachmentDraft = attachments ?? ComposerAttachmentDraft()
         let hasAttachments = !attachmentDraft.files.isEmpty
         let canSend = attachmentDraft.pendingDrops == 0 && !room.members.isEmpty && (!text.isEmpty || hasAttachments)
-            && room.addressedRecipients(in: text, hasAttachments: hasAttachments, replyingTo: target) != nil
+            && room.addressedRecipients(in: text, hasAttachments: hasAttachments, replyingTo: target,
+                                        chosenReply: replyAgent) != nil
+        // Only the mention itself decides whether it is still unfinished; the quoted agent must not
+        // make a half-typed @handle look resolved.
         let unfinishedMention = !suggestions.isEmpty && mentionRange(in: draft).map {
-            room.addressedRecipients(in: String(draft[$0]))?.isEmpty != false
+            room.unfinishedMention(in: String(draft[$0]))
         } == true
         let selection = suggestions.first { $0.id == highlightedMember }
         return TaskChatRouting.composerAction(highlightedMember: selection?.id, suggestedMember: suggestions.first?.id,
@@ -819,7 +872,7 @@ private struct TaskChatComposer: View {
         let text = self.draft.actionItem?.discussionPrompt(question: question) ?? question
         let attachmentDraft = attachments ?? ComposerAttachmentDraft()
         if taskChats.send(text, to: room.id, attachmentURLs: attachmentDraft.files.map(\.url),
-                          replyTo: replyTo) {
+                          replyTo: replyTo, replyRecipient: replyAgent) {
             draft.wrappedValue = ""
             self.draft.actionItem = nil
             attachments = nil
@@ -969,7 +1022,8 @@ struct TaskChatMessageRow: View {
                     let shape = RoundedRectangle(cornerRadius: 20)
                     VStack(alignment: .leading, spacing: 4) {
                         if let quote {
-                            TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal, onBlack: true)
+                            TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal,
+                                               mentionFormatting: mentionFormatting, onBlack: true)
                         }
                         if !message.text.isEmpty {
                             UserPromptBubble(prompt: message.text, mentionRanges: mentionFormatting?.ranges(in:), embedded: true)
@@ -1012,7 +1066,8 @@ struct TaskChatMessageRow: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if let quote {
-                    TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal)
+                    TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal,
+                                       mentionFormatting: mentionFormatting)
                 }
                 ChatReplyContent(text: message.text, messageID: sourceMessageID ?? message.id.uuidString,
                                  mentionFormatting: mentionFormatting, latestBlockOnly: message.wasStopped == true,
@@ -1045,32 +1100,19 @@ struct TaskChatMessageRow: View {
     }
 }
 
-private struct TaskChatReplyQuote: View {
+/// The quoted message above a reply, drawn like the message card's quote block: a rounded grey
+/// container with a left accent bar, several lines of rich text, and tap to expand in place.
+private struct TaskChatQuoteCard: View {
     let message: TaskChatMessage
-    let revealOriginal: (UUID) -> Void
+    var mentionFormatting: ChatMentionFormatting? = nil
     var onBlack = false
-
-    var body: some View {
-        let excerpt = TaskChatQuoteExcerpt(message: message, onBlack: onBlack)
-        Button {
-            revealOriginal(message.id)
-        } label: {
-            excerpt
-                .padding(.vertical, 3)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text("In reply to \(excerpt.speaker): \(excerpt.preview)"))
-        .accessibilityHint("Jump to the original message")
-        .help("Jump to the original message")
-    }
-}
-
-private struct TaskChatQuoteExcerpt: View {
-    private static let accountName = NSFullUserName().trimmingCharacters(in: .whitespacesAndNewlines)
-    let message: TaskChatMessage
     var inComposer = false
-    var onBlack = false
+    var isExpanded = false
+    @Binding var isClipped: Bool
+
+    private static let collapsedLines = 4
+    private static let composerLines = 2
+    private static let accountName = NSFullUserName().trimmingCharacters(in: .whitespacesAndNewlines)
 
     var speaker: String {
         switch message.author {
@@ -1080,49 +1122,138 @@ private struct TaskChatQuoteExcerpt: View {
         }
     }
 
-    var preview: String { TaskChatReply.preview(of: message) }
+    var bodyText: String { TaskChatReply.quoteBody(of: message) }
 
     var body: some View {
-        if inComposer {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: speaker)
-                    .fontWeight(.semibold)
-                    .lineLimit(1)
-                Text(verbatim: preview)
-                    .foregroundStyle(Color(nsColor: .secondaryLabelColor))
-                    .lineLimit(1)
-            }
-            .font(.caption)
-            .multilineTextAlignment(.leading)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.leading, 10).padding(.trailing, 8).padding(.vertical, 5)
-            .overlay(alignment: .leading) {
-                Rectangle()
-                    .fill(Color.primary.opacity(0.5))
-                    .frame(width: 3)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-        } else {
-            let sender = Text(verbatim: speaker).bold()
-            let excerpt = Text(verbatim: preview)
-            let styledExcerpt = onBlack
-                ? excerpt.foregroundStyle(.white.opacity(0.75))
-                : excerpt.foregroundStyle(.secondary)
-            HStack(spacing: 6) {
-                Image(systemName: "arrowshape.turn.up.left")
-                    .accessibilityHidden(true)
-                Group {
-                    if preview.isEmpty {
-                        sender
-                    } else {
-                        Text("\(sender) · \(styledExcerpt)")
-                    }
+        VStack(alignment: .leading, spacing: 4) {
+            header
+            text
+                .lineLimit(lineLimit)
+                .fixedSize(horizontal: false, vertical: true)
+                .background {
+                    if !inComposer && !isExpanded { clippingProbe }
                 }
-                .lineLimit(1)
-            }
-            .font(.callout)
         }
+        .font(.callout)
+        .multilineTextAlignment(.leading)
+        .padding(.leading, 10)
+        .padding(.trailing, 8)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(backgroundFill, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 1)
+                .fill(accentFill)
+                .frame(width: 3)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private var lineLimit: Int? {
+        if inComposer { return Self.composerLines }
+        return isExpanded ? nil : Self.collapsedLines
+    }
+
+    private var header: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "arrowshape.turn.up.left")
+                .font(.caption2)
+                .foregroundStyle(captionFill)
+                .accessibilityHidden(true)
+            Text(verbatim: speaker)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(bodyFill)
+                .lineLimit(1)
+                .help(speaker)
+            if let sentAt = message.sentAt {
+                Text(sentAt, format: .dateTime.hour().minute())
+                    .font(.caption2)
+                    .foregroundStyle(captionFill)
+                    .fixedSize()
+                    .help(sentAt.formatted(date: .abbreviated, time: .shortened))
+            }
+            Spacer(minLength: 6)
+            if !inComposer && (isClipped || isExpanded) {
+                Label(isExpanded ? "Show less" : "Show more",
+                      systemImage: isExpanded ? "chevron.up" : "chevron.down")
+                    .font(.caption2)
+                    .foregroundStyle(captionFill)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    /// Links, emphasis and mentions as styled runs, so a quote keeps its rich content while the
+    /// card stays line-clamped.
+    private var text: Text {
+        Text(ChatMarkdown.inlineAttributed(bodyText, mentionFormatting: mentionFormatting))
+            .foregroundStyle(bodyFill)
+    }
+
+    /// Detects whether the full quote needs more than the clamped number of lines by drawing it
+    /// unclamped behind the visible copy and comparing heights.
+    private var clippingProbe: some View {
+        GeometryReader { displayed in
+            let height = displayed.size.height
+            text
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .hidden()
+                .accessibilityHidden(true)
+                .onGeometryChange(for: Bool.self) {
+                    $0.size.height > height + 0.5
+                } action: { clipped in
+                    isClipped = clipped
+                }
+        }
+    }
+
+    private var bodyFill: Color { onBlack ? .white.opacity(0.92) : .primary }
+    private var captionFill: Color { onBlack ? .white.opacity(0.65) : .secondary }
+    private var backgroundFill: Color { onBlack ? .white.opacity(0.12) : Theme.bubble }
+    private var accentFill: Color {
+        onBlack ? .white.opacity(0.5) : Color(nsColor: .secondaryLabelColor).opacity(0.5)
+    }
+}
+
+private struct TaskChatReplyQuote: View {
+    let message: TaskChatMessage
+    let revealOriginal: (UUID) -> Void
+    var mentionFormatting: ChatMentionFormatting? = nil
+    var onBlack = false
+
+    @State private var isExpanded = false
+    @State private var isClipped = false
+
+    private var isExpandable: Bool { isClipped || isExpanded }
+
+    var body: some View {
+        let quote = TaskChatQuoteCard(message: message, mentionFormatting: mentionFormatting,
+                                      onBlack: onBlack, isClipped: .constant(false))
+        Button {
+            if isExpandable { isExpanded.toggle() } else { revealOriginal(message.id) }
+        } label: {
+            TaskChatQuoteCard(message: message, mentionFormatting: mentionFormatting, onBlack: onBlack,
+                              isExpanded: isExpanded, isClipped: $isClipped)
+                .contentShape(RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button("Show Original Message", systemImage: "text.bubble") { revealOriginal(message.id) }
+        }
+        .onChange(of: message.id) {
+            isExpanded = false
+            isClipped = false
+        }
+        .accessibilityLabel(Text("In reply to \(quote.speaker): \(TaskChatReply.preview(of: message))"))
+        .accessibilityHint(isExpandable
+            ? Text(isExpanded ? "Collapse the quoted message" : "Expand the quoted message")
+            : Text("Jump to the original message"))
+        .accessibilityAction(named: Text("Show the original message")) { revealOriginal(message.id) }
+        .help(isExpandable
+            ? (isExpanded ? "Show fewer lines" : "Show the whole quoted message")
+            : "Jump to the original message")
     }
 }
 
@@ -1135,7 +1266,8 @@ private struct TaskChatAgentReply: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let quote {
-                TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal)
+                TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal,
+                                       mentionFormatting: mentionFormatting)
             }
             ChatMarkdown(markdown: text, mentionFormatting: mentionFormatting)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1265,7 +1397,8 @@ private struct TaskChatLiveRun: View {
                         .controlSize(.small).fixedSize().disabled(session.isStopping)
                 }
                 if let quote {
-                    TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal)
+                    TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal,
+                                       mentionFormatting: mentionFormatting)
                 }
                 Button { showsActivity.toggle() } label: {
                     HStack(spacing: 6) {

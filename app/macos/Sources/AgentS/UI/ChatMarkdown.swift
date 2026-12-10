@@ -60,6 +60,13 @@ struct ChatMarkdown: View {
     }
 
     private func fallbackText(_ source: String) -> AttributedString {
+        Self.inlineAttributed(source, mentionFormatting: mentionFormatting)
+    }
+
+    /// Inline-only formatting: links, emphasis, code and bolded mentions as styled runs. Quote cards
+    /// reuse it because their text has to stay line-clampable, which the block renderer above is not.
+    static func inlineAttributed(_ source: String,
+                                 mentionFormatting: ChatMentionFormatting? = nil) -> AttributedString {
         var content = (try? AttributedString(markdown: source,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(source)
         if let mentionFormatting {

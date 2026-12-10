@@ -1,6 +1,32 @@
 import AgentSCore
 import SwiftUI
 
+/// The two halves of the Slack panel: the synced feed, and the setup that produces it.
+enum SlackContextSection: String, CaseIterable, Identifiable {
+    case messages = "Messages"
+    case settings = "Channels"
+
+    var id: String { rawValue }
+
+    var symbol: String {
+        switch self {
+        case .messages: return "text.bubble"
+        case .settings: return "slider.horizontal.3"
+        }
+    }
+
+    /// A connected workspace with synced messages opens on the feed; anything else opens on setup,
+    /// so connecting and choosing channels stays one click away.
+    static func initial(isConnected: Bool, hasMessages: Bool) -> SlackContextSection {
+        isConnected && hasMessages ? .messages : .settings
+    }
+}
+
+enum SlackPanelLayout {
+    /// The channel list scrolls inside this box instead of stretching the whole panel.
+    static let channelListMaxHeight: CGFloat = 240
+}
+
 struct SlackContextPanel: View {
     @ObservedObject var runtime: SlackRuntime
     @ObservedObject var actionItems: ActionItems
@@ -13,6 +39,7 @@ struct SlackContextPanel: View {
     @State private var token = ""
     @State private var channelSearch = ""
     @State private var draftError = false
+    @State private var section: SlackContextSection = .settings
 
     var body: some View {
         ScrollView {
@@ -21,16 +48,19 @@ struct SlackContextPanel: View {
                 Text("When an agent reads Slack context, the synced text is sent to its model provider.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
-                if let identity = runtime.identity {
-                    HStack {
-                        Text("\(identity.team) · \(identity.user)")
-                            .font(.callout.weight(.medium))
-                        Spacer()
-                        Button("Disconnect…") { confirmDisconnect = true }
-                            .disabled(runtime.isBusy)
+                if runtime.identity != nil {
+                    Picker("Slack view", selection: $section) {
+                        ForEach(SlackContextSection.allCases) { part in
+                            Label(part.rawValue, systemImage: part.symbol).tag(part)
+                        }
                     }
-                    channelList
-                    transcript
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .accessibilityLabel("Slack panel view")
+                    switch section {
+                    case .messages: transcript
+                    case .settings: setup
+                    }
                 } else {
                     HStack {
                         if runtime.hasToken {
@@ -52,6 +82,9 @@ struct SlackContextPanel: View {
             .padding(16)
         }
         .task(id: runtime.summary) { messages = await runtime.recentMessages() }
+        .onAppear {
+            section = .initial(isConnected: runtime.identity != nil, hasMessages: !messages.isEmpty)
+        }
         .onChange(of: runtime.followed) {
             messages.removeAll { !runtime.followed.contains($0.channel) }
         }
@@ -103,6 +136,26 @@ struct SlackContextPanel: View {
         }
     }
 
+    /// Account, token and channel choices: read once at setup and rarely afterwards.
+    @ViewBuilder
+    private var setup: some View {
+        if let identity = runtime.identity {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("\(identity.team) · \(identity.user)")
+                        .font(.callout.weight(.medium))
+                    Spacer()
+                    Button("Disconnect…") { confirmDisconnect = true }
+                        .disabled(runtime.isBusy)
+                }
+                channelList
+                Text("Followed channels sync about once a minute while Agent S is open.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
     private var channelList: some View {
         let query = channelSearch.trimmingCharacters(in: .whitespacesAndNewlines).trimmingPrefix("#")
         let visibleChannels = runtime.channels.filter { query.isEmpty || $0.name.localizedStandardContains(query) }
@@ -111,6 +164,10 @@ struct SlackContextPanel: View {
             HStack {
                 Text("Follow channels").font(.subheadline.weight(.semibold))
                 Spacer()
+                Text("\(runtime.followed.count) followed")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("\(runtime.followed.count) channels followed")
                 Button {
                     Task { await runtime.refreshChannels() }
                 } label: {
@@ -119,6 +176,7 @@ struct SlackContextPanel: View {
                 .accessibilityLabel("Refresh Slack channels")
                 .help("Refresh Slack channels")
             }
+            // The search field stays above the list so filtering never scrolls out of reach.
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
@@ -137,18 +195,39 @@ struct SlackContextPanel: View {
                     .help("Clear channel search")
                 }
             }
-            if runtime.channels.isEmpty {
-                Text("No channels found.").foregroundStyle(.secondary)
-            } else if visibleChannels.isEmpty {
-                Text("No channels match your search.").foregroundStyle(.secondary)
-            }
-            ForEach(visibleChannels) { channel in
-                Toggle(isOn: Binding(get: { runtime.followed.contains(channel.id) }, set: { enabled in
-                    Task { await runtime.setFollowed(channel, to: enabled) }
-                })) {
-                    Label(channel.label, systemImage: channel.isPrivate ? "lock" : "number")
+            VStack(alignment: .leading, spacing: 4) {
+                if runtime.channels.isEmpty {
+                    Text("No channels found.").foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else if visibleChannels.isEmpty {
+                    Text("No channels match your search.").foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 4) {
+                            ForEach(visibleChannels) { channel in
+                                Toggle(isOn: Binding(get: { runtime.followed.contains(channel.id) },
+                                                     set: { enabled in
+                                                         Task { await runtime.setFollowed(channel, to: enabled) }
+                                                     })) {
+                                    Label(channel.label, systemImage: channel.isPrivate ? "lock" : "number")
+                                        .lineLimit(1)
+                                }
+                                .toggleStyle(.checkbox)
+                            }
+                        }
+                        .padding(.trailing, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: SlackPanelLayout.channelListMaxHeight)
+                    .scrollIndicators(.automatic)
                 }
-                .toggleStyle(.checkbox)
+            }
+            .padding(9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: 8))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.hairline).allowsHitTesting(false)
             }
         }
         .disabled(runtime.isBusy)
@@ -169,10 +248,9 @@ struct SlackContextPanel: View {
     }
 
     @ViewBuilder
+    /// The synced feed: what the agents have been handed, with the actions that follow from it.
     private var transcript: some View {
         if let summary = runtime.summary, summary.channels > 0 {
-            Divider()
-            Text("Synced context").font(.subheadline.weight(.semibold))
             if let tick = runtime.lastTick {
                 if tick.needsReconnect {
                     Text("Slack access expired or a scope is missing. Disconnect and connect with a working token.")
@@ -220,8 +298,11 @@ struct SlackContextPanel: View {
                 Text(error).font(.caption).foregroundStyle(.red)
             }
         } else {
-            Text("Choose channels to sync about once a minute while Agent S is open.")
-                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("No channels are followed yet, so there is nothing to show.")
+                    .foregroundStyle(.secondary)
+                Button("Choose channels") { section = .settings }
+            }
         }
     }
 }

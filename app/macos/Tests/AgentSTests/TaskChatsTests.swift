@@ -891,6 +891,31 @@ struct TaskChatsTests {
         #expect(members == [peer.id])
     }
 
+    @Test func aQuotedReplyCanBeHandedToAnotherMember() throws {
+        let roomID = UUID()
+        let peer = AgentConfig(name: "Review peer", privacy: .localVM, harness: .codex,
+                               provider: .openRouter, ollamaModel: "", openRouterModel: "")
+        let original = TaskChatMessage(author: .user, text: "Open a PR for the notes.")
+        let author = TaskChatMessage(
+            author: .bot(id: agent.id, name: "\(agent.name) · Clone 2", avatarColor: nil, avatarImage: nil),
+            text: "Opened https://github.com/example/project/pull/12", originalUserMessageID: original.id)
+        let files = try makeFixture([roomID], peers: [peer], messages: [original, author])
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+
+        // The quote stays, but the person picked another member to answer it.
+        try #require(chats.send("Please take this over", to: roomID, replyTo: author.id, replyRecipient: peer.id))
+
+        var started: [UUID] = []
+        chats.advance(agents: [AgentSession(config: agent), AgentSession(config: peer)]) { _, session, _ in
+            started.append(session.modelCredentialID)
+            return .started
+        }
+        #expect(started == [peer.id])
+        // The message still points at the quote, so the transcript shows what was answered.
+        #expect(chats.rooms.first?.messages.last?.replyToMessageID == author.id)
+    }
+
     private func makeFixture(_ roomIDs: [UUID], peers: [AgentConfig] = [],
                              primary: AgentConfig? = nil, messages: [TaskChatMessage] = []) throws -> GuestFiles {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)

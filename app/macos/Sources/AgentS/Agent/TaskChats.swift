@@ -131,17 +131,27 @@ struct TaskChatRoom: Identifiable, Codable {
         return sandboxAutoApproves == otherComputersAutoApprove ? sandboxAutoApproves : nil
     }
 
-    /// An empty list means the group will choose a responder.
-    func addressedRecipients(in text: String, hasAttachments: Bool = false, replyingTo target: TaskChatMessage? = nil) -> [UUID]? {
-        let agentID = quotedRecipient(in: text, replyingTo: target)
+    /// An empty list means the group will choose a responder. `chosenReply` is the member the
+    /// person picked in the composer, which lets a reply keep its quote and answer someone else.
+    func addressedRecipients(in text: String, hasAttachments: Bool = false, replyingTo target: TaskChatMessage? = nil,
+                             chosenReply: UUID? = nil) -> [UUID]? {
+        let agentID = chosenReply.map { id in
+            members.contains { $0.id == id } ? id : nil
+        } ?? quotedRecipient(in: text, replyingTo: target)
         let offers = continuationOffers(for: text, hasAttachments: hasAttachments, replyingToAgent: agentID != nil)
         if !offers.isEmpty { return offers.map(\.id) }
         return TaskChatRouting.addressedRecipients(in: text, members: members, reservedHandles: reservedHandles,
                                                    replyingTo: agentID)
     }
 
-    func quotedRecipient(in text: String, replyingTo target: TaskChatMessage?) -> UUID? {
-        guard let id = target?.agentAuthorID,
+    /// Whether the text's @handles leave a half-typed mention, which must finish before sending.
+    func unfinishedMention(in text: String) -> Bool {
+        TaskChatRouting.addressedRecipients(in: text, members: members, reservedHandles: reservedHandles)?.isEmpty != false
+    }
+
+    /// The member a reply answers: the one the person picked, else the quoted message's author.
+    func quotedRecipient(in text: String, replyingTo target: TaskChatMessage?, chosen: UUID? = nil) -> UUID? {
+        guard let id = chosen ?? target?.agentAuthorID,
               !TaskChatResponder.requestsFreshPass(text, quote: target) else { return nil }
         return id
     }
@@ -583,7 +593,8 @@ final class TaskChats: ObservableObject {
     }
 
     @discardableResult
-    func send(_ text: String, to id: UUID, attachmentURLs: [URL] = [], replyTo: UUID? = nil) -> Bool {
+    func send(_ text: String, to id: UUID, attachmentURLs: [URL] = [], replyTo: UUID? = nil,
+              replyRecipient: UUID? = nil) -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasAttachments = !attachmentURLs.isEmpty
         guard !text.isEmpty || hasAttachments, let index = rooms.firstIndex(where: { $0.id == id }) else { return false }
@@ -593,10 +604,13 @@ final class TaskChats: ObservableObject {
             sendErrors[id] = "The original message is no longer available. Cancel the reply to send a new message."
             return false
         }
+        // A chosen replier only applies while a message is quoted.
+        let chosen = target == nil ? nil : replyRecipient
         let freshPass = TaskChatResponder.requestsFreshPass(text, quote: target)
-        let isAgentReply = room.quotedRecipient(in: text, replyingTo: target) != nil
+        let isAgentReply = room.quotedRecipient(in: text, replyingTo: target, chosen: chosen) != nil
         let offers = room.continuationOffers(for: text, hasAttachments: hasAttachments, replyingToAgent: isAgentReply)
-        guard let recipients = room.addressedRecipients(in: text, hasAttachments: hasAttachments, replyingTo: target) else {
+        guard let recipients = room.addressedRecipients(in: text, hasAttachments: hasAttachments, replyingTo: target,
+                                                        chosenReply: chosen) else {
             sendErrors[id] = isAgentReply ? "The agent you’re replying to is no longer in this group."
                 : "Choose a group member for each @mention."
             return false
