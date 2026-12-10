@@ -9,11 +9,13 @@ enum SlackPanelLayout {
 struct ContextPanel: View {
     private enum Section: String, CaseIterable {
         case feed = "Feed"
+        case gmail = "Gmail"
         case settings = "Settings"
     }
 
     @ObservedObject var runtime: SlackRuntime
     let github: GitHubContext
+    @ObservedObject var gmail: GmailContext
     @ObservedObject var actionItems: ActionItems
     let ask: (ActionItem) -> Void
     let requestDraft: (String) -> Bool
@@ -44,6 +46,7 @@ struct ContextPanel: View {
                 VStack(alignment: .leading, spacing: 16) {
                     switch section {
                     case .feed: feed
+                    case .gmail: gmailFeed
                     case .settings: settings
                     }
                 }
@@ -142,6 +145,8 @@ struct ContextPanel: View {
             }
         }
         Divider()
+        GmailContextSettings(runtime: gmail)
+        Divider()
         GitHubContextSection(runtime: github)
     }
 
@@ -166,6 +171,43 @@ struct ContextPanel: View {
             Button("Choose channels") { section = .settings }
         } else {
             transcript
+        }
+    }
+
+    @ViewBuilder
+    private var gmailFeed: some View {
+        if gmail.account == nil {
+            Text("Connect Gmail to see recent unread and starred inbox messages.").foregroundStyle(.secondary)
+            Button("Open Context Settings") { section = .settings }
+        } else {
+            HStack {
+                Button("Sync now") { Task { await gmail.sync() } }.disabled(gmail.isBusy)
+                if gmail.isBusy { ProgressView().controlSize(.small) }
+                Spacer()
+                if let date = gmail.lastSync {
+                    Text("Synced \(date.formatted(date: .omitted, time: .shortened))")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if let error = gmail.error {
+                Text(error).font(.callout).foregroundStyle(.red)
+            }
+            if gmail.entries.isEmpty, gmail.lastSync != nil {
+                Text("No recent unread or starred inbox messages.").foregroundStyle(.secondary)
+            }
+            ActionItemAgeTimeline(items: gmail.entries.map(\.item)) { now in
+                ForEach(ActionItem.ranked(gmail.entries, item: { $0.item }, at: now), id: \.value.id) { entry in
+                    let item = entry.value.item
+                    ActionItemSummary(item: item, names: [:], priority: entry.priority, now: now) {
+                        let saved = actionItems.contains(item)
+                        Button(saved ? "Added to Action Items" : "Add to Action Items") { actionItems.add(item) }
+                            .disabled(saved).controlSize(.small)
+                    }
+                }
+            }
+            if let error = actionItems.error {
+                Text(error).font(.caption).foregroundStyle(.red)
+            }
         }
     }
 
@@ -330,7 +372,7 @@ struct ContextPanel: View {
                             ActionItemPriorityBadge(priority: entry.priority)
                         }
                         if let date = source.slackMessageDate {
-                            SlackMessageTimestamp(date: date, now: now,
+                            ContextMessageTimestamp(date: date, now: now,
                                                   channel: runtime.channels.first { $0.id == message.channel }?.label)
                         }
                         SlackMessageBody(text: source.quote, names: runtime.names,

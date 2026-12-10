@@ -1,7 +1,7 @@
 import AgentSCore
 import SwiftUI
 
-struct SlackMessageTimestamp: View {
+struct ContextMessageTimestamp: View {
     let date: Date
     let now: Date
     var channel: String? = nil
@@ -65,7 +65,7 @@ struct ActionItemAgeTimeline<Content: View>: View {
 
     var body: some View {
         let now = Date.now
-        let upcoming = Set(items.flatMap { $0.sources.compactMap(\.slackMessageDate) }
+        let upcoming = Set(items.flatMap { $0.sources.compactMap(\.messageDate) }
             .map(ActionItem.outdatedAt).filter { $0 > now })
         TimelineView(.explicit([now] + upcoming.sorted())) { _ in
             content(.now)

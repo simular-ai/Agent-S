@@ -5,17 +5,21 @@ public struct ActionItem: Codable, Equatable, Identifiable, Sendable {
         public let author: String
         public let quote: String
         public let url: URL
+        public let receivedAt: Date?
 
-        public init?(author: String, quote: String, url: URL) {
+        public init?(author: String, quote: String, url: URL, receivedAt: Date? = nil) {
             guard url.scheme == "https", url.user == nil, url.password == nil, url.port == nil,
                   let host = url.host,
-                  (host == "mail.google.com" && url.path.hasPrefix("/mail/") && !(url.fragment ?? "").isEmpty)
+                  (host == "mail.google.com"
+                   && URLComponents(url: url, resolvingAgainstBaseURL: false)?.path.hasPrefix("/mail/") == true
+                   && !(url.fragment ?? "").isEmpty)
                   || ((host == "app.slack.com" || host.hasSuffix(".slack.com")) && url.path.hasPrefix("/archives/")),
                   !author.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   !quote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
             self.author = author
             self.quote = quote
             self.url = url
+            self.receivedAt = receivedAt
         }
 
         public var service: String { url.host == "mail.google.com" ? "Gmail" : "Slack" }
@@ -31,11 +35,14 @@ public struct ActionItem: Codable, Equatable, Identifiable, Sendable {
             return Date(timeIntervalSince1970: Double(microseconds) / 1_000_000)
         }
 
+        public var messageDate: Date? { slackMessageDate ?? receivedAt }
+
         public init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
             guard let source = Self(author: try fields.decode(String.self, forKey: .author),
                                     quote: try fields.decode(String.self, forKey: .quote),
-                                    url: try fields.decode(URL.self, forKey: .url)) else {
+                                    url: try fields.decode(URL.self, forKey: .url),
+                                    receivedAt: try fields.decodeIfPresent(Date.self, forKey: .receivedAt)) else {
                 throw DecodingError.dataCorruptedError(forKey: .url, in: fields, debugDescription: "Invalid message source")
             }
             self = source

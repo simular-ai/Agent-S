@@ -21,6 +21,7 @@ struct AgentSApp: App {
                     model.refreshMacAccess()
                     model.resumeSavedSandboxOnLaunch()
                     Task { await model.slack.start() }
+                    model.gmailContext.start()
                     updater.start()
                 }
                 .onChange(of: model.selectedAgentID) { _, _ in

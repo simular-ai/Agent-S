@@ -255,7 +255,7 @@ private struct ConversationWorkspace: View {
                                 ComputerPanel(showSettings: $showSettings, maximized: $maximized,
                                               takeOver: $takeOverSandbox)
                             } else if selection == .context {
-                                ContextPanel(runtime: model.slack, github: model.githubContext,
+                                ContextPanel(runtime: model.slack, github: model.githubContext, gmail: model.gmailContext,
                                              actionItems: model.actionItems,
                                              ask: attachAction,
                                              requestDraft: { prompt in

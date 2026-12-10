@@ -6,15 +6,15 @@ extension ActionItem {
     }
 
     public var newestMessageDate: Date? {
-        sources.compactMap(\.slackMessageDate).max()
+        sources.compactMap(\.messageDate).max()
     }
 
     public func priority(as identity: SlackIdentity? = nil, at now: Date) -> Priority {
         let priorities = sources.map { source -> Priority in
-            if let date = source.slackMessageDate, now >= Self.outdatedAt(date) { return .low }
+            if let date = source.messageDate, now >= Self.outdatedAt(date) { return .low }
 
-            let lines = SlackActionItems.requestLines(in: source.quote)
-            let text = lines.joined(separator: " ")
+            let quote = source.service == "Gmail" ? title + "\n" + source.quote : source.quote
+            let text = SlackActionItems.requestLines(in: quote).joined(separator: " ")
             if source.service == "Slack",
                let recipient = slackThread?.user ?? matchingUser(for: source, as: identity),
                text.matches(of: SlackActionItems.mention).contains(where: { $0.1 == recipient }) {
