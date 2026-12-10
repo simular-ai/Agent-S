@@ -237,6 +237,33 @@ struct SlackInboxTests {
                                                      user: nil, author: nil, text: "followed again")],
                                        now: Date(timeIntervalSince1970: 1_735_689_000)) == 1)
     }
+
+    @Test func bulkFollowingPreservesCursorsAndBulkUnfollowingOnlyRemovesSelectedChannels() async throws {
+        let inbox = temporaryInbox()
+        let general = SlackChannel(id: "C1", name: "general")
+        let product = SlackChannel(id: "C2", name: "product")
+        let productDesign = SlackChannel(id: "C3", name: "product-design")
+        let timestamp = "1735689600.000100"
+        let now = Date(timeIntervalSince1970: 1_735_689_000)
+
+        try await inbox.track([general, product])
+        try await inbox.append([general, product].map {
+            SlackMessage(channel: $0.id, ts: timestamp, user: nil, author: nil, text: $0.name)
+        }, now: now)
+        try await inbox.track([product, productDesign])
+        #expect(await inbox.cursor(for: product.id) == timestamp)
+        try await inbox.append([SlackMessage(channel: productDesign.id, ts: timestamp, user: nil,
+                                             author: nil, text: productDesign.name)], now: now)
+
+        let directory = inbox.channelsURL.deletingLastPathComponent()
+        let followed = SlackInbox(directory: directory)
+        #expect(Set(await followed.tracked().map(\.id)) == [general.id, product.id, productDesign.id])
+        try await followed.untrack([product.id, productDesign.id])
+        let reloaded = SlackInbox(directory: directory)
+        #expect(await reloaded.tracked().map(\.id) == [general.id])
+        #expect(await reloaded.recent().map(\.channel) == [general.id])
+        #expect(await reloaded.cursor(for: general.id) == timestamp)
+    }
 }
 
 struct SlackSyncTests {

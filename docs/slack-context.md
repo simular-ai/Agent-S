@@ -1,7 +1,7 @@
 # Slack context
 
-Open **Context** in a macOS chat and choose **Connect Slack**. Use an installed Slack app's
-user token with `channels:read`, `channels:history`, `groups:read`, `groups:history`,
+In a macOS chat, open **Context** → **Settings** → **Connect Slack**. Use an installed Slack
+app's user token with `channels:read`, `channels:history`, `groups:read`, `groups:history`,
 and `chat:write`. Agent S keeps the token in Keychain. Workspace administrators
 may need to approve the Slack app and its scopes.
 
