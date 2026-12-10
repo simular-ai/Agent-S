@@ -24,7 +24,10 @@ final class ActionItems: ObservableObject {
     }
 
     func contains(_ item: ActionItem) -> Bool {
-        items.contains { existing in
+        if item.sources.count == 1, let path = item.sources.first.flatMap(slackMessagePath) {
+            return items.contains { $0.sources.contains { slackMessagePath($0) == path } }
+        }
+        return items.contains { existing in
             Set(existing.sources.map(\.url)) == Set(item.sources.map(\.url))
                 && existing.title == item.title
         }
@@ -34,6 +37,20 @@ final class ActionItems: ObservableObject {
     func add(_ item: ActionItem) -> Bool {
         guard !contains(item) else { return true }
         return save([item] + items)
+    }
+
+    func addSlackSuggestions(_ suggestions: [ActionItem]) -> Bool {
+        var seen = Set(items.flatMap(\.sources).compactMap(slackMessagePath))
+        let additions = suggestions.filter { item in
+            guard let path = item.sources.first.flatMap(slackMessagePath) else { return false }
+            return seen.insert(path).inserted
+        }
+        return additions.isEmpty || save(additions + items)
+    }
+
+    private func slackMessagePath(_ source: ActionItem.Source) -> String? {
+        // Workspace permalinks and app.slack.com links can point to the same channel and message.
+        source.service == "Slack" ? source.url.path : nil
     }
 
     @discardableResult

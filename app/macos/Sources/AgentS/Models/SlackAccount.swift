@@ -14,6 +14,7 @@ final class SlackRuntime: ObservableObject {
         let identity: SlackIdentity
         let client: SlackClient
         let inbox: SlackInbox
+        var scannedForActionItems = false
 
         init(identity: SlackIdentity, client: SlackClient, inbox: SlackInbox) {
             self.identity = identity
@@ -32,14 +33,16 @@ final class SlackRuntime: ObservableObject {
     @Published private(set) var error: String?
 
     private let directory: URL
+    private let actionItems: ActionItems
     private var connection: Connection?
     private var routine: SlackRoutine?
     private var sendingDraftIDs = Set<String>()
     private var started = false
     private var unavailableChannels = Set<String>()
 
-    init(directory: URL) {
+    init(directory: URL, actionItems: ActionItems) {
         self.directory = directory
+        self.actionItems = actionItems
     }
 
     func start() async {
@@ -201,15 +204,8 @@ final class SlackRuntime: ObservableObject {
     }
 
     func actionItem(for message: SlackMessage) -> ActionItem? {
-        guard let (connection, channel) = destination(channelID: message.channel),
-              let workspace = connection.identity.teamID,
-              let url = ActionItem.slackURL(workspace: workspace, channel: message.channel,
-                                            timestamp: message.ts, thread: message.threadTS),
-              let source = ActionItem.Source(author: message.author ?? message.user ?? "Slack sender",
-                                             quote: message.text, url: url) else { return nil }
-        let thread = ActionItem.SlackThread(workspace: workspace, user: connection.identity.userID,
-                                           channel: channel.id, thread: message.threadTS ?? message.ts)
-        return ActionItem(title: "Reply in \(channel.label)", proposedAction: "", sources: [source], slackThread: thread)
+        guard let (connection, channel) = destination(channelID: message.channel) else { return nil }
+        return ActionItem(slackMessage: message, identity: connection.identity, title: "Reply in \(channel.label)")
     }
 
     func destination(for thread: ActionItem.SlackThread) -> (Connection, SlackChannel)? {
@@ -271,6 +267,18 @@ final class SlackRuntime: ObservableObject {
         })
         channels.removeAll { unavailableChannels.contains($0.id) }
         await publish(connection)
+        guard self.connection === connection, !Task.isCancelled else { return }
+        if tick.needsReconnect {
+            connection.scannedForActionItems = false
+            return
+        }
+        // The first scan includes the saved transcript. A failed save can be retried
+        // from that transcript even after Slack's sync cursors have advanced.
+        guard !connection.scannedForActionItems || tick.added > 0 || tick.errors.values.contains("failed") else { return }
+        connection.scannedForActionItems = false
+        let suggestions = await connection.inbox.actionItemSuggestions(as: connection.identity, excluding: unavailableChannels)
+        guard self.connection === connection, !Task.isCancelled else { return }
+        connection.scannedForActionItems = actionItems.addSlackSuggestions(suggestions)
     }
 
     private func publish(_ connection: Connection) async {

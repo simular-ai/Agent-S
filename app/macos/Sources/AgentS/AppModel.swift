@@ -3132,7 +3132,8 @@ final class AppModel: ObservableObject {
     lazy var actionItems = ActionItems(file: files.root.appendingPathComponent("action-items.json"))
 
     lazy var githubContext = GitHubContext()
-    lazy var slack = SlackRuntime(directory: files.root.appendingPathComponent("Slack", isDirectory: true))
+    lazy var slack = SlackRuntime(directory: files.root.appendingPathComponent("Slack", isDirectory: true),
+                                 actionItems: actionItems)
     /// macOS grants these permissions to Agent S. Every This Mac agent shares the result.
     @Published private(set) var macAccessibility = MacAccess.hasAccessibility
     @Published private(set) var macScreenRecording = MacAccess.hasScreenRecording

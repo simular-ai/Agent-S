@@ -396,3 +396,40 @@ private actor Counter {
     #expect(request.split(whereSeparator: \.isNewline).first { $0.contains("@another-agent") }?.hasPrefix("> ") == true)
     #expect(ChatDraft(reply: "```openui\nroot = SlackReplyDraft(\"T123\", \"U123\", \"C123\", \"invalid\", \"text\")\n```") == nil)
 }
+
+@Test func syncedSlackHistoryYieldsOnlyFollowUpsForTheConnectedUser() async throws {
+    let transport = ScriptedSlack()
+    let inbox = temporaryInbox()
+    let channel = SlackChannel(id: "C1", name: "design")
+    let identity = SlackIdentity(team: "Team", user: "Reviewer", userID: "U1", teamID: "T1")
+    try await inbox.track(channel)
+    await transport.queue("conversations.history", #"""
+    {"ok": true, "messages": [
+      {"ts": "1735689600.000100", "user": "U2", "text": "<@U1> could you review the new deck?"},
+      {"ts": "1735689600.000200", "user": "U2", "text": "I’ve revised the landing page wireframe based on our discussion\n<@U1> <@U3>\n<https://example.com/wireframe|Wireframe>"},
+      {"ts": "1735689600.000300", "user": "U2", "text": "Which version should we ship? <@U1>", "thread_ts": "1735689600.000100"},
+      {"ts": "1735689600.000400", "user": "U2", "text": "FYI <@U1>, standup has moved."},
+      {"ts": "1735689600.000500", "user": "U2", "text": "I’ll review your draft <@U1>."},
+      {"ts": "1735689600.000600", "user": "U1", "text": "<@U1> please review this."},
+      {"ts": "1735689600.000700", "user": "U2", "text": "<@U10> please review my draft."},
+      {"ts": "1735689600.000800", "user": "U2", "text": "<@U3> please review. Adding <@U1> for visibility."},
+      {"ts": "1735689600.000900", "user": "U2", "text": "> <@U1> please review the draft"},
+      {"ts": "1735689600.001000", "user": "B1", "bot_id": "B2", "text": "Please review the draft <@U1>."}
+    ]}
+    """#)
+    let sync = SlackSync(client: SlackClient(token: { "test" }, transport: transport), inbox: inbox)
+    let tick = await sync.tick(now: Date(timeIntervalSince1970: 1_735_689_700))
+    #expect(tick.added == 10)
+
+    let suggestions = await inbox.actionItemSuggestions(as: identity, excluding: [])
+    #expect(suggestions.map(\.title) == ["Answer: Which version should we ship?",
+                                        "Review the landing page wireframe", "Review the new deck"])
+    let reply = try #require(suggestions.first)
+    #expect(reply.state == .pending)
+    #expect(reply.proposedAction.isEmpty)
+    #expect(reply.slackThread == .init(workspace: "T1", user: "U1", channel: "C1", thread: "1735689600.000100"))
+    #expect(reply.sources.first?.quote == "Which version should we ship? <@U1>")
+    #expect(reply.sources.first?.url == ActionItem.slackURL(workspace: "T1", channel: "C1",
+                                                           timestamp: "1735689600.000300", thread: "1735689600.000100"))
+    #expect(await inbox.actionItemSuggestions(as: identity, excluding: ["C1"]).isEmpty)
+}

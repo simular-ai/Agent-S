@@ -101,6 +101,14 @@ public actor SlackInbox {
         return Array(all.sorted(by: SlackMessage.before).suffix(max(0, limit)))
     }
 
+    public func actionItemSuggestions(as identity: SlackIdentity, excluding channels: Set<String>) -> [ActionItem] {
+        recent(excluding: channels, limit: cap).reversed().compactMap { message in
+            guard !Task.isCancelled,
+                  let title = SlackActionItems.title(for: message, addressedTo: identity.userID) else { return nil }
+            return ActionItem(slackMessage: message, identity: identity, title: title)
+        }
+    }
+
     public func message(channel: String, ts: String) -> SlackMessage? {
         try? load()
         return index[channel]?.first { $0.ts == ts }

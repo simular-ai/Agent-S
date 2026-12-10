@@ -29,7 +29,9 @@ struct ActionItemsView: View {
                 let current = queue.items.filter { $0.state != .dismissed }
                 let approvals = showsAgentApprovals ? agent.pendingActionItems : []
                 if current.isEmpty, approvals.isEmpty {
-                    Text("No action items yet. Add a Slack message from Context or ask an agent to find follow-ups.")
+                    Text(slack.followed.isEmpty
+                         ? "Follow Slack channels in Context to find requests automatically."
+                         : "Requests directed to you will appear here as your followed Slack channels sync.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
 
