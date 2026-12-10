@@ -3,6 +3,7 @@ import SwiftUI
 
 struct SlackContextPanel: View {
     @ObservedObject var runtime: SlackRuntime
+    let github: GitHubContext
     @ObservedObject var actionItems: ActionItems
     let ask: (ActionItem) -> Void
     let requestDraft: (String) -> Bool
@@ -17,6 +18,8 @@ struct SlackContextPanel: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                GitHubContextSection(runtime: github)
+                Divider()
                 Text("Slack").font(.headline)
                 Text("When an agent reads Slack context, the synced text is sent to its model provider.")
                     .font(.callout)
