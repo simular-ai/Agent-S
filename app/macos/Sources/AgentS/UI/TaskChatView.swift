@@ -554,7 +554,7 @@ private struct TaskChatComposer: View {
             if !suggestions.isEmpty {
                 mentionPicker(suggestions, selectedMember: selectedMember) { chooseMention($0, in: text) }
             }
-            composer(text: text, suggestions: suggestions, action: action, selectedMember: selectedMember)
+            composer(text: text, suggestions: suggestions, selectedMember: selectedMember)
         }
         .frame(maxWidth: 820, alignment: .leading)
         .padding(.horizontal, 24).padding(.top, 8).padding(.bottom, 16)
@@ -565,22 +565,16 @@ private struct TaskChatComposer: View {
     }
 
     private func composer(text: Binding<String>, suggestions: [TaskChatMember],
-                          action: TaskChatRouting.ComposerAction, selectedMember: UUID?) -> some View {
+                          selectedMember: UUID?) -> some View {
         let draftText = text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachmentDraft = attachments ?? ComposerAttachmentDraft()
         let hasAttachments = !attachmentDraft.files.isEmpty
         let recipients = room.addressedRecipients(in: draftText, hasAttachments: hasAttachments, replyingTo: target,
                                                   chosenReply: replyAgent)
-        let recipientSummary = if recipients == nil,
-                                  room.quotedRecipient(in: draftText, replyingTo: target, chosen: replyAgent) != nil {
-            "The agent you’re replying to is no longer in this group."
-        } else {
-            recipientLabel(recipients, members: room.members)
-        }
+        let recipientSummary = recipientLabel(recipients, members: room.members)
         let importing = attachmentDraft.pendingDrops > 0
         let dropTarget = isFileDropTargeted && !importing
-        let actionEnabled = action != .none
-        let actionLabel = if case .completeMention = action { "Select agent mention" } else { "Send message" }
+        let canSend = !importing && !room.members.isEmpty && (!draftText.isEmpty || hasAttachments) && recipients != nil
         return VStack(alignment: .leading, spacing: 5) {
             if let recipientSummary {
                 recipientSummaryLine(recipientSummary)
@@ -626,7 +620,7 @@ private struct TaskChatComposer: View {
                                 pasteImages: pasteImages
                             ))
                             .padding(.vertical, 9)
-                        Button { submit(text, suggestions: suggestions) } label: {
+                        Button { submit(text, suggestions: []) } label: {
                             Image(systemName: "arrow.up").font(.system(size: 14, weight: .bold))
                                 .foregroundStyle(Theme.onAccent)
                                 .frame(width: 34, height: 34)
@@ -635,10 +629,10 @@ private struct TaskChatComposer: View {
                         .buttonStyle(.plain)
                         .modifier(ChatButtonHover(tint: Theme.onAccent.opacity(0.15)))
                         .keyboardShortcut(.return, modifiers: .command)
-                        .disabled(!actionEnabled)
-                        .opacity(actionEnabled ? 1 : 0.4)
-                        .accessibilityLabel(actionLabel)
-                        .help(actionLabel)
+                        .disabled(!canSend)
+                        .opacity(canSend ? 1 : 0.4)
+                        .accessibilityLabel("Send message")
+                        .help("Send message")
                     }
                 }
                 .padding(.leading, 8).padding(.trailing, 6)
@@ -744,7 +738,7 @@ private struct TaskChatComposer: View {
 
     private func recipientLabel(_ recipients: [UUID]?, members: [TaskChatMember]) -> String? {
         guard !members.isEmpty else { return "Add members to send a message." }
-        guard let recipients else { return "Choose a group member for each @mention." }
+        guard let recipients else { return "The agent you’re replying to is no longer in this group." }
         guard !recipients.isEmpty else { return nil }
         let chosen = recipients.compactMap { id in members.first(where: { $0.id == id }) }
         return "To " + chosen.map { "@\($0.handle)" }.joined(separator: ", ")

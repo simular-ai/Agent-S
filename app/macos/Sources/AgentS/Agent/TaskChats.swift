@@ -144,9 +144,9 @@ struct TaskChatRoom: Identifiable, Codable {
                                                    replyingTo: agentID)
     }
 
-    /// Whether the text's @handles leave a half-typed mention, which must finish before sending.
-    func unfinishedMention(in text: String) -> Bool {
-        TaskChatRouting.addressedRecipients(in: text, members: members, reservedHandles: reservedHandles)?.isEmpty != false
+    /// Whether Return should complete a visible suggestion for this draft token.
+    func unfinishedMention(in token: String) -> Bool {
+        TaskChatRouting.mentionRanges(in: token, members: members, reservedHandles: reservedHandles).isEmpty
     }
 
     /// The member a reply answers: the one the person picked, else the quoted message's author.
@@ -613,8 +613,7 @@ final class TaskChats: ObservableObject {
         let offers = room.continuationOffers(for: text, hasAttachments: hasAttachments, replyingToAgent: isAgentReply)
         guard let recipients = room.addressedRecipients(in: text, hasAttachments: hasAttachments, replyingTo: target,
                                                         chosenReply: chosen) else {
-            sendErrors[id] = isAgentReply ? "The agent you’re replying to is no longer in this group."
-                : "Choose a group member for each @mention."
+            sendErrors[id] = "The agent you’re replying to is no longer in this group."
             return false
         }
         var contributors = Set<UUID>()

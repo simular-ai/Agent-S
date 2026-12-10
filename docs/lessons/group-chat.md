@@ -214,3 +214,18 @@ guest sweep, which only removes batches no chat references — not a count in th
 
 **Check.** `TaskChatsTests.anUploadStaysResolvableAfterManyNewerOnes` sends 13 uploads and expects the
 first one to still resolve.
+
+## 2026-12-09 — non-agent mentions blocked sending
+
+**Symptom.** A group message containing an unknown @handle could neither send nor appear in the
+transcript, even when it also named an agent in the room.
+
+**Cause.** `TaskChatRouting.addressedRecipients` returned nil for unresolved handles, which both
+the macOS composer and `TaskChats.send` treated as a validation failure.
+
+**Rule.** Keep unresolved handles in the message and route to the resolved members. Use the normal
+responder selection when the message addresses nobody. Keep Send available while a suggestion is
+visible so the person can submit the draft as typed.
+
+**Check.** `TaskChatsTests.nonAgentMentionsSendAndPreserveTheirText` checks the transcript and
+dispatch for an unknown handle alone and alongside an agent mention.
