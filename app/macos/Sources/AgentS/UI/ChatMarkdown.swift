@@ -85,11 +85,16 @@ struct ChatMarkdown: View {
 
     private func formattedReply(_ content: PreparedContent) -> some View {
         let codeBlocks = content.codeBlocks
+        let reply = MarkdownSelectableText(content.markdown, theme: Self.theme)
+            .markdownImagePolicy(.bundleOnly)
 
         return VStack(alignment: .leading, spacing: 4) {
             ReplyLayout(content: content) {
-                MarkdownSelectableText(content.markdown, theme: Self.theme)
-                    .markdownImagePolicy(.bundleOnly)
+                reply.hidden()
+
+                GeometryReader { geometry in
+                    reply.frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
+                }
             }
 
             if !codeBlocks.isEmpty {
@@ -158,28 +163,29 @@ struct ChatMarkdown: View {
         }
     }
 
-    // The selectable renderer measures the full document on each width change. Its height only
-    // depends on the formatted content and width because chat has no asynchronously loaded media.
+    // MarkdownSelectableText resizes its NSTextView during measurement. Keep the measuring view
+    // out of placement so speculative widths never rewrap the visible reply. The GeometryReader
+    // gives the visible renderer only the bounds SwiftUI has allocated to the row.
     private struct ReplyLayout: Layout {
         let content: PreparedContent
 
         func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-            guard let reply = subviews.first else { return .zero }
+            let measurement = subviews[0]
             guard let width = proposal.width, width.isFinite, width > 0 else {
-                return reply.sizeThatFits(proposal)
+                return measurement.sizeThatFits(proposal)
             }
             if let cached = content.heights.first(where: { $0.width == width }) {
                 return CGSize(width: width, height: cached.height)
             }
-            let size = reply.sizeThatFits(ProposedViewSize(width: width, height: nil))
+            let size = measurement.sizeThatFits(ProposedViewSize(width: width, height: nil))
             if content.heights.count == 4 { content.heights.removeFirst() }
             content.heights.append((width, size.height))
             return size
         }
 
         func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-            subviews.first?.place(at: bounds.origin, anchor: .topLeading,
-                                  proposal: ProposedViewSize(width: bounds.width, height: nil))
+            subviews[1].place(at: bounds.origin, anchor: .topLeading,
+                              proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
         }
     }
 
