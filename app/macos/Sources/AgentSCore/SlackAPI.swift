@@ -171,11 +171,25 @@ public enum SlackAPI {
         let details = try? JSONDecoder().decode(ScopeDetails.self, from: data)
         let needed = scopes(in: details?.needed)
         let provided = scopes(in: details?.provided)
+        // Report only the scopes this failure is about: the ones Slack named, plus the history
+        // scope that always travels with a read scope, and never one the token already has.
+        let relevant = needed.map { $0.intersection(Set(userScopes)) } ?? Set(userScopes)
+        let wanted = Set(relevant.flatMap { [$0] + historyPartner(of: $0) })
         let missing = userScopes.filter { scope in
+            guard wanted.contains(scope) else { return false }
             if let provided { return !provided.contains(scope) }
             return needed?.contains(scope) == true
         }
         throw SlackAPIError(code: code, missingUserScopes: missing)
+    }
+
+    /// Reading a channel's messages needs its history scope as well as its read scope.
+    private static func historyPartner(of scope: String) -> [String] {
+        switch scope {
+        case "channels:read": return ["channels:history"]
+        case "groups:read": return ["groups:history"]
+        default: return []
+        }
     }
 
     private static func scopes(in value: String?) -> Set<String>? {

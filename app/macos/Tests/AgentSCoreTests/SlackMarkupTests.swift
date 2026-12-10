@@ -19,7 +19,7 @@ struct SlackMarkupTests {
     @Test func aMentionShowsTheNameItWasGivenAndTheIDOtherwise() {
         let names = ["U06PSP9S554": "Alex Kim", "U018A4MT3QW": "Bo Chen"]
         #expect(SlackMarkup.runs("<!here> <@U06PSP9S554> <@U018A4MT3QW> look", names: names)
-                == [.text("@here Alex Kim Bo Chen look")])
+                == [.text("@here @Alex Kim @Bo Chen look")])
         #expect(SlackMarkup.plain("<@U999>", names: names) == "@U999")
     }
 

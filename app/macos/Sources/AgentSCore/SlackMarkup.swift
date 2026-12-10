@@ -94,13 +94,18 @@ public enum SlackMarkup {
             // A marker only styles when the same marker closes it on the same line.
             if let end = rest[after...].firstIndex(where: { $0 == marker || $0.isNewline }),
                rest[end] == marker, end > after {
-                flush()
-                found.append((String(rest[after..<end]), marker))
-                rest = rest[rest.index(after: end)...]
-            } else {
-                pending.append(marker)
-                rest = rest[after...]
+                let content = rest[after..<end]
+                // A marker on its own, as in "2 * 3 * 4", is arithmetic, not emphasis.
+                if let first = content.first, let last = content.last,
+                   !first.isWhitespace, !last.isWhitespace {
+                    flush()
+                    found.append((String(content), marker))
+                    rest = rest[rest.index(after: end)...]
+                    continue
+                }
             }
+            pending.append(marker)
+            rest = rest[after...]
         }
         pending += rest
         flush()

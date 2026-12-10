@@ -358,7 +358,7 @@ public actor SlackInbox {
     private func display(_ message: SlackMessage) -> String {
         let who = message.user.flatMap { names[$0] } ?? message.author
             ?? (message.isBot ? "bot" : "someone")
-        let said = SlackMarkup.plain(message.text).split(whereSeparator: \.isNewline).joined(separator: " ")
+        let said = SlackMarkup.plain(message.text, names: names).split(whereSeparator: \.isNewline).joined(separator: " ")
         return "\(message.isReply ? "↳ " : "")\(who): \(said)"
     }
 
