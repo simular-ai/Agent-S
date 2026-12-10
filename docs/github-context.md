@@ -1,0 +1,15 @@
+# GitHub context
+
+In a macOS chat, open **Context** → **Settings** → **Connect GitHub**. Create a fine-grained
+personal access token for the repositories you want to use, with read-only **Issues** and
+**Pull requests** permissions. Paste the token into Agent S, then add each repository as
+`owner/repository`. Agent S stores the token in Keychain.
+
+This Mac agents can use `github_context` to list added repositories, read recent issues and
+pull requests, or open one by repository and number. In Codex, the tool is registered when a
+new conversation starts.
+
+The connector reads GitHub on demand. Issue and pull request text goes to the model provider
+when an agent reads it. Removing a repository stops new reads through the connector.
+Disconnecting removes the token and repository list. Earlier tool reads remain subject to
+the conversation and model provider’s retention.

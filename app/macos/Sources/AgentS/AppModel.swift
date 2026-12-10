@@ -1183,12 +1183,13 @@ final class AppModel: ObservableObject {
         openRouterProxy.onCharge = { [weak self] agentID, amount in
             self?.runtimeSession(id: agentID)?.recordOpenRouterSpend(amount)
         }
-        approvals.runSlack = { [weak self] agentID, turn, name, arguments in
+        approvals.runContextTool = { [weak self] agentID, turn, name, arguments in
             guard let self, let id = UUID(uuidString: agentID), let session = self.runtimeSession(id: id),
                   session.config.privacy == .thisMac, session.config.harness == .claudeCode else {
                 return ("This turn has ended.", false)
             }
-            return await session.runSlackTool(name, arguments: arguments, turn: turn, runtime: self.slack)
+            return await session.runContextTool(name, arguments: arguments, turn: turn,
+                                                slack: self.slack, github: self.githubContext)
         }
         taskChats.attach(to: self)
         boxReconnectObserver = NotificationCenter.default.publisher(for: BoxAccount.reconnectNeeded)
@@ -3130,6 +3131,7 @@ final class AppModel: ObservableObject {
     let approvals = ApprovalServer()
     lazy var actionItems = ActionItems(file: files.root.appendingPathComponent("action-items.json"))
 
+    lazy var githubContext = GitHubContext()
     lazy var slack = SlackRuntime(directory: files.root.appendingPathComponent("Slack", isDirectory: true))
     /// macOS grants these permissions to Agent S. Every This Mac agent shares the result.
     @Published private(set) var macAccessibility = MacAccess.hasAccessibility
@@ -3158,12 +3160,12 @@ final class AppModel: ObservableObject {
         let resolveLimits = modelLimitResolver(for: session, proxyToken: apiKey)
         if config.harness == .codex {
             session.sendWithCodex(prompt, dataFolder: files.root, model: model, baseURL: baseURL, apiKey: apiKey,
-                                  slack: slack, memoryRoute: memoryRoute, resolveModelLimits: resolveLimits)
+                                  slack: slack, github: githubContext, memoryRoute: memoryRoute, resolveModelLimits: resolveLimits)
             return true
         }
         if config.harness == .deepSeek {
             session.sendWithDeepSeekOnMac(prompt, dataFolder: files.root, model: model, baseURL: baseURL, apiKey: apiKey,
-                                         slack: slack, memoryRoute: memoryRoute, verifyRoute: verifyRoute, resolveModelLimits: resolveLimits,
+                                         slack: slack, github: githubContext, memoryRoute: memoryRoute, verifyRoute: verifyRoute, resolveModelLimits: resolveLimits,
                                          resolveImageInput: deepSeekImageResolver(for: session))
             return true
         }

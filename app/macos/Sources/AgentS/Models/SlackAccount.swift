@@ -158,15 +158,18 @@ final class SlackRuntime: ObservableObject {
         await routine?.start()
     }
 
-    func setFollowed(_ channel: SlackChannel, to enabled: Bool) async {
-        guard let connection, !isBusy, channels.contains(where: { $0.id == channel.id }) else { return }
+    func setFollowed(_ selection: [SlackChannel], to enabled: Bool) async {
+        guard let connection, !isBusy else { return }
+        let selectedIDs = Set(selection.map(\.id))
+        let changedChannels = channels.filter { selectedIDs.contains($0.id) && followed.contains($0.id) != enabled }
+        guard !changedChannels.isEmpty else { return }
         isBusy = true
         error = nil
         defer { isBusy = false }
         await routine?.stop()
         do {
-            if enabled { try await connection.inbox.track(channel) }
-            else { try await connection.inbox.untrack(channel.id) }
+            if enabled { try await connection.inbox.track(changedChannels) }
+            else { try await connection.inbox.untrack(Set(changedChannels.map(\.id))) }
         } catch {
             self.error = "Couldn’t update the followed channels."
         }

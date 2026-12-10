@@ -1,7 +1,5 @@
 import Foundation
 
-typealias SlackToolHandler = @MainActor (String, [String: Any]) async -> (text: String, success: Bool)
-
 enum SlackTool {
     static let context = "slack_context"
     static let send = "slack_send"

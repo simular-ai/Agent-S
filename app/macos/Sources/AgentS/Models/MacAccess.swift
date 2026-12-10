@@ -120,7 +120,7 @@ final class ApprovalServer: @unchecked Sendable {
         _, _, _ in ("This turn has ended.", false, nil)
     }
 
-    var runSlack: @MainActor (_ agent: String, _ turn: String, _ name: String,
+    var runContextTool: @MainActor (_ agent: String, _ turn: String, _ name: String,
                               _ arguments: [String: Any]) async -> (text: String, success: Bool) = {
         _, _, _, _ in ("This turn has ended.", false)
     }
@@ -224,7 +224,7 @@ final class ApprovalServer: @unchecked Sendable {
                 "inputSchema": ["type": "object", "properties": ["command": ["type": "string"]],
                                 "required": ["command"], "additionalProperties": false],
             ]
-            reply["result"] = ["tools": [command] + SlackTool.definitions]
+            reply["result"] = ["tools": [command] + ContextTool.definitions]
         case "tools/call":
             let arguments = params["arguments"] as? [String: Any]
             let name = params["name"] as? String
@@ -236,9 +236,9 @@ final class ApprovalServer: @unchecked Sendable {
                     content.append(["type": "image", "mimeType": "image/png", "data": image.base64EncodedString()])
                 }
                 reply["result"] = ["isError": !result.success, "content": content]
-            } else if let name, name == SlackTool.context || name == SlackTool.send,
+            } else if let name, ContextTool.labels[name] != nil,
                       arguments != nil || params["arguments"] == nil {
-                let result = await runSlack(agent, turn, name, arguments ?? [:])
+                let result = await runContextTool(agent, turn, name, arguments ?? [:])
                 reply["result"] = ["isError": !result.success, "content": [["type": "text", "text": result.text]]]
             } else {
                 reply["error"] = ["code": -32602, "message": "The tool or its arguments are invalid."]

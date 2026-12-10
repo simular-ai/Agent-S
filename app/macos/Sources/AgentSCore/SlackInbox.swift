@@ -137,33 +137,49 @@ public actor SlackInbox {
 
     @discardableResult
     public func track(_ channel: SlackChannel) throws -> Tracked {
+        try track([channel])[0]
+    }
+
+    @discardableResult
+    public func track(_ channels: [SlackChannel]) throws -> [Tracked] {
         try load()
-        let previous = trackedChannels[channel.id]
-        var entry = previous ?? Tracked(id: channel.id, name: channel.name,
-                                                           isPrivate: channel.isPrivate)
-        entry.name = channel.name
-        entry.isPrivate = channel.isPrivate
-        trackedChannels[channel.id] = entry
+        guard !channels.isEmpty else { return [] }
+        let previous = trackedChannels
+        let entries = channels.map { channel in
+            Tracked(id: channel.id, name: channel.name, isPrivate: channel.isPrivate,
+                    lastTS: previous[channel.id]?.lastTS)
+        }
+        for entry in entries {
+            trackedChannels[entry.id] = entry
+        }
         do { try saveChannels() }
         catch {
-            trackedChannels[channel.id] = previous
+            trackedChannels = previous
             throw error
         }
-        return entry
+        return entries
     }
 
     public func untrack(_ channel: String) throws {
+        try untrack([channel])
+    }
+
+    public func untrack(_ channels: Set<String>) throws {
         try load()
-        guard trackedChannels[channel] != nil else { return }
-        let kept = index.filter { $0.key != channel }
+        let removed = channels.intersection(trackedChannels.keys)
+        guard !removed.isEmpty else { return }
+        let kept = index.filter { !removed.contains($0.key) }
         try rewriteTranscript(kept.values.flatMap { $0 })
-        for message in index.removeValue(forKey: channel) ?? [] {
-            seen.remove("\(message.channel)|\(message.ts)")
+        let previous = trackedChannels
+        for channel in removed {
+            for message in index.removeValue(forKey: channel) ?? [] {
+                seen.remove("\(message.channel)|\(message.ts)")
+            }
+            trackedChannels.removeValue(forKey: channel)
         }
-        let previous = trackedChannels.removeValue(forKey: channel)
         do { try saveChannels() }
         catch {
-            trackedChannels[channel] = previous
+            trackedChannels = previous
             throw error
         }
     }
