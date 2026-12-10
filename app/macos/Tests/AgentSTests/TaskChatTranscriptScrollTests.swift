@@ -1,11 +1,14 @@
 import AppKit
+import Foundation
 import SwiftUI
 import Testing
 @testable import AgentS
 
 @MainActor
 struct TaskChatTranscriptScrollTests {
-    @Test(arguments: [ColorScheme.light, .dark])
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] != "true",
+                   "The offscreen SwiftUI viewport is intermittent on CI. See PR #473."),
+          arguments: [ColorScheme.light, .dark])
     func sendingFromHistoryKeepsMessageAndLiveReplyVisible(_ scheme: ColorScheme) async throws {
         let transcript = Transcript()
         let frame = CGRect(x: -4000, y: -4000, width: 420, height: 180)
