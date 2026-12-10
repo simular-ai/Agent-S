@@ -103,25 +103,28 @@ struct WorkspaceCardTests {
     /// The other half of the guarantee: a turn that finds the name already taken must find a whole
     /// card, not the file the winner is still filling. A card big enough to take real time to write
     /// is what makes the difference visible.
-    @Test func aCardIsNeverVisibleHalfWritten() throws {
+    @Test(.timeLimit(.minutes(1))) func aCardIsNeverVisibleHalfWritten() async throws {
         let folder = try folder()
         let card = WorkspaceCard(repoPath: String(repeating: "a", count: 8_000_000), machine: "m",
                                  buildCommand: "b", testCommand: "t", mergeRule: "r")
-        let path = folder.appendingPathComponent(WorkspaceCard.fileName).path
+        let target = folder.appendingPathComponent(WorkspaceCard.fileName)
+        let expected = Data(card.markdown.utf8)
         let finished = Locked(false)
-        DispatchQueue.global().async {
-            _ = try? card.writeIfAbsent(in: folder)
-            finished.update { $0 = true }
+        let writer = Task.detached {
+            defer { finished.update { $0 = true } }
+            return try card.writeIfAbsent(in: folder)
         }
-        var halfWritten = 0
-        let deadline = Date().addingTimeInterval(10)
-        while !finished.value, Date() < deadline {
-            if let text = try? String(contentsOfFile: path, encoding: .utf8), text != card.markdown {
-                halfWritten += 1
+        var sawPartialCard = false
+        while !finished.value {
+            if let observed = try? Data(contentsOf: target), observed != expected {
+                sawPartialCard = true
+                break
             }
+            try await Task.sleep(for: .milliseconds(1))
         }
-        #expect(halfWritten == 0)
-        #expect(try text(in: folder) == card.markdown)
+        try #require(await writer.value)
+        #expect(!sawPartialCard)
+        #expect(try Data(contentsOf: target) == expected)
     }
 
     @Test func thePublishedCardIsPrivateAndLeavesNoTemporaryFile() throws {

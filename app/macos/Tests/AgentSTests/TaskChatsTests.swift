@@ -8,6 +8,25 @@ struct TaskChatsTests {
     private let agent = AgentConfig(name: "Test agent", privacy: .thisMac, harness: .codex,
                                     provider: .codexAccount, ollamaModel: "", openRouterModel: "")
 
+    @Test(arguments: [false, true])
+    func nonAgentMentionsSendAndPreserveTheirText(addressesPeer: Bool) throws {
+        let roomID = UUID()
+        let peer = AgentConfig(name: "Peer agent", privacy: .thisMac, harness: .deepSeek,
+                               provider: .ollama, ollamaModel: "", openRouterModel: "")
+        let files = try makeFixture([roomID], peers: addressesPeer ? [peer] : [])
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+        let text = addressesPeer ? "@peer-agent ask @alice" : "Ask @alice"
+
+        try #require(chats.send(text, to: roomID))
+        #expect(chats.rooms.first?.messages.last?.text == text)
+        #expect(chats.sendError(for: roomID) == nil)
+
+        let agents = addressesPeer ? [agent, peer] : [agent]
+        chats.advance(agents: agents.map { AgentSession(config: $0) }) { _, _, _ in .started }
+        #expect(chats.activeRuns(for: roomID).map(\.member.id) == [addressesPeer ? peer.id : agent.id])
+    }
+
     @Test func taskCardsTrackOnlyLiveRunsForTheirRequests() throws {
         let roomID = UUID()
         let peer = AgentConfig(name: "Peer agent", privacy: .thisMac, harness: .deepSeek,

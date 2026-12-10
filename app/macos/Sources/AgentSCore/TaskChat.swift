@@ -289,34 +289,29 @@ public enum TaskChatRouting {
         return activeMembers.isEmpty && !earlierReplyIsWaiting
     }
 
-    /// Nil means an explicit mention could not be resolved. An unaddressed message goes to the roster.
+    /// A message with no resolved agent mentions goes to the roster.
     public static func userRecipients(in text: String, members: [TaskChatMember], reservedHandles: Set<String> = []) -> [UUID]? {
         guard let recipients = addressedRecipients(in: text, members: members, reservedHandles: reservedHandles) else { return nil }
         return recipients.isEmpty ? nextRecipients(members.map(\.id), members: members, excluding: []) : recipients
     }
 
     /// A quoted agent reply keeps the quoted agent and adds everyone the text mentions, so a reply
-    /// can pull in a second member without dropping the one it answers. Nil means an address is
-    /// unavailable. An empty result leaves the choice to the caller.
+    /// can pull in a second member without dropping the one it answers. Unknown handles stay in
+    /// the message text. Nil means the quoted agent has left the room. An empty result leaves
+    /// the choice to the caller.
     public static func addressedRecipients(in text: String, members: [TaskChatMember], reservedHandles: Set<String> = [],
                                            replyingTo agentID: UUID? = nil) -> [UUID]? {
-        let mentions = mentions(in: text, members: members, reservedHandles: reservedHandles)
-        let mentioned = mentions.compactMap(\.id)
+        let mentioned = mentions(in: text, members: members, reservedHandles: reservedHandles).map(\.id)
         guard let agentID else {
-            guard mentioned.count == mentions.count else { return nil }
             return nextRecipients(mentioned, members: members, excluding: [])
         }
         guard members.contains(where: { $0.id == agentID }) else { return nil }
-        // A quoted reply already has a destination, so an @handle that no longer resolves is left
-        // as prose rather than blocking the send.
         return nextRecipients([agentID] + mentioned, members: members, excluding: [])
     }
 
     public static func mentionRanges(in text: String, members: [TaskChatMember],
                                      reservedHandles: Set<String> = []) -> [Range<String.Index>] {
-        mentions(in: text, members: members, reservedHandles: reservedHandles).compactMap {
-            $0.id == nil ? nil : $0.range
-        }
+        mentions(in: text, members: members, reservedHandles: reservedHandles).map(\.range)
     }
 
     /// A bare instruction to resume the previous request, without replacing or redirecting it.
@@ -326,13 +321,13 @@ public enum TaskChatRouting {
     }
 
     private static func mentions(in text: String, members: [TaskChatMember],
-                                 reservedHandles: Set<String>) -> [(id: UUID?, range: Range<String.Index>)] {
+                                 reservedHandles: Set<String>) -> [(id: UUID, range: Range<String.Index>)] {
         let handles = aliases(for: members, using: \.handle)
         let names = aliases(for: members, using: \.name).filter { !reservedHandles.contains($0.key) }
         // Handles remain authoritative when somebody's display name is spelled the same way.
         let targets = handles.merging(names) { handle, _ in handle }
         let tokens = targets.keys.sorted { $0.count > $1.count }
-        var resolved: [(UUID?, Range<String.Index>)] = []
+        var resolved: [(UUID, Range<String.Index>)] = []
         for line in routableLines(in: text) {
             let bounds = NSRange(line.startIndex..<line.endIndex, in: text)
             let code = inlineCode.matches(in: text, range: bounds).map(\.range)
@@ -343,10 +338,8 @@ public enum TaskChatRouting {
                 let tokensAtStart = tokens.lazy.compactMap { token in
                     mentionEnd(for: token, in: tail).map { (token, $0) }
                 }
-                if let (token, end) = tokensAtStart.first, let ids = targets[token], ids.count == 1 {
-                    resolved.append((ids.first, start.lowerBound..<end))
-                } else {
-                    resolved.append((nil, start))
+                if let (token, end) = tokensAtStart.first, let ids = targets[token], ids.count == 1, let id = ids.first {
+                    resolved.append((id, start.lowerBound..<end))
                 }
             }
         }
