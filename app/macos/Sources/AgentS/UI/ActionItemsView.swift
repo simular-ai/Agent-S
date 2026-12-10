@@ -28,9 +28,7 @@ struct ActionItemsView: View {
                 }
                 let approvals = showsAgentApprovals ? agent.pendingActionItems : []
                 if queue.items.allSatisfy(isAddressed), approvals.isEmpty {
-                    Text(slack.followed.isEmpty
-                         ? "Follow Slack channels in Context to find requests automatically."
-                         : "Requests directed to you will appear here as your followed Slack channels sync.")
+                    Text("Follow Slack channels to find requests automatically, or add messages from the Gmail feed in Context.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
 
@@ -168,7 +166,7 @@ private struct ActionItemSuggestionList: View {
     }
 }
 
-private struct ActionItemSummary<Controls: View>: View {
+struct ActionItemSummary<Controls: View>: View {
     let item: ActionItem
     let names: [String: String]
     let priority: ActionItem.Priority
@@ -186,8 +184,8 @@ private struct ActionItemSummary<Controls: View>: View {
                     let isSlack = source.service == "Slack"
                     Text(verbatim: isSlack ? SlackMarkup.authorName(source.author, names: names) : source.author)
                         .font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                    if let date = source.slackMessageDate {
-                        SlackMessageTimestamp(date: date, now: now)
+                    if let date = source.messageDate {
+                        ContextMessageTimestamp(date: date, now: now)
                     }
                     ActionItemQuote(text: source.quote, names: names, isSlack: isSlack)
                     Link("Open in \(source.service)", destination: source.url).font(.caption)
