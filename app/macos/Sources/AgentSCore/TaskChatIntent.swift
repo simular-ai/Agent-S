@@ -11,6 +11,8 @@ extension TaskChatResponder {
         public let contributorMessageIDs: [UUID]
         public let suitableMemberIDs: [UUID]
         public let bestFitMemberIDs: [UUID]?
+        public let matchedAssignmentRuleID: UUID?
+        public let newAssignmentCondition: String?
     }
 
     public enum RoutingOutcome: Sendable {
@@ -64,7 +66,14 @@ extension TaskChatResponder {
 
         let continuationOwner = priorOwner ?? (linkedUpdate ? nil : context.previousResponderID)
         if continuing, let id = continuationOwner, eligible.contains(id) {
-            return .assign(.init(responderID: id, canLearn: false), eligibleMemberIDs: suitable, contributors: [])
+            return .assign(.init(responderID: id), eligibleMemberIDs: suitable, contributors: [])
+        }
+
+        if !independent, !continuing, let ruleID = interpretation?.matchedAssignmentRuleID,
+           let rule = conditionalRules(for: context).first(where: { $0.id == ruleID }),
+           eligible.contains(rule.preferredResponderID) {
+            return .assign(.init(responderID: rule.preferredResponderID),
+                           eligibleMemberIDs: suitable, contributors: excluded)
         }
 
         let rankingText = interpretation == nil && independent
@@ -77,10 +86,17 @@ extension TaskChatResponder {
                              previousResponderID: nil, hasAttachments: context.hasAttachments,
                              groupDescription: context.groupDescription,
                              assignmentMemory: independent || continuing ? [] : context.assignmentMemory)
-        guard let choice = fallbackDecision(for: ranked) else { return .noEligibleMember }
-        let learn = !independent && !continuing && context.candidates.count > 1
-            && (interpretation == nil ? choice.canLearn : candidates.count == 1)
-        return .assign(.init(responderID: choice.responderID, canLearn: learn),
+        let canLearn = !independent && !continuing && context.candidates.count > 1
+        guard let choice = fallbackDecision(for: ranked, canProposeCondition: canLearn && interpretation == nil)
+        else { return .noEligibleMember }
+        let condition: AssignmentCondition?
+        if canLearn, candidates.count == 1 || preferred.count == 1,
+           let proposed = interpretation?.newAssignmentCondition {
+            condition = AssignmentCondition(text: proposed.trimmingCharacters(in: .whitespacesAndNewlines))
+        } else {
+            condition = choice.assignmentCondition
+        }
+        return .assign(.init(responderID: choice.responderID, assignmentCondition: condition),
                        eligibleMemberIDs: suitable, contributors: excluded)
     }
 

@@ -36,6 +36,5 @@ public enum TaskChatRecovery {
             groupDescription: context.groupDescription, assignmentMemory: context.assignmentMemory)
         // The request did not change, so taking over teaches nothing new about who it belongs to.
         return TaskChatResponder.fallbackDecision(for: narrowed)
-            .map { TaskChatResponder.Decision(responderID: $0.responderID, canLearn: false) }
     }
 }
