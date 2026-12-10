@@ -14,7 +14,6 @@ final class SlackRuntime: ObservableObject {
         let identity: SlackIdentity
         let client: SlackClient
         let inbox: SlackInbox
-        var scannedForActionItems = false
 
         init(identity: SlackIdentity, client: SlackClient, inbox: SlackInbox) {
             self.identity = identity
@@ -27,6 +26,8 @@ final class SlackRuntime: ObservableObject {
     @Published private(set) var identity: SlackIdentity?
     /// Slack user ID → the name a card shows, learned from `users.list`.
     @Published private(set) var names: [String: String] = [:]
+    @Published private(set) var avatars: [String: URL] = [:]
+    @Published private(set) var pendingMessages: [SlackMessage] = []
     /// True when the saved token predates `users:read`, so cards fall back to raw IDs.
     @Published private(set) var namesUnavailable = false
     @Published private(set) var channels: [SlackChannel] = []
@@ -101,7 +102,7 @@ final class SlackRuntime: ObservableObject {
             self.identity = identity
             self.channels = channels
             hasToken = true
-            let routine = SlackRoutine(sync: SlackSync(client: activeClient, inbox: inbox)) { [weak self, weak connection] tick in
+            let routine = SlackRoutine(sync: SlackSync(client: activeClient, inbox: inbox, userID: identity.userID)) { [weak self, weak connection] tick in
                 guard let self, let connection else { return }
                 await self.report(tick, from: connection)
             }
@@ -125,6 +126,8 @@ final class SlackRuntime: ObservableObject {
         connection = nil
         identity = nil
         names = [:]
+        avatars = [:]
+        pendingMessages = []
         namesUnavailable = false
         hasToken = false
         channels = []
@@ -169,9 +172,6 @@ final class SlackRuntime: ObservableObject {
         await routine?.start()
     }
 
-    /// Slack stores an author as `U09Q41419DY`. A card, and a prompt, show the person's name.
-    func resolvedAuthor(_ author: String) -> String { names[author] ?? author }
-
     func displayName(for message: SlackMessage) -> String {
         if let user = message.user, let name = names[user] { return name }
         return message.author ?? message.user ?? "Slack sender"
@@ -183,19 +183,20 @@ final class SlackRuntime: ObservableObject {
         guard let connection, !fetchingNames else { return }
         fetchingNames = true
         defer { fetchingNames = false }
+        var missingScope = false
         do {
             let people = try await connection.client.users()
-            try await connection.inbox.recordNames(SlackAPI.names(of: people))
-            guard self.connection === connection else { return }
-            names = await connection.inbox.knownNames()
-            namesUnavailable = false
+            try Task.checkCancellation()
+            try await connection.inbox.recordPeople(people)
         } catch let error as SlackAPIError {
-            guard self.connection === connection else { return }
-            names = await connection.inbox.knownNames()
-            namesUnavailable = error.code == "missing_scope" || error.missingUserScopes.contains("users:read")
-        } catch {
-            names = await connection.inbox.knownNames()
-        }
+            missingScope = error.code == "missing_scope" || error.missingUserScopes.contains("users:read")
+        } catch {}
+        let names = await connection.inbox.knownNames()
+        let avatars = await connection.inbox.knownAvatars()
+        guard self.connection === connection, !Task.isCancelled else { return }
+        self.names = names
+        self.avatars = avatars
+        namesUnavailable = missingScope
     }
 
     /// A message can arrive from someone who was not in the workspace at connect time.
@@ -222,6 +223,7 @@ final class SlackRuntime: ObservableObject {
             self.error = "Couldn’t update the followed channels."
         }
         await publish(connection)
+        pendingMessages.removeAll { !followed.contains($0.channel) }
         await routine?.start()
     }
 
@@ -240,12 +242,14 @@ final class SlackRuntime: ObservableObject {
         return (connection, channel)
     }
 
-    func recentMessages() async -> [SlackMessage] {
-        guard let connection else { return [] }
-        let excluded = unavailableChannels
-        let messages = await connection.inbox.recent(excluding: excluded, limit: 40)
-        guard self.connection === connection, unavailableChannels == excluded else { return [] }
-        return messages.reversed().filter { followed.contains($0.channel) }
+    func post(using connection: Connection, channel: String, text: String, thread: String?) async throws -> SlackMessage {
+        let sent = try await connection.client.post(channel: channel, text: text, threadTS: thread)
+        if let thread, self.connection === connection {
+            // Slack has confirmed delivery. A cache write failure must not invite a resend.
+            try? await connection.inbox.recordReply(channel: channel, thread: thread, timestamp: sent.ts)
+            await publishAttention(connection)
+        }
+        return sent
     }
 
     func actionItem(for message: SlackMessage) -> ActionItem? {
@@ -298,7 +302,7 @@ final class SlackRuntime: ObservableObject {
             throw DraftError("Enter a valid Slack reply of up to 4,000 characters.")
         }
         do {
-            let sent = try await connection.client.post(channel: post.channel, text: post.text, threadTS: post.thread)
+            let sent = try await self.post(using: connection, channel: post.channel, text: post.text, thread: post.thread)
             UserDefaults.standard.set(sent.ts, forKey: SlackDraftEdits.sentKey(messageID))
             return sent.ts
         } catch {
@@ -320,18 +324,17 @@ final class SlackRuntime: ObservableObject {
         channels.removeAll { unavailableChannels.contains($0.id) }
         await publish(connection)
         guard self.connection === connection, !Task.isCancelled else { return }
-        if tick.needsReconnect {
-            connection.scannedForActionItems = false
-            return
-        }
-        // The first scan includes the saved transcript. A failed save can be retried
-        // from that transcript even after Slack's sync cursors have advanced.
-        guard !connection.scannedForActionItems || tick.added > 0 || tick.errors.values.contains("failed") else { return }
-        connection.scannedForActionItems = false
-        let suggestions = await connection.inbox.actionItemSuggestions(as: connection.identity, excluding: unavailableChannels)
-        guard self.connection === connection, !Task.isCancelled else { return }
-        connection.scannedForActionItems = actionItems.addSlackSuggestions(suggestions)
-        await resolveMissingNames(connection)
+        guard !tick.needsReconnect else { return }
+        await publishAttention(connection)
+        if tick.added > 0 { await resolveMissingNames(connection) }
+    }
+
+    private func publishAttention(_ connection: Connection) async {
+        let excluded = unavailableChannels
+        let attention = await connection.inbox.attention(as: connection.identity, excluding: excluded)
+        guard self.connection === connection, unavailableChannels == excluded, !Task.isCancelled else { return }
+        pendingMessages = attention.pending.filter { followed.contains($0.channel) }
+        actionItems.reconcileSlack(attention, as: connection.identity)
     }
 
     private func publish(_ connection: Connection) async {

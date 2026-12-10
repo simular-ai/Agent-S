@@ -39,13 +39,44 @@ final class ActionItems: ObservableObject {
         return save([item] + items)
     }
 
-    func addSlackSuggestions(_ suggestions: [ActionItem]) -> Bool {
-        var seen = Set(items.flatMap(\.sources).compactMap(slackMessagePath))
-        let additions = suggestions.filter { item in
+    func reconcileSlack(_ attention: SlackInbox.Attention, as identity: SlackIdentity) {
+        let updated = items.map { item in
+            let paths = slackPaths(for: item, as: identity)
+            guard !paths.isEmpty, paths.count == item.sources.count else { return item }
+            var item = item
+            if paths.allSatisfy(attention.addressedPaths.contains) {
+                item.slackAddressed = true
+            } else if paths.contains(where: attention.pendingPaths.contains) {
+                item.slackAddressed = nil
+            }
+            return item
+        }
+        var seen = Set(updated.flatMap { slackPaths(for: $0, as: identity) })
+        let additions = attention.suggestions.filter { item in
             guard let path = item.sources.first.flatMap(slackMessagePath) else { return false }
             return seen.insert(path).inserted
         }
-        return additions.isEmpty || save(additions + items)
+        if !additions.isEmpty || updated != items { _ = save(additions + updated) }
+    }
+
+    func dismissedSlackPaths(as identity: SlackIdentity) -> Set<String> {
+        Set(items.flatMap { item in
+            switch item.state {
+            case .dismissed, .sent: return slackPaths(for: item, as: identity)
+            default: return []
+            }
+        })
+    }
+
+    private func slackPaths(for item: ActionItem, as identity: SlackIdentity) -> [String] {
+        if let thread = item.slackThread,
+           thread.user != identity.userID || thread.workspace != identity.teamID { return [] }
+        return item.sources.compactMap { source in
+            guard let path = slackMessagePath(source) else { return nil }
+            let team = URLComponents(url: source.url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first { $0.name == "team" }?.value
+            return team == nil || team == identity.teamID ? path : nil
+        }
     }
 
     private func slackMessagePath(_ source: ActionItem.Source) -> String? {
@@ -55,7 +86,8 @@ final class ActionItems: ObservableObject {
 
     @discardableResult
     func update(_ item: ActionItem, from state: ActionItem.State) -> Bool {
-        guard let index = items.firstIndex(where: { $0.id == item.id && $0.state == state }) else { return false }
+        guard let index = items.firstIndex(where: { $0.id == item.id && $0.state == state }),
+              item.state != .inProgress || items[index].slackAddressed != true else { return false }
         var updated = items
         updated[index] = item
         return save(updated)

@@ -457,3 +457,61 @@ private actor Counter {
                                                            timestamp: "1735689600.000300", thread: "1735689600.000100"))
     #expect(await inbox.actionItemSuggestions(as: identity, excluding: ["C1"]).isEmpty)
 }
+
+@Test func slackAttentionRefreshesRepliesAndReactionsWithoutNewChannelMessages() async throws {
+    let transport = ScriptedSlack()
+    let inbox = temporaryInbox()
+    let identity = SlackIdentity(team: "Team", user: "Reviewer", userID: "U1", teamID: "T1")
+    try await inbox.track(SlackChannel(id: "C1", name: "design"))
+    let root = #"{"ts":"1735689600.000100","user":"U2","text":"<@U1> please check the deck."}"#
+    let reaction = #"{"ts":"1735689600.000300","user":"U2","text":"<@U1> please check the specs.","reactions":[{"name":"eyes","users":["U1"]}]}"#
+    let reactionRemoved = #"{"ts":"1735689600.000300","user":"U2","text":"<@U1> please check the specs.","reactions":[{"name":"eyes","users":["U3"]}]}"#
+    let followUp = #"{"ts":"1735689600.000900","thread_ts":"1735689600.000100","user":"U2","text":"<@U1> please check the revised deck."}"#
+    let otherReply = #"{"ts":"1735689600.000400","thread_ts":"1735689600.000100","user":"U3","text":"I have it."}"#
+    let ownReply = #"{"ts":"1735689600.000500","thread_ts":"1735689600.000100","user":"U1","text":"Reviewed."}"#
+    func page(_ messages: String, cursor: String = "") -> String {
+        #"{"ok":true,"messages":[\#(messages)],"response_metadata":{"next_cursor":"\#(cursor)"}}"#
+    }
+    await transport.queue("conversations.history", page([root, reaction, followUp].joined(separator: ",")))
+    await transport.queue("conversations.replies", page([root, otherReply, followUp].joined(separator: ",")))
+    await transport.queue("conversations.replies", page(reaction))
+    let sync = SlackSync(client: SlackClient(token: { "test" }, transport: transport), inbox: inbox, userID: identity.userID)
+    let now = Date(timeIntervalSince1970: 1_735_689_700)
+    _ = await sync.tick(now: now)
+    #expect(await inbox.attention(as: identity, excluding: []).suggestions.map(\.title) ==
+            ["Check the revised deck", "Check the deck"])
+
+    await transport.queue("conversations.history", page(""))
+    await transport.queue("conversations.replies", page(root, cursor: "next"))
+    await transport.queue("conversations.replies", page([otherReply, ownReply, followUp].joined(separator: ",")))
+    await transport.queue("conversations.replies", page(reactionRemoved))
+    #expect(await sync.tick(now: now.addingTimeInterval(60)).added == 0)
+    let reopened = SlackInbox(directory: inbox.transcriptURL.deletingLastPathComponent())
+    let attention = await reopened.attention(as: identity, excluding: [])
+    #expect(attention.suggestions.map(\.title) == ["Check the revised deck", "Check the specs"])
+    #expect(attention.addressedPaths == ["/archives/C1/p1735689600000100"])
+    #expect(await transport.calls("conversations.replies").contains { $0.parameters["cursor"] == "next" })
+
+    try await reopened.recordReply(channel: "C1", thread: "1735689600.000100", timestamp: "1735689601.000100")
+    #expect(await reopened.attention(as: identity, excluding: []).suggestions.map(\.title) == ["Check the specs"])
+    #expect(await reopened.cursor(for: "C1") == "1735689600.000900")
+}
+
+@Test func slackPeopleCacheUpgradesLegacyNamesAndPersistsProfilePhotos() async throws {
+    let inbox = temporaryInbox()
+    try FileManager.default.createDirectory(at: inbox.peopleURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data(#"{"U1":"Ana (old)","U2":"Former member"}"#.utf8).write(to: inbox.peopleURL)
+    #expect(await inbox.knownNames()["U1"] == "Ana (old)")
+    let data = Data(#"""
+    {"ok":true,"members":[
+      {"id":"U1","name":"ana","profile":{"display_name":"Ana","image_48":"https://avatars.slack-edge.com/ana.png","image_72":"https://avatars.slack-edge.com/large.png"}},
+      {"id":"U3","name":"bo","profile":{"image_48":"http://example.com/insecure.png","image_72":"https://avatars.slack-edge.com/bo.png"}}
+    ]}
+    """#.utf8)
+    try await inbox.recordPeople(SlackAPI.users(from: data))
+    let reopened = SlackInbox(directory: inbox.peopleURL.deletingLastPathComponent())
+    #expect(await reopened.knownNames() == ["U1": "Ana", "U2": "Former member", "U3": "bo"])
+    #expect(await reopened.knownAvatars().mapValues(\.absoluteString) == [
+        "U1": "https://avatars.slack-edge.com/ana.png", "U3": "https://avatars.slack-edge.com/bo.png"
+    ])
+}

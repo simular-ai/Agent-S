@@ -25,13 +25,16 @@ public actor SlackSync {
     private let client: SlackClient
     private let inbox: SlackInbox
     private let pageSize: Int
+    private let userID: String?
+    private var checkedThreads: [SlackInbox.Thread: Date] = [:]
     private var lastTick: Tick?
     private var resumeAtChannel: String?
 
-    public init(client: SlackClient, inbox: SlackInbox, pageSize: Int = 50) {
+    public init(client: SlackClient, inbox: SlackInbox, pageSize: Int = 50, userID: String? = nil) {
         self.client = client
         self.inbox = inbox
         self.pageSize = pageSize
+        self.userID = userID
     }
 
     public func last() -> Tick? { lastTick }
@@ -69,9 +72,34 @@ public actor SlackSync {
             }
         }
         _ = try? await inbox.prune(now: now)
+        if let userID, !Task.isCancelled {
+            await refreshThreadAttention(user: userID, excluding: Set(errors.keys), now: now)
+        }
         let tick = Tick(at: now, channels: channels.count, added: added, errors: errors)
         lastTick = tick
         return tick
+    }
+
+    private func refreshThreadAttention(user: String, excluding channels: Set<String>, now: Date) async {
+        let threads = await inbox.attentionThreads(for: user, excluding: channels)
+        let known = Set(threads)
+        checkedThreads = checkedThreads.filter { known.contains($0.key) }
+        // Give new threads priority, then revisit the least recently checked. Keep the
+        // number of thread checks bounded and let SlackClient honor any retry-after for this method.
+        let ordered = threads.sorted { checkedThreads[$0, default: .distantPast] < checkedThreads[$1, default: .distantPast] }
+        for thread in ordered.prefix(8) {
+            guard !Task.isCancelled else { return }
+            do {
+                let messages = try await client.replies(channel: thread.channel, thread: thread.ts)
+                try Task.checkCancellation()
+                try await inbox.recordThread(thread, messages: messages, user: user)
+            } catch let error as SlackAPIError where error.code == "ratelimited" || error.needsReconnect {
+                return
+            } catch {
+                // Keep previous evidence and give other threads a turn before retrying.
+            }
+            checkedThreads[thread] = now
+        }
     }
 }
 

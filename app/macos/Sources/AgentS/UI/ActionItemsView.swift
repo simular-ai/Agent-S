@@ -26,9 +26,8 @@ struct ActionItemsView: View {
                 if let error = queue.error {
                     Text(error).font(.callout).foregroundStyle(.red)
                 }
-                let current = queue.items.filter { $0.state != .dismissed }
                 let approvals = showsAgentApprovals ? agent.pendingActionItems : []
-                if current.isEmpty, approvals.isEmpty {
+                if queue.items.allSatisfy(isAddressed), approvals.isEmpty {
                     Text(slack.followed.isEmpty
                          ? "Follow Slack channels in Context to find requests automatically."
                          : "Requests directed to you will appear here as your followed Slack channels sync.")
@@ -45,20 +44,28 @@ struct ActionItemsView: View {
                     }
                     .modifier(ActionItemCardStyle())
                 }
-                ForEach(current) { item in
-                    ActionItemSummary(item: item) {
-                        controls(for: item)
-                    }
-                }
-                let dismissed = queue.items.filter { $0.state == .dismissed }
-                if !dismissed.isEmpty {
-                    DisclosureGroup("Dismissed (\(dismissed.count))", isExpanded: $showHistory) {
-                        ForEach(dismissed) { item in
-                            ActionItemSummary(item: item) {
-                                Button("Restore") { setState(.pending, for: item) }.controlSize(.small)
-                            }
+                ActionItemAgeTimeline(items: queue.items) { now in
+                    let ranked = ActionItem.ranked(queue.items, item: { $0 }, as: slack.identity, at: now)
+                    ForEach(ranked.filter { !isAddressed($0.value) }, id: \.value.id) { entry in
+                        ActionItemSummary(item: entry.value, names: slack.names, priority: entry.priority, now: now) {
+                            controls(for: entry.value)
                         }
-                        .padding(.top, 6)
+                    }
+                    let history = ranked.filter { isAddressed($0.value) }
+                    if !history.isEmpty {
+                        DisclosureGroup("Addressed (\(history.count))", isExpanded: $showHistory) {
+                            ForEach(history, id: \.value.id) { entry in
+                                let item = entry.value
+                                ActionItemSummary(item: item, names: slack.names, priority: entry.priority, now: now) {
+                                    if item.state == .dismissed {
+                                        Button("Restore") { setState(.pending, for: item) }.controlSize(.small)
+                                    } else if case let .sent(url) = item.state {
+                                        Link("View sent reply in Slack", destination: url).font(.callout)
+                                    }
+                                }
+                            }
+                            .padding(.top, 6)
+                        }
                     }
                 }
             }
@@ -68,6 +75,13 @@ struct ActionItemsView: View {
         .sheet(item: $review) { item in
             ActionReviewSheet(item: item, queue: queue, slack: slack, agent: agent) { review = nil }
                 .environmentObject(model)
+        }
+    }
+
+    private func isAddressed(_ item: ActionItem) -> Bool {
+        switch item.state {
+        case .dismissed, .sent: return true
+        default: return item.slackAddressed == true && item.state != .inProgress
         }
     }
 
@@ -124,21 +138,27 @@ struct ActionItemSuggestions: View {
     let suggestions: [ActionItem]
 
     var body: some View {
-        ActionItemSuggestionList(suggestions: suggestions, queue: model.actionItems)
+        ActionItemSuggestionList(suggestions: suggestions, queue: model.actionItems, slack: model.slack)
     }
 }
 
 private struct ActionItemSuggestionList: View {
     let suggestions: [ActionItem]
     @ObservedObject var queue: ActionItems
+    @ObservedObject var slack: SlackRuntime
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(suggestions.enumerated()), id: \.offset) { _, item in
-                ActionItemSummary(item: item) {
-                    let saved = queue.contains(item)
-                    Button(saved ? "Added to Action Items" : "Add to Action Items") { queue.add(item) }
-                        .disabled(saved).controlSize(.small)
+            ActionItemAgeTimeline(items: suggestions) { now in
+                let ranked = ActionItem.ranked(Array(suggestions.enumerated()), item: { $0.element },
+                                               as: slack.identity, at: now)
+                ForEach(ranked, id: \.value.offset) { entry in
+                    let item = entry.value.element
+                    ActionItemSummary(item: item, names: slack.names, priority: entry.priority, now: now) {
+                        let saved = queue.contains(item)
+                        Button(saved ? "Added to Action Items" : "Add to Action Items") { queue.add(item) }
+                            .disabled(saved).controlSize(.small)
+                    }
                 }
             }
             if let error = queue.error {
@@ -150,15 +170,26 @@ private struct ActionItemSuggestionList: View {
 
 private struct ActionItemSummary<Controls: View>: View {
     let item: ActionItem
+    let names: [String: String]
+    let priority: ActionItem.Priority
+    let now: Date
     @ViewBuilder var controls: Controls
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(verbatim: item.title).font(.callout.weight(.semibold))
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(verbatim: item.title).font(.callout.weight(.semibold))
+                ActionItemPriorityBadge(priority: priority)
+            }
             ForEach(Array(item.sources.enumerated()), id: \.offset) { _, source in
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: source.author).font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                    ActionItemQuote(text: source.quote)
+                    let isSlack = source.service == "Slack"
+                    Text(verbatim: isSlack ? SlackMarkup.authorName(source.author, names: names) : source.author)
+                        .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    if let date = source.slackMessageDate {
+                        SlackMessageTimestamp(date: date, now: now)
+                    }
+                    ActionItemQuote(text: source.quote, names: names, isSlack: isSlack)
                     Link("Open in \(source.service)", destination: source.url).font(.caption)
                 }
             }
@@ -177,9 +208,11 @@ private struct ActionItemSummary<Controls: View>: View {
 
 struct ActionItemQuote: View {
     let text: String
+    var names: [String: String] = [:]
+    var isSlack = false
 
     var body: some View {
-        Text(verbatim: text)
+        quoted
             .font(.callout)
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
@@ -190,7 +223,18 @@ struct ActionItemQuote: View {
                 RoundedRectangle(cornerRadius: 1).fill(.secondary.opacity(0.5)).frame(width: 2)
             }
             .accessibilityLabel("Original text")
-            .accessibilityValue(Text(verbatim: text))
+            .accessibilityValue(Text(verbatim: isSlack ? SlackMarkup.plain(text, names: names) : text))
+    }
+
+    /// Slack sends `mrkdwn`, so the quote is drawn the way the person wrote it — real names for
+    /// mentions, clickable links, real emphasis — instead of the raw `<@U123>` and `<url|label>`.
+    @ViewBuilder private var quoted: some View {
+        if isSlack {
+            Text(SlackMarkup.attributed(text, names: names))
+                .multilineTextAlignment(.leading)
+        } else {
+            Text(verbatim: text)
+        }
     }
 }
 
@@ -321,7 +365,11 @@ private struct ActionReviewSheet: View {
                 }
             }
             if let source = item.sources.first {
-                ScrollView { ActionItemQuote(text: source.quote) }.frame(maxHeight: 100)
+                ScrollView {
+                    ActionItemQuote(text: source.quote, names: slack.names,
+                                    isSlack: source.service == "Slack")
+                }
+                .frame(maxHeight: 100)
             }
             Text(item.slackThread != nil || gmailReply ? "Reply text" : "What should the agent do?")
                 .font(.caption.weight(.semibold))
@@ -350,7 +398,7 @@ private struct ActionReviewSheet: View {
             close()
             Task { @MainActor in
                 do {
-                    let sent = try await connection.client.post(channel: thread.channel, text: action.proposedAction, threadTS: thread.thread)
+                    let sent = try await slack.post(using: connection, channel: thread.channel, text: action.proposedAction, thread: thread.thread)
                     if let link = ActionItem.slackURL(workspace: thread.workspace, channel: thread.channel,
                                                       timestamp: sent.ts, thread: thread.thread) {
                         action.state = .sent(link)

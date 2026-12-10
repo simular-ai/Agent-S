@@ -20,6 +20,17 @@ public struct ActionItem: Codable, Equatable, Identifiable, Sendable {
 
         public var service: String { url.host == "mail.google.com" ? "Gmail" : "Slack" }
 
+        /// Slack permalinks encode the quoted message's Unix timestamp in microseconds.
+        /// This also works for saved sources and thread replies.
+        public var slackMessageDate: Date? {
+            let path = url.pathComponents
+            guard service == "Slack", path.count == 4, path[3].first == "p" else { return nil }
+            let digits = path[3].dropFirst()
+            guard digits.count > 6, digits.utf8.allSatisfy({ (48...57).contains($0) }),
+                  let microseconds = UInt64(digits), microseconds > 0 else { return nil }
+            return Date(timeIntervalSince1970: Double(microseconds) / 1_000_000)
+        }
+
         public init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
             guard let source = Self(author: try fields.decode(String.self, forKey: .author),
@@ -62,6 +73,7 @@ public struct ActionItem: Codable, Equatable, Identifiable, Sendable {
     public let sources: [Source]
     public let slackThread: SlackThread?
     public var state: State = .pending
+    public var slackAddressed: Bool?
 
     public init(title: String, proposedAction: String, due: String? = nil,
                 sources: [Source], slackThread: SlackThread? = nil, replyDraft: String? = nil) {
@@ -74,11 +86,13 @@ public struct ActionItem: Codable, Equatable, Identifiable, Sendable {
         self.slackThread = slackThread
     }
 
-    public init?(slackMessage message: SlackMessage, identity: SlackIdentity, title: String) {
+    public init?(slackMessage message: SlackMessage, identity: SlackIdentity, title: String,
+                 names: [String: String] = [:]) {
         guard let workspace = identity.teamID,
               let url = Self.slackURL(workspace: workspace, channel: message.channel,
                                       timestamp: message.ts, thread: message.threadTS),
-              let source = Source(author: message.author ?? message.user ?? "Slack sender",
+              let source = Source(author: message.user.flatMap { names[$0] } ?? message.author
+                                      ?? message.user ?? "Slack sender",
                                   quote: message.text, url: url) else { return nil }
         let thread = SlackThread(workspace: workspace, user: identity.userID,
                                  channel: message.channel, thread: message.threadTS ?? message.ts)
