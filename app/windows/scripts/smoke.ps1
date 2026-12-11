@@ -1,7 +1,10 @@
 param(
     [Parameter(Mandatory = $true)][string]$Executable,
     [Parameter(Mandatory = $true)][string]$EvidenceDirectory,
-    [switch]$CheckChatLayout
+    [switch]$CheckChatLayout,
+    [switch]$CheckClipboard,
+    [string]$SandboxFilesFixture,
+    [ValidateSet("Claude", "Codex")][string]$WeeklyUsageHarness
 )
 
 # Run with Windows PowerShell -STA on a fresh Windows CI desktop. No API key or tasks.
@@ -135,6 +138,37 @@ function Capture([string]$name) {
     }
     finally { $graphics.Dispose(); $bitmap.Dispose() }
 }
+function Check-ComposerClipboard($composer) {
+    $value = $composer.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $header = "Version:0.9`r`nStartHTML:{0:D10}`r`nEndHTML:{1:D10}`r`nStartFragment:{2:D10}`r`nEndFragment:{3:D10}`r`n"
+    $prefix = '<html><body><!--StartFragment-->'
+    $fragment = 'Review <a href="https://example.com/report">the report</a>.'
+    $suffix = '<!--EndFragment--></body></html>'
+    $start = ($header -f 0, 0, 0, 0).Length
+    $end = $start + $prefix.Length + $fragment.Length + $suffix.Length
+    $html = ($header -f $start, $end, ($start + $prefix.Length), ($end - $suffix.Length)) + $prefix + $fragment + $suffix
+
+    $original = [System.Windows.Forms.Clipboard]::GetDataObject()
+    try {
+        $clipboard = New-Object System.Windows.Forms.DataObject
+        $clipboard.SetData([System.Windows.Forms.DataFormats]::Html, $html)
+        $clipboard.SetText('Review the report.')
+        [System.Windows.Forms.Clipboard]::SetDataObject($clipboard)
+        $composer.SetFocus()
+        Assert-State $composer.Current.HasKeyboardFocus 'The dev composer has keyboard focus before pasting'
+        [System.Windows.Forms.SendKeys]::SendWait('^v')
+        $expected = 'Review [the report](<https://example.com/report>).'
+        for ($attempt = 0; $attempt -lt 30 -and $value.Current.Value -ne $expected; $attempt++) {
+            Start-Sleep -Milliseconds 100
+        }
+        Assert-State ($value.Current.Value -eq $expected) 'Pasting a hyperlink preserves its label and destination'
+        $value.SetValue('')
+    }
+    finally {
+        if ($null -eq $original) { [System.Windows.Forms.Clipboard]::Clear() }
+        else { [System.Windows.Forms.Clipboard]::SetDataObject($original, $true) }
+    }
+}
 function Complete-Smoke {
     $null = $process.CloseMainWindow()
     if (-not $process.WaitForExit(10000)) { throw 'Agent S did not close cleanly.' }
@@ -155,6 +189,14 @@ try {
         $prompt = 'Chat layout smoke prompt'
         $conversation = '[{"Name":"Layout smoke","Target":"ThisPc","Provider":"OpenRouter","ModelId":"organization/model-with-a-long-name-for-testing-the-narrow-chat-header","Entries":[{"Role":"You","Text":"Chat layout smoke prompt"},{"Role":"Sai","Text":"This reply should wrap within the chat column when the computer view is open.\n\n---\n\nThe divider should fit both layouts."}]}]'
         Set-Content -Path (Join-Path $env:AGENT_S_DATA_DIR 'conversations.json') -Value $conversation -Encoding ascii
+    }
+    if ($SandboxFilesFixture) {
+        Set-Content -Path (Join-Path $env:AGENT_S_DATA_DIR 'conversations.json') -Value '[{"Name":"Files smoke","Target":"Private","Harness":"DeepSeek","Provider":"Ollama","ModelId":"gemma4","Entries":[]}]' -Encoding ascii
+    }
+    if ($WeeklyUsageHarness) {
+        $seedHarness = if ($WeeklyUsageHarness -eq "Claude") { "ClaudeCode" } else { "Codex" }
+        $seed = @(@{Name="Weekly usage smoke"; Target="ThisPc"; Harness=$seedHarness; Provider="${WeeklyUsageHarness}Account"; Entries=@()})
+        Set-Content -Path (Join-Path $env:AGENT_S_DATA_DIR "conversations.json") -Value (ConvertTo-Json -InputObject $seed -Depth 4 -Compress) -Encoding ascii
     }
     $startedAt = Get-Date
     $process = Start-Process -FilePath $Executable -WorkingDirectory (Split-Path $Executable) -PassThru
@@ -180,6 +222,39 @@ try {
     Assert-State ($null -eq $stop -or -not $stop.Current.IsEnabled) 'Stop stays disabled without a running turn'
     $newAgent = Find-Element 'NewAgentButton'
     Assert-State $newAgent.Current.IsEnabled 'New agent is available without a Sai account'
+    if ($SandboxFilesFixture) {
+        (Find-Element 'PanelToggle' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        (Find-Element 'FilesTab' -Visible).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+        Assert-State ($null -ne (Find-Element 'SandboxFileLocation' -Visible)) 'Private computer opens its Files tab'
+        $folder = Find-NamedOption "Open $SandboxFilesFixture"
+        Assert-State ($null -ne $folder) 'The Dev sandbox fixture appears in the Files tab'
+        $folder.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $file = Find-NamedOption 'Preview access-check.txt'
+        Assert-State ($null -ne $file) 'Files opens a sandbox subfolder'
+        $file.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Assert-State ($null -ne (Find-NamedOption 'sandbox parity test content')) 'A sandbox file opens in the native preview'
+        (Find-NamedOption 'Close preview').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $up = Find-Element 'SandboxFilesUp' -Visible
+        for ($attempt = 0; $attempt -lt 30 -and -not $up.Current.IsEnabled; $attempt++) { Start-Sleep -Milliseconds 100 }
+        Assert-State $up.Current.IsEnabled 'Closing the preview restores the file controls'
+        $up.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Assert-State ($null -ne (Find-NamedOption "Open $SandboxFilesFixture")) 'Up returns to the sandbox work folder'
+        Complete-Smoke
+        return
+    }
+    if ($WeeklyUsageHarness) {
+        (Find-Element 'PanelToggle' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        (Find-Element 'MemoryTab' -Visible).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+        (Find-Element 'SidebarSession' -Visible).GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        (Find-Element "${WeeklyUsageHarness}WeeklyUsage" -Visible).GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        $weekly = Find-Element "${WeeklyUsageHarness}WeeklyUsageStatus" -Visible
+        for ($attempt = 0; $attempt -lt 220 -and ($weekly.Current.Name -eq '' -or $weekly.Current.Name -like 'Checking*'); $attempt++) {
+            Start-Sleep -Milliseconds 100
+        }
+        Assert-State ($weekly.Current.Name -notlike 'Checking*' -and $weekly.Current.Name -match 'Weekly usage is unavailable|% used|Couldn.t check|Could not|Codex|Claude Code') 'The account weekly usage section reaches a settled state'
+        Complete-Smoke
+        return
+    }
     Capture 'startup'
     if ($CheckChatLayout) {
         $promptCondition = New-Object System.Windows.Automation.PropertyCondition(
@@ -190,6 +265,7 @@ try {
             [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'MaximizeButton')
         $computer = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $computerCondition)
         Assert-State ($null -eq $computer -or $computer.Current.IsOffscreen) 'Computer view starts collapsed'
+        if ($CheckClipboard) { Check-ComposerClipboard (Find-Element 'Composer' -Visible) }
         $hiddenPrompt = $promptText.Current.BoundingRectangle
         $hiddenSend = (Find-Element 'SendButton').Current.BoundingRectangle
         $hiddenAttach = (Find-Element 'AttachButton').Current.BoundingRectangle
@@ -241,6 +317,37 @@ try {
             Start-Sleep -Milliseconds 100
         }
         Assert-State ([Math]::Abs($restoredPrompt.Right - $hiddenPrompt.Right) -le 3) 'Prompt returns to its original position when the computer view closes'
+        $window = $root.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
+        (Find-Element 'FloatingChatButton' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $activityId = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'ActivityOpenChat')
+        $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+        $processId = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $process.Id)
+        $openActivity = $null
+        for ($attempt = 0; $attempt -lt 30; $attempt++) {
+            foreach ($candidate in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $processId)) {
+                if ($candidate.Current.NativeWindowHandle -eq $root.Current.NativeWindowHandle) { continue }
+                $openActivity = $candidate.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $activityId)
+                if ($null -ne $openActivity) { $activityWindow = $candidate; break }
+            }
+            if ($null -ne $openActivity -and $window.Current.WindowVisualState -eq 'Minimized') { break }
+            Start-Sleep -Milliseconds 100
+        }
+        Assert-State ($null -ne $openActivity -and -not $openActivity.Current.IsOffscreen) 'This PC opens a floating activity window'
+        Assert-State ($window.Current.WindowVisualState -eq 'Minimized') 'Floating chat reveals the desktop by minimizing the main window'
+        if ($CheckClipboard) {
+            $message = New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::NameProperty, 'Message')
+            $floatingComposer = $activityWindow.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $message)
+            Assert-State ($null -ne $floatingComposer) 'The floating chat has its own composer'
+            Check-ComposerClipboard $floatingComposer
+        }
+        $openActivity.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        for ($attempt = 0; $attempt -lt 30 -and $window.Current.WindowVisualState -eq 'Minimized'; $attempt++) {
+            Start-Sleep -Milliseconds 100
+        }
+        Assert-State ($window.Current.WindowVisualState -ne 'Minimized') 'Opening the full conversation restores the main window'
         Complete-Smoke
         return
     }

@@ -87,6 +87,24 @@ internal static class HarnessTests
             check(AgentInstructions.Text(harness).Contains("1024x768") && !AgentInstructions.Text(harness).Contains("/mnt/sai"),
                 $"{harness} instructions describe the WSL screen");
 
+        string claudeInit = """{"type":"control_response","response":{"request_id":"agent-s-usage","subtype":"success","response":{"account":{"apiProvider":"firstParty","subscriptionType":"max"},"commands":[{"name":"usage","builtin":true}]}}}""";
+        string claudeUsage = """{"type":"result","subtype":"success","is_error":false,"usage":{"input_tokens":0,"output_tokens":0},"result":"Current week (all models): 42% used · resets Jan 2 at 6:30pm (UTC)"}""";
+        var now = new DateTimeOffset(2026, 12, 31, 18, 0, 0, TimeSpan.Zero);
+        using var claudeInput = new StringWriter();
+        var weekly = await ClaudeUsageProbe.Read(new StringReader(claudeInit + "\n" + claudeUsage), claudeInput, now, CancellationToken.None);
+        check(weekly == new SubscriptionWeeklyUsage(42, new DateTimeOffset(2027, 1, 2, 18, 30, 0, TimeSpan.Zero)) &&
+              claudeInput.ToString().Contains("/usage", StringComparison.Ordinal),
+            "Claude weekly usage requests the advertised built-in command and resolves a UTC reset across years");
+        using var unsupportedInput = new StringWriter();
+        var unsupportedUsage = await ClaudeUsageProbe.Read(new StringReader(claudeInit.Replace("true", "false", StringComparison.Ordinal)),
+            unsupportedInput, now, CancellationToken.None);
+        check(unsupportedUsage is null && !unsupportedInput.ToString().Contains("/usage", StringComparison.Ordinal),
+            "Claude usage never sends the command when the CLI does not advertise a built-in");
+        using var billedUsageInput = new StringWriter();
+        var billedUsage = await ClaudeUsageProbe.Read(new StringReader(claudeInit + "\n" + claudeUsage.Replace("\"input_tokens\":0", "\"input_tokens\":1")),
+            billedUsageInput, now, CancellationToken.None);
+        check(billedUsage is null, "A model-generated Claude usage response cannot count as subscription usage");
+
         // ---- Claude Code stream ----
         List<HarnessEvent> Parse(PrivateHarness harness, params string[] lines) => lines.SelectMany(l => HarnessStream.Parse(harness, l)).ToList();
         var events = Parse(PrivateHarness.ClaudeCode,

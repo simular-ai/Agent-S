@@ -38,6 +38,14 @@ async Task<List<JsonElement>> Read(string value)
     await foreach (var entry in EventStream.Read(new StringReader(value))) entries.Add(entry);
     return entries;
 }
+Check(ComposerClipboard.LinkedText("<p>Review <a href='https://example.com/a'>the <strong>report</strong></a>.</p><p>Then reply.</p>")
+    == "Review [the report](<https://example.com/a>).\nThen reply.", "Clipboard HTML preserves a labeled hyperlink and paragraph order");
+var linkedClipboard = ComposerClipboard.LinkedText("<a href='https://example.com/a(b)?x=1&amp;y=2'>[report]</a><script>ignored</script>");
+Check(linkedClipboard is not null && Markdown.Parse(linkedClipboard).OfType<MdParagraph>().Single().Inlines.Single() is
+    { Text: "[report]", Link.Host: "example.com" }, "An escaped clipboard label and URL with parentheses survive Markdown rendering");
+Check(ComposerClipboard.LinkedText("<a href='javascript:alert(1)'>Unsafe</a><a href='file:///C:/private'>Local</a>") is null,
+    "Clipboard HTML with no safe links falls back to plain text");
+
 var events = await Read(": keepalive\n\ndata: {\"type\":\n" + "data: \"finish\"}\n\ndata: [DONE]\n\n");
 Check(events.Count == 1 && events[0].GetProperty("type").GetString() == "finish", "SSE comments, multiline data, blank frames and DONE");
 Check((await Read("data: {\"type\":\"finish\"}")).Count == 1, "SSE final frame without trailing blank line");

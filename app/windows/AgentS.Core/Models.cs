@@ -33,6 +33,8 @@ public sealed class Conversation
     public string ComputerId { get; set; } = "";
     public string? ModelId { get; set; }
     public string? SessionId { get; set; }
+    /// <summary>Files already copied to this agent's Private computer for follow-up turns.</summary>
+    public List<string> PrivateAttachmentPaths { get; set; } = [];
     /// <summary>The program that runs turns. Null defaults to Agent S for Private and Claude Code for This PC.</summary>
     public PrivateHarness? Harness { get; set; }
     /// <summary>The harness's own session to resume, per harness, so switching back continues where it was.</summary>

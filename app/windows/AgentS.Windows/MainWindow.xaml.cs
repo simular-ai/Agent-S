@@ -166,7 +166,7 @@ public sealed partial class MainWindow : Window
             .HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down);
         if (shift) return;
         e.Handled = true;
-        if (SendButton.IsEnabled) Send(SendButton, new RoutedEventArgs());
+        if (!e.KeyStatus.WasKeyDown && SendButton.IsEnabled) Send(SendButton, new RoutedEventArgs());
     }
     private void ComposerChanged(object sender, TextChangedEventArgs e) => Controls();
 
@@ -635,6 +635,7 @@ public sealed partial class MainWindow : Window
             foreach (var conversation in conversations.Where(c => c.Target == ConversationTarget.Private))
             {
                 conversation.HarnessSessions.Clear();
+                conversation.PrivateAttachmentPaths.Clear();
                 conversation.AccountSessions.Clear();
             }
             await Persist();
@@ -1618,8 +1619,10 @@ public sealed partial class MainWindow : Window
             {
                 if (!HarnessRunner.Supported) throw new PrivateComputerException("Attachments need the WSL Private computer.");
                 if (pendingPrivateStart is not null) await pendingPrivateStart.WaitAsync(cancellation.Token);
-                prompt = await ChatAttachments.Prompt(App.Core, message, await WslComputer.CopyIn(staged.Files, cancellation.Token), cancellation.Token);
+                owner.PrivateAttachmentPaths.AddRange(await WslComputer.CopyIn(staged.Files, cancellation.Token));
             }
+            if (allowed && local && owner.PrivateAttachmentPaths.Count > 0)
+                prompt = await ChatAttachments.Prompt(App.Core, message, owner.PrivateAttachmentPaths, cancellation.Token);
             if (!allowed)
                 current.Stopped = true; // Denied: nothing ran.
             else if (pc)

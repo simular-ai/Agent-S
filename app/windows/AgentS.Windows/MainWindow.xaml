@@ -280,6 +280,10 @@
                         ToolTipService.ToolTip="Computer" AutomationProperties.Name="Computer" AutomationProperties.AutomationId="ComputerTab">
             <FontIcon Glyph="&#xE7F4;" FontSize="14" />
           </ToggleButton>
+          <ToggleButton x:Name="FilesTab" Style="{StaticResource CircleToggleButton}" Visibility="Collapsed"
+                        ToolTipService.ToolTip="Files" AutomationProperties.Name="Files" AutomationProperties.AutomationId="FilesTab">
+            <FontIcon Glyph="&#xE8B7;" FontSize="14" />
+          </ToggleButton>
           <ToggleButton x:Name="TasksTab" Style="{StaticResource CircleToggleButton}"
                         ToolTipService.ToolTip="Tasks" AutomationProperties.Name="Tasks" AutomationProperties.AutomationId="TasksTab">
             <FontIcon Glyph="&#xE9D5;" FontSize="14" />
@@ -367,6 +371,23 @@
           </StackPanel>
         </StackPanel>
       </ScrollViewer>
+      <Grid x:Name="SandboxFilesPanel" Grid.Row="1" Visibility="Collapsed" AllowDrop="True"
+            DragOver="SandboxFilesDragOver" Drop="SandboxFilesDrop">
+        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+        <StackPanel Padding="14,12" Spacing="8">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <Button x:Name="SandboxFilesUp" Content="Up" Click="SandboxFilesUpClick" AutomationProperties.AutomationId="SandboxFilesUp" />
+            <Button x:Name="SandboxFilesRefresh" Content="Refresh" Click="SandboxFilesRefreshClick" AutomationProperties.AutomationId="SandboxFilesRefresh" />
+            <Button x:Name="SandboxFilesUpload" Content="Upload" Click="SandboxFilesUploadClick" AutomationProperties.AutomationId="SandboxFilesUpload" />
+            <ProgressRing x:Name="SandboxFilesProgress" Width="22" Height="22" IsActive="False" />
+          </StackPanel>
+          <TextBlock x:Name="SandboxFileLocation" Text="~/work" TextTrimming="CharacterEllipsis" AutomationProperties.AutomationId="SandboxFileLocation" />
+          <TextBlock x:Name="SandboxFileStatus" TextWrapping="Wrap" Foreground="{ThemeResource MutedText}" />
+        </StackPanel>
+        <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
+          <StackPanel x:Name="SandboxFileRows" Padding="14,0,14,12" Spacing="6" />
+        </ScrollViewer>
+      </Grid>
       <ScrollViewer x:Name="TasksScroll" Grid.Row="1" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled">
         <StackPanel x:Name="TaskSections" Padding="20" />
       </ScrollViewer>
