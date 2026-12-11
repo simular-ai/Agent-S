@@ -133,6 +133,11 @@ public struct SlackMessage: Codable, Equatable, Sendable, Identifiable {
     public var threadRoot: String { threadTS ?? ts }
     public var id: String { "\(channel)|\(ts)" }
 
+    public func asReply(to thread: String, by user: String) -> SlackMessage {
+        SlackMessage(channel: channel, ts: ts, user: self.user ?? user, author: author, text: text,
+                     threadTS: thread, isBot: isBot, reactions: reactions)
+    }
+
     public func acknowledged(by user: String) -> Bool {
         reactions?.contains { $0.acknowledges && $0.users.contains(user) } == true
     }
@@ -515,26 +520,58 @@ public actor SlackClient {
         return fetch.messages.sorted(by: SlackMessage.before)
     }
 
-    /// The parent and replies for a tracked thread, including current reactions.
-    func replies(channel: String, thread: String) async throws -> [SlackMessage] {
-        var parameters = ["channel": channel, "ts": thread, "limit": "15"]
+    struct RepliesFetch {
+        let channel: String
+        let thread: String
+        var parameters: [String: String]
         var messages: [SlackMessage] = []
         var visited = Set<String>()
+
+        init(channel: String, thread: String) {
+            self.channel = channel
+            self.thread = thread
+            parameters = ["channel": channel, "ts": thread, "limit": "15"]
+        }
+    }
+
+    /// The parent and replies for a tracked thread, including current reactions.
+    public func replies(channel: String, thread: String, timeout: Duration) async throws -> [SlackMessage] {
+        try await withThrowingTaskGroup(of: [SlackMessage].self) { group in
+            group.addTask {
+                var fetch = RepliesFetch(channel: channel, thread: thread)
+                return try await self.replies(&fetch)
+            }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                throw SlackAPIError(code: "thread_refresh_timed_out")
+            }
+            defer { group.cancelAll() }
+            return try await group.next() ?? []
+        }
+    }
+
+    func replies(_ fetch: inout RepliesFetch) async throws -> [SlackMessage] {
+        struct Page: Decodable {
+            struct Message: Decodable { let ts: String? }
+            let has_more: Bool?
+            let messages: [Message]
+        }
         while true {
-            let data = try await send(SlackRequest(method: "conversations.replies", parameters: parameters))
-            let page = try SlackAPI.messages(from: data, channel: channel)
-            messages += page
+            let data = try await send(SlackRequest(method: "conversations.replies", parameters: fetch.parameters))
+            let page = try SlackAPI.messages(from: data, channel: fetch.channel)
+            fetch.messages += page
             if let cursor = SlackAPI.nextCursor(from: data) {
-                guard visited.insert("cursor:\(cursor)").inserted else { throw SlackAPIError(code: "invalid_cursor") }
-                parameters["cursor"] = cursor
+                guard fetch.visited.insert("cursor:\(cursor)").inserted else { throw SlackAPIError(code: "invalid_cursor") }
+                fetch.parameters["cursor"] = cursor
             } else {
-                struct Page: Decodable { let has_more: Bool? }
-                guard try JSONDecoder().decode(Page.self, from: data).has_more == true else { return messages }
-                guard let latest = page.last?.ts, latest != thread, visited.insert("oldest:\(latest)").inserted else {
+                let raw = try JSONDecoder().decode(Page.self, from: data)
+                guard raw.has_more == true else { return fetch.messages }
+                guard let latest = raw.messages.compactMap(\.ts).last, latest != fetch.thread,
+                      fetch.visited.insert("oldest:\(latest)").inserted else {
                     throw SlackAPIError(code: "invalid_cursor")
                 }
-                parameters["cursor"] = nil
-                parameters["oldest"] = latest
+                fetch.parameters["cursor"] = nil
+                fetch.parameters["oldest"] = latest
             }
         }
     }
@@ -547,6 +584,6 @@ public actor SlackClient {
                           "parse": "none", "unfurl_links": "false", "unfurl_media": "false"]
         if let threadTS, !threadTS.isEmpty { parameters["thread_ts"] = threadTS }
         let data = try await send(SlackRequest(method: "chat.postMessage", parameters: parameters))
-        return try SlackAPI.posted(from: data, channel: channel, text: text)
+        return try SlackAPI.posted(from: data, channel: channel, text: escaped)
     }
 }

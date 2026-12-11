@@ -29,6 +29,7 @@ final class SlackRuntime: ObservableObject {
     @Published private(set) var avatars: [String: URL] = [:]
     @Published private(set) var recentMessages: [SlackMessage] = []
     @Published private(set) var pendingMessages: [SlackMessage] = []
+    @Published private(set) var repliedMessageIDs: Set<String> = []
     /// True when the saved token predates `users:read`, so cards fall back to raw IDs.
     @Published private(set) var namesUnavailable = false
     @Published private(set) var channels: [SlackChannel] = []
@@ -109,6 +110,7 @@ final class SlackRuntime: ObservableObject {
             }
             self.routine = routine
             await publish(connection)
+            await publishAttention(connection)
             await refreshNames()
             await routine.start()
         } catch {
@@ -130,6 +132,7 @@ final class SlackRuntime: ObservableObject {
         avatars = [:]
         recentMessages = []
         pendingMessages = []
+        repliedMessageIDs = []
         namesUnavailable = false
         hasToken = false
         channels = []
@@ -248,7 +251,9 @@ final class SlackRuntime: ObservableObject {
         let sent = try await connection.client.post(channel: channel, text: text, threadTS: thread)
         if let thread, self.connection === connection {
             // Slack has confirmed delivery. A cache write failure must not invite a resend.
-            try? await connection.inbox.recordReply(channel: channel, thread: thread, timestamp: sent.ts)
+            let reply = sent.asReply(to: thread, by: connection.identity.userID)
+            try? await connection.inbox.recordPostedReply(reply)
+            await publish(connection)
             await publishAttention(connection)
         }
         return sent
@@ -286,6 +291,43 @@ final class SlackRuntime: ObservableObject {
         return source
     }
 
+    func threadContext(for message: SlackMessage, workspace: String, account: String,
+                       refresh: Bool = false) async throws -> SlackInbox.MessageContext? {
+        guard let (connection, _) = destination(channelID: message.channel),
+              connection.identity.teamID == workspace, connection.identity.userID == account,
+              followed.contains(message.channel) else { return nil }
+        if refresh {
+            let messages = try await connection.client.replies(channel: message.channel, thread: message.threadRoot,
+                                                               timeout: .seconds(4))
+            try Task.checkCancellation()
+            guard destination(channelID: message.channel)?.0 === connection,
+                  followed.contains(message.channel) else { return nil }
+            try await connection.inbox.recordThread(channel: message.channel, root: message.threadRoot,
+                                                    messages: messages, user: account)
+            await publish(connection)
+            await publishAttention(connection)
+        }
+        let context = await connection.inbox.context(around: message)
+        guard destination(channelID: message.channel)?.0 === connection,
+              followed.contains(message.channel) else { return nil }
+        return context
+    }
+
+    func requestDraft(for message: SlackMessage) async -> String? {
+        guard let (connection, channel) = destination(channelID: message.channel),
+              let workspace = connection.identity.teamID else { return nil }
+        let account = connection.identity.userID
+        let context: SlackInbox.MessageContext?
+        do {
+            context = try await threadContext(for: message, workspace: workspace, account: account, refresh: true)
+        } catch {
+            context = try? await threadContext(for: message, workspace: workspace, account: account)
+        }
+        guard destination(channelID: message.channel)?.0 === connection, !Task.isCancelled else { return nil }
+        return ChatSlackReplyDraft.request(for: message, in: channel, as: connection.identity,
+                                           context: context, names: names)
+    }
+
     func sendDraft(_ draft: ChatSlackReplyDraft, text: String, messageID: String) async throws -> String {
         guard draftChannel(draft) != nil, let (connection, channel) = destination(channelID: draft.channel) else {
             throw DraftError("The original Slack account or channel is unavailable.")
@@ -299,7 +341,7 @@ final class SlackRuntime: ObservableObject {
               draftChannel(draft) == channel, destination(channelID: draft.channel)?.0 === connection else {
             throw DraftError("The original Slack message is no longer available.")
         }
-        let thread = original.threadTS ?? original.ts
+        let thread = original.threadRoot
         guard let post = SlackTool.Post(["channel": channel.id, "text": text, "thread_ts": thread]) else {
             throw DraftError("Enter a valid Slack reply of up to 4,000 characters.")
         }
@@ -336,6 +378,7 @@ final class SlackRuntime: ObservableObject {
         let attention = await connection.inbox.attention(as: connection.identity, excluding: excluded)
         guard self.connection === connection, unavailableChannels == excluded, !Task.isCancelled else { return }
         pendingMessages = attention.pending.filter { followed.contains($0.channel) }
+        repliedMessageIDs = attention.repliedMessageIDs
         actionItems.reconcileSlack(attention, as: connection.identity)
     }
 

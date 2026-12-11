@@ -4,13 +4,12 @@ import SwiftUI
 struct ContextMessageTimestamp: View {
     let date: Date
     let now: Date
-    var channel: String? = nil
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             let timestamp = date.formatted(date: .abbreviated, time: .shortened)
-            Text(verbatim: channel.map { "\($0) · \(timestamp)" } ?? timestamp)
-                .accessibilityLabel(Text("Sent \(timestamp)" + (channel.map { " in \($0)" } ?? "")))
+            Text(verbatim: timestamp)
+                .accessibilityLabel(Text("Sent \(timestamp)"))
             if now >= ActionItem.outdatedAt(date) {
                 Text("Outdated")
                     .font(.caption2.weight(.medium))

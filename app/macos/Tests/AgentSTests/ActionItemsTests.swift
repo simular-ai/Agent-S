@@ -52,7 +52,7 @@ import Vision
 
     #expect(queue.add(previouslyAdded))
     queue.reconcileSlack(.init(pending: [], suggestions: [discovered, discovered, differentChannel],
-                               addressedPaths: [], pendingPaths: []), as: identity)
+                               addressedPaths: [], pendingPaths: [], repliedMessageIDs: []), as: identity)
     #expect(queue.items == [discovered, previouslyAdded])
     #expect(queue.contains(manual))
     #expect(queue.add(manual))
@@ -62,14 +62,14 @@ import Vision
 
     let reopened = ActionItems(file: file)
     reopened.reconcileSlack(.init(pending: [], suggestions: [manual, differentChannel],
-                                  addressedPaths: [permalink.path], pendingPaths: []), as: identity)
+                                  addressedPaths: [permalink.path], pendingPaths: [], repliedMessageIDs: []), as: identity)
     #expect(reopened.items.first == dismissed)
     #expect(reopened.items.last?.slackAddressed == true)
     #expect(reopened.dismissedSlackPaths(as: identity) == [try #require(discovered.sources.first).url.path])
     #expect(ActionItems(file: file).items.last?.slackAddressed == true)
 
     reopened.reconcileSlack(.init(pending: [], suggestions: [], addressedPaths: [],
-                                  pendingPaths: [permalink.path]), as: identity)
+                                  pendingPaths: [permalink.path], repliedMessageIDs: []), as: identity)
     #expect(reopened.items == [dismissed, previouslyAdded])
 }
 

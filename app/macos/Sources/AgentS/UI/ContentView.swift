@@ -288,9 +288,9 @@ private struct ConversationWorkspace: View {
                                 ContextPanel(runtime: model.slack, github: model.githubContext, gmail: model.gmailContext,
                                              actionItems: model.actionItems,
                                              ask: attachAction,
-                                             requestDraft: { prompt in
+                                             requestDraft: { [agent = model.agent] prompt in
                                                  if let room = groupRoom { return taskChats.send(prompt, to: room.id) }
-                                                 return model.send(prompt, to: model.agent)
+                                                 return model.send(prompt, to: agent)
                                              },
                                              showActionItems: {
                                                  if showsTask { selectGroupTab(.actionItems) }

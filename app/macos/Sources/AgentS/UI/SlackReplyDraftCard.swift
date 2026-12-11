@@ -16,7 +16,7 @@ struct SlackReplyDraftCard: View {
     }
 }
 
-private struct SlackReplyDraftEditor: View {
+struct SlackReplyDraftEditor: View {
     @ObservedObject var runtime: SlackRuntime
     let draft: ChatSlackReplyDraft
     let messageID: String
@@ -40,22 +40,24 @@ private struct SlackReplyDraftEditor: View {
         let text = Binding(get: { editedText ?? draft.body }, set: { editedText = $0 })
         let sent = sentTimestamp != nil
         MessageDraftEditor(title: "Slack reply draft", bodyLabel: "Slack reply", text: text,
-                           isLocked: isSending || sent) {
+                           isLocked: isSending || sent, compact: true) {
             if let channel, let identity = runtime.identity {
-                Text(verbatim: "Thread in \(channel.label) · \(identity.team)")
-                    .font(.callout)
-                Text(verbatim: "From \(identity.user)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                HStack {
+                    SlackChannelLink(channel: channel, workspace: draft.workspace)
+                    Text(verbatim: "From \(identity.user)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 if let original {
                     let name = runtime.displayName(for: original)
                     HStack(spacing: 6) {
                         SlackAuthorBadge(name: name, photo: original.user.flatMap { runtime.avatars[$0] })
-                        Text(verbatim: "\(name): \(original.text)")
+                        Text(verbatim: "\(name): \(SlackMarkup.plain(original.text, names: runtime.names))")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(2)
                     }
+                    SlackThreadContextView(runtime: runtime, message: original, identity: identity)
                 }
             } else if !sent {
                 Text("The original Slack account or channel is unavailable.")
@@ -97,7 +99,7 @@ private struct SlackReplyDraftEditor: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
-        .task(id: channel != nil) { original = await runtime.draftSource(draft) }
+        .task(id: channel) { original = await runtime.draftSource(draft) }
     }
 
     /// Exactly what gets posted, footer included, so the 4,000-character limit is checked on the real payload.

@@ -484,11 +484,12 @@ private actor Counter {
     await transport.queue("conversations.replies", page(root, cursor: "next"))
     await transport.queue("conversations.replies", page([otherReply, ownReply, followUp].joined(separator: ",")))
     await transport.queue("conversations.replies", page(reactionRemoved))
-    #expect(await sync.tick(now: now.addingTimeInterval(60)).added == 0)
+    #expect(await sync.tick(now: now.addingTimeInterval(60)).added == 1)
     let reopened = SlackInbox(directory: inbox.transcriptURL.deletingLastPathComponent())
     let attention = await reopened.attention(as: identity, excluding: [])
     #expect(attention.suggestions.map(\.title) == ["Check the revised deck", "Check the specs"])
-    #expect(attention.addressedPaths == ["/archives/C1/p1735689600000100"])
+    #expect(attention.addressedPaths == ["/archives/C1/p1735689600000100", "/archives/C1/p1735689600000400"])
+    #expect(attention.repliedMessageIDs == ["C1|1735689600.000100", "C1|1735689600.000400"])
     #expect(await transport.calls("conversations.replies").contains { $0.parameters["cursor"] == "next" })
 
     try await reopened.recordReply(channel: "C1", thread: "1735689600.000100", timestamp: "1735689601.000100")
@@ -513,4 +514,69 @@ private actor Counter {
     #expect(await reopened.knownAvatars().mapValues(\.absoluteString) == [
         "U1": "https://avatars.slack-edge.com/ana.png", "U3": "https://avatars.slack-edge.com/bo.png"
     ])
+}
+
+@Test func slackSyncAddsThreadRepliesToLatestWithoutSkippingChannelPosts() async throws {
+    let transport = ScriptedSlack()
+    let inbox = temporaryInbox()
+    let channel = SlackChannel(id: "C1", name: "design")
+    let identity = SlackIdentity(team: "Example", user: "Reviewer", userID: "U1", teamID: "T1")
+    let now = Date(timeIntervalSince1970: 1_735_689_700)
+    try await inbox.track(channel)
+    let before = #"{"ts":"1735689600.000100","user":"U2","text":"Earlier channel post"}"#
+    let root = #"{"ts":"1735689600.000200","user":"U2","text":"Design update"}"#
+    let after = #"{"ts":"1735689600.000300","user":"U2","text":"Later channel post"}"#
+    let reply = #"{"ts":"1735689600.000400","thread_ts":"1735689600.000200","user":"U3","text":"The layout changed"}"#
+    func page(_ messages: String, cursor: String = "") -> String {
+        #"{"ok":true,"messages":[\#(messages)],"response_metadata":{"next_cursor":"\#(cursor)"}}"#
+    }
+    await transport.queue("conversations.history", page([before, root].joined(separator: ",")))
+    await transport.queue("conversations.replies", page(root, cursor: "next"))
+    await transport.queue("conversations.replies", #"{"ok":false,"error":"ratelimited"}"#)
+    let client = SlackClient(token: { "synthetic" }, transport: transport)
+    let sync = SlackSync(client: client, inbox: inbox, userID: identity.userID)
+    #expect(await sync.tick(now: now).added == 2)
+    await transport.queue("conversations.history", page(""))
+    await transport.queue("conversations.replies", page(reply))
+    await transport.queue("conversations.replies", page(before))
+    #expect(await sync.tick(now: now.addingTimeInterval(60)).added == 1)
+
+    let reopened = SlackInbox(directory: inbox.transcriptURL.deletingLastPathComponent())
+    #expect(await reopened.recent(limit: 1).first?.text == "The layout changed")
+    #expect(await reopened.cursor(for: channel.id) == "1735689600.000200")
+    let resumed = SlackSync(client: client, inbox: reopened, userID: identity.userID)
+    await transport.queue("conversations.history", page([after, reply].joined(separator: ",")))
+    #expect(await resumed.tick(now: now.addingTimeInterval(120)).added == 1)
+    let historyCalls = await transport.calls("conversations.history")
+    #expect(historyCalls.last?.parameters["oldest"] == "1735689600.000200")
+    #expect(await reopened.cursor(for: channel.id) == "1735689600.000400")
+
+    let target = try #require(await reopened.message(channel: channel.id, ts: "1735689600.000200"))
+    let context = try #require(await reopened.context(around: target))
+    #expect(context.thread.map(\.text) == ["Design update", "The layout changed"])
+    #expect(context.nearby.map(\.text) == ["Earlier channel post", "Later channel post"])
+    #expect(await reopened.attention(as: identity, excluding: []).repliedMessageIDs.isEmpty)
+
+    let prompt = try #require(ChatSlackReplyDraft.request(for: target, in: channel, as: identity, context: context))
+    #expect(prompt.contains("> \"U3\": \"The layout changed\""))
+    #expect(prompt.contains("> \"U2\": \"Earlier channel post\""))
+    #expect(prompt.contains("> \"U2\": \"Later channel post\""))
+    #expect(await transport.calls("conversations.replies").prefix(3).map { $0.parameters["cursor"] } == [nil, "next", "next"])
+}
+
+@Test func slackReplyReceiptMarksTheOriginalWithoutAdvancingTheChannelCursor() async throws {
+    let inbox = temporaryInbox()
+    let channel = SlackChannel(id: "C1", name: "design")
+    let identity = SlackIdentity(team: "Example", user: "Reviewer", userID: "U1", teamID: "T1")
+    try await inbox.track(channel)
+    let root = String(format: "%.6f", Date.now.addingTimeInterval(-10).timeIntervalSince1970)
+    let reply = String(format: "%.6f", Date.now.timeIntervalSince1970)
+    try await inbox.append([SlackMessage(channel: channel.id, ts: root, user: "U2", author: nil,
+                                         text: "The original post")])
+    let sent = SlackMessage(channel: channel.id, ts: reply, user: nil, author: nil, text: "Thanks")
+    try await inbox.recordPostedReply(sent.asReply(to: root, by: identity.userID))
+    let reopened = SlackInbox(directory: inbox.transcriptURL.deletingLastPathComponent())
+    #expect(await reopened.attention(as: identity, excluding: []).repliedMessageIDs == ["C1|\(root)"])
+    #expect(await reopened.recent(limit: 1).first?.threadRoot == root)
+    #expect(await reopened.cursor(for: channel.id) == root)
 }

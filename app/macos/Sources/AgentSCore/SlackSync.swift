@@ -29,6 +29,7 @@ public actor SlackSync {
     private var checkedThreads: [SlackInbox.Thread: Date] = [:]
     private var lastTick: Tick?
     private var interruptedHistory: SlackClient.HistoryFetch?
+    private var interruptedThread: SlackClient.RepliesFetch?
     private var syncing = false
 
     public init(client: SlackClient, inbox: SlackInbox, pageSize: Int = 15, userID: String? = nil) {
@@ -88,35 +89,50 @@ public actor SlackSync {
                 }
             }
         }
-        _ = try? await inbox.prune(now: now)
         if let userID, !Task.isCancelled {
-            await refreshThreadAttention(user: userID, excluding: Set(errors.keys), now: now)
+            added += await refreshThreads(user: userID, excluding: Set(errors.keys), now: now)
         }
+        _ = try? await inbox.prune(now: now)
         let tick = Tick(at: now, channels: channels.count, added: added, errors: errors)
         lastTick = tick
         return tick
     }
 
-    private func refreshThreadAttention(user: String, excluding channels: Set<String>, now: Date) async {
-        let threads = await inbox.attentionThreads(for: user, excluding: channels)
+    private func refreshThreads(user: String, excluding channels: Set<String>, now: Date) async -> Int {
+        let threads = await inbox.threadsToRefresh(for: user, excluding: channels)
         let known = Set(threads)
-        checkedThreads = checkedThreads.filter { known.contains($0.key) }
-        // Give new threads priority, then revisit the least recently checked. Keep the
-        // number of thread checks bounded and let SlackClient honor any retry-after for this method.
-        let ordered = threads.sorted { checkedThreads[$0, default: .distantPast] < checkedThreads[$1, default: .distantPast] }
+        checkedThreads = checkedThreads.filter { known.contains($0.key) || channels.contains($0.key.channel) }
+        let previous = interruptedThread
+        if let previous, !channels.contains(previous.channel) { interruptedThread = nil }
+        // Resume a partial page walk first, then rotate through the feed and requests.
+        let ordered = threads.sorted {
+            let first = $0.channel == previous?.channel && $0.ts == previous?.thread
+            let second = $1.channel == previous?.channel && $1.ts == previous?.thread
+            if first != second { return first }
+            return checkedThreads[$0, default: .distantPast] < checkedThreads[$1, default: .distantPast]
+        }
+        var added = 0
         for thread in ordered.prefix(8) {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { break }
+            var fetch = previous.flatMap { $0.channel == thread.channel && $0.thread == thread.ts ? $0 : nil }
+                ?? SlackClient.RepliesFetch(channel: thread.channel, thread: thread.ts)
             do {
-                let messages = try await client.replies(channel: thread.channel, thread: thread.ts)
+                let messages = try await client.replies(&fetch)
                 try Task.checkCancellation()
-                try await inbox.recordThread(thread, messages: messages, user: user)
-            } catch let error as SlackAPIError where error.code == "ratelimited" || error.needsReconnect {
-                return
+                added += try await inbox.recordThread(channel: thread.channel, root: thread.ts, messages: messages,
+                                                      user: user, now: now)
+            } catch let error as SlackAPIError where error.code == "ratelimited" {
+                // SlackClient honors Retry-After. Keep any pages received before throttling.
+                if !fetch.visited.isEmpty { interruptedThread = fetch }
+                break
+            } catch let error as SlackAPIError where error.needsReconnect {
+                break
             } catch {
                 // Keep previous evidence and give other threads a turn before retrying.
             }
             checkedThreads[thread] = now
         }
+        return added
     }
 }
 
