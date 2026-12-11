@@ -60,6 +60,51 @@ public sealed partial class MainWindow
         await Task.CompletedTask;
     }
 
+    private void RegisterSteering(Conversation owner, HarnessSteering steering)
+    {
+        if (TurnOf(owner) is not { } current) return;
+        current.Steer = steering.Send;
+        if (selected == owner) RenderQueue();
+    }
+
+    private async Task SendSteering(Conversation owner, FollowUp item)
+    {
+        if (TurnOf(owner) is not { StopRequested: false, Stopped: false, SendingSteering: false, Steer: { } send } current) return;
+        var queue = QueueFor(owner);
+        if (queue.Forced is not null || !queue.Items.Remove(item)) return;
+        current.SendingSteering = true;
+        RenderQueue();
+        try
+        {
+            if (await send(item.Text, current.Cancellation.Token))
+            {
+                if (!windowClosed)
+                {
+                    Add(owner, new ChatEntry { Role = "You", Text = item.Text });
+                    await Persist();
+                }
+            }
+            else if (!windowClosed)
+            {
+                // The server declined the instruction. Keep it available for the next turn.
+                current.Steer = null;
+                queue.Items.Insert(0, item);
+                queue.Paused = TurnOf(owner) != current;
+                Show("The current turn could not accept the instruction. It is still queued.", false);
+            }
+        }
+        catch (Exception error) when (error is PrivateComputerException or IOException or OperationCanceledException or ObjectDisposedException)
+        {
+            // The server might already have received it. Replaying it could duplicate the instruction.
+            if (!windowClosed) Show("Could not confirm delivery to the current turn. Check its reply before resending.");
+        }
+        finally
+        {
+            current.SendingSteering = false;
+            if (!windowClosed) RenderQueue();
+        }
+    }
+
     private void StopAndSend(Conversation owner, FollowUp item)
     {
         var queue = QueueFor(owner);
@@ -112,6 +157,14 @@ public sealed partial class MainWindow
             var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
             if (mine && queue.Forced is null)
             {
+                if (TurnOf(owner) is { StopRequested: false, Stopped: false, SendingSteering: false, Steer: not null })
+                {
+                    var steer = new Button { Content = "Send now", Padding = new Thickness(10, 4, 10, 4) };
+                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(steer, "SendSteering");
+                    ToolTipService.SetToolTip(steer, "Send this instruction to the current turn");
+                    steer.Click += async (_, _) => await SendSteering(owner, item);
+                    actions.Children.Add(steer);
+                }
                 var force = new Button { Content = "Stop & send", Padding = new Thickness(10, 4, 10, 4) };
                 ToolTipService.SetToolTip(force, "Stop this turn and send this follow-up once it has stopped");
                 force.Click += (_, _) => StopAndSend(owner, item);

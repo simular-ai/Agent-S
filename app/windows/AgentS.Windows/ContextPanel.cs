@@ -60,7 +60,7 @@ public sealed partial class MainWindow
 
     /// <summary>Starts a memory turn: the prompt gets the instructions and recalled notes; the reply's trailer is hidden.</summary>
     private MemoryTurn BeginMemory(Conversation agent, string message, string sourceId) =>
-        new(MemoryOf(agent)?.Notes, RouteOf(agent), message, sourceId);
+        IsGroupMember(agent) ? new(null, null, message, sourceId) : new(MemoryOf(agent)?.Notes, RouteOf(agent), message, sourceId);
 
     /// <summary>Ends a memory turn: shows the last held-back text, then saves the notes it changed (only after success).</summary>
     private void FinishMemory(Conversation owner, MemoryTurn memory, bool success)
@@ -157,6 +157,9 @@ public sealed partial class MainWindow
         TaskSections.Children.Add(ActionItems(owner));
         MemorySections.Children.Add(MemorySection(owner));
         MemorySections.Children.Add(SessionSection(owner));
+        var github = new Button { Content = "GitHub context" };
+        github.Click += async (_, _) => await OpenGitHubContext();
+        MemorySections.Children.Add(github);
     }
 
     private Expander Section(string header, UIElement content, bool expanded, Action<bool> remember, string automationId)

@@ -15,6 +15,11 @@
       <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
       <Grid Padding="16,12,12,4">
         <TextBlock x:Name="AppTitle" Text="Agent S" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="15" />
+        <Button x:Name="GroupChatsButton" AutomationProperties.AutomationId="GroupChatsButton" AutomationProperties.Name="Group chats"
+                ToolTipService.ToolTip="Group chats" Style="{StaticResource CircleButton}" HorizontalAlignment="Right" Margin="0,0,40,0"
+                Click="GroupChatsClick" IsEnabled="False">
+          <FontIcon Glyph="&#xE902;" FontSize="14" />
+        </Button>
         <Button x:Name="NewAgentButton" AutomationProperties.AutomationId="NewAgentButton" AutomationProperties.Name="New agent"
                 ToolTipService.ToolTip="New agent" Style="{StaticResource CircleButton}" HorizontalAlignment="Right" Click="NewAgent">
           <FontIcon Glyph="&#xE710;" FontSize="14" />

@@ -132,7 +132,12 @@ public sealed partial class MainWindow
 
     private void OpenChat(Conversation owner)
     {
-        if (!conversations.Contains(owner)) return;
+        if (!conversations.Contains(owner))
+        {
+            var room = groupRooms.FirstOrDefault(candidate => candidate.Members.Any(member => member.Session == owner));
+            if (room is not null) OpenGroupRoom(room);
+            return;
+        }
         Select(owner);
         if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter) presenter.Restore();
         Activate();
@@ -322,7 +327,7 @@ public sealed partial class MainWindow
     {
         if (entry.Answered || entry.LocalAnswer is not { } answer) return;
         entry.Answered = true;
-        if (rest && conversations.FirstOrDefault(c => c.Entries.Contains(entry)) is { } entryOwner && TurnOf(entryOwner) is { } turn) turn.ApproveRest = true;
+        if (rest && turns.Keys.FirstOrDefault(c => c.Entries.Contains(entry)) is { } entryOwner && TurnOf(entryOwner) is { } turn) turn.ApproveRest = true;
         answer(allowed);
         entry.Text += "\n" + note;
         foreach (var surface in Surfaces)

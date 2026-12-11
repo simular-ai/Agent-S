@@ -1,0 +1,44 @@
+using System.Text.Json;
+using AgentS.Core;
+
+internal static class GroupRoomTests
+{
+    public static void Run(Action<bool, string> check)
+    {
+        var first = new Conversation { Name = "Editor", Target = ConversationTarget.ThisPc, SessionId = "individual-session",
+            Entries = [new ChatEntry { Role = "You", Text = "Individual only" }] };
+        var second = new Conversation { Name = "Editor", Target = ConversationTarget.Private, Harness = PrivateHarness.Codex };
+        var room = new GroupRoom { Name = "Editing" };
+        room.Members.Add(GroupMember.From(first, room.Members));
+        room.Members.Add(GroupMember.From(second, room.Members));
+        var a = room.Members[0];
+        var b = room.Members[1];
+
+        check(a.Id != first.Id && a.Session.SessionId is null && a.Session.Entries.Count == 0,
+            "Group members inherit the configured route without individual history or sessions");
+        check(a.MatchesRoute(first) && b.MatchesRoute(second), "Member copies match their source routes");
+        first.ModelId = "another-model";
+        check(!a.MatchesRoute(first), "Group dispatch requires confirmation after an agent's route changes");
+        check(a.Handle == "editor" && b.Handle == "editor-2", "Duplicate display names get distinct mention handles");
+        check(room.Recipients("Hello @editor-2", null).Select(member => member.Id).SequenceEqual([b.Id]),
+            "A longer mention does not route to its shorter prefix");
+        check(room.Recipients("Ask person@editor-2.example and @unknown", null).Select(member => member.Id).SequenceEqual([a.Id]),
+            "An email address or unknown handle leaves the request text intact and uses the default route");
+
+        var earlier = room.AddRequest("Earlier @editor-2");
+        earlier.Replies[0].Entries.Add(new ChatEntry { Role = "Agent", Text = "Relevant room reply" });
+        earlier.Replies[0].State = GroupReplyState.Completed;
+        var current = room.AddRequest("Follow up @editor-2", a.Id, "Original quote");
+        room.AddRequest("Newer question");
+        check(current.Replies.Select(reply => reply.MemberId).SequenceEqual([a.Id, b.Id]),
+            "Quoted-member routing includes any explicitly named member");
+        var prompt = room.Prompt(current);
+        check(prompt.Contains("Original quote") && prompt.Contains("Relevant room reply") &&
+              !prompt.Contains("Individual only") && !prompt.Contains("Newer question"),
+            "The request sees its quote and earlier room context without later or individual messages");
+        var restored = JsonSerializer.Deserialize<GroupRoom>(JsonSerializer.Serialize(room))!;
+        check(restored.Requests[0].Replies[0].Entries[0].Text == "Relevant room reply" &&
+              restored.Requests[1].Replies.Count == 2 && restored.Requests[1].Replies.All(reply => reply.State == GroupReplyState.Queued),
+            "Room transcript order, reply targets and queued work survive reload");
+    }
+}

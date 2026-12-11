@@ -95,6 +95,7 @@ public sealed partial class MainWindow
         Controls();
         _ = UpdateScreen();
         StartWaiting();
+        StartGroupTurns();
     }
 
     // ---- Status banner above the composer ---------------------------------------------------------
@@ -160,7 +161,7 @@ public sealed partial class MainWindow
         if (!windowClosed)
         {
             // The initial check can complete synchronously while the banner is being drawn.
-            DispatcherQueue.TryEnqueue(UpdateStatusBanner);
+            DispatcherQueue.TryEnqueue(() => { UpdateStatusBanner(); StartGroupTurns(); });
         }
     }
 

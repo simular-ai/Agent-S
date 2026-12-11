@@ -4,7 +4,13 @@ param(
     [switch]$CheckChatLayout,
     [switch]$CheckClipboard,
     [string]$SandboxFilesFixture,
-    [ValidateSet("Claude", "Codex")][string]$WeeklyUsageHarness
+    [ValidateSet("Claude", "Codex")][string]$WeeklyUsageHarness,
+    [switch]$CheckGroupChats,
+    [string]$GroupLocalModel,
+    [switch]$GroupFollowUp,
+    [string]$SteeringModel,
+    [ValidateSet('Codex', 'DeepSeek')][string]$SteeringHarness = 'Codex',
+    [switch]$CheckGitHubContext
 )
 
 # Run with Windows PowerShell -STA on a fresh Windows CI desktop. No API key or tasks.
@@ -198,6 +204,21 @@ try {
         $seed = @(@{Name="Weekly usage smoke"; Target="ThisPc"; Harness=$seedHarness; Provider="${WeeklyUsageHarness}Account"; Entries=@()})
         Set-Content -Path (Join-Path $env:AGENT_S_DATA_DIR "conversations.json") -Value (ConvertTo-Json -InputObject $seed -Depth 4 -Compress) -Encoding ascii
     }
+    if ($CheckGroupChats) {
+        $beta = if ($GroupLocalModel) { @{Name="Beta"; Target="ThisPc"; Harness="DeepSeek"; Provider="Ollama"; ModelId=$GroupLocalModel} }
+                else { @{Name="Beta"; Target="Sai"; ComputerId="missing-test-computer-b"} }
+        $beta.Id = 'c807efe47e564ab39aa82bf7237b2522'
+        $agents = @(@{Id="d887fe308b8347c9a05911dbf9cec99b"; Name="Idle fixture"; Target="ThisPc"; Provider="Ollama"},
+                    @{Id="50b3f661573e4d9487c2a27709c0e48f"; Name="Alpha"; Target="Sai"; ComputerId="missing-test-computer-a"}, $beta)
+        Set-Content -Path (Join-Path $env:AGENT_S_DATA_DIR 'conversations.json') -Value (ConvertTo-Json -InputObject $agents -Depth 4 -Compress) -Encoding ascii
+    }
+    if ($CheckGitHubContext) {
+        Set-Content -Path (Join-Path $env:AGENT_S_DATA_DIR 'conversations.json') -Value '[{"Name":"Context smoke","Target":"ThisPc","Provider":"Ollama","Entries":[]}]' -Encoding ascii
+    }
+    if ($SteeringModel) {
+        $seed = @(@{Name="Steering smoke"; Target="ThisPc"; Harness=$SteeringHarness; Provider="Ollama"; ModelId=$SteeringModel; Entries=@()})
+        Set-Content -Path (Join-Path $env:AGENT_S_DATA_DIR 'conversations.json') -Value (ConvertTo-Json -InputObject $seed -Depth 4 -Compress) -Encoding ascii
+    }
     $startedAt = Get-Date
     $process = Start-Process -FilePath $Executable -WorkingDirectory (Split-Path $Executable) -PassThru
     $deadline = [DateTime]::UtcNow.AddSeconds(45)
@@ -222,6 +243,48 @@ try {
     Assert-State ($null -eq $stop -or -not $stop.Current.IsEnabled) 'Stop stays disabled without a running turn'
     $newAgent = Find-Element 'NewAgentButton'
     Assert-State $newAgent.Current.IsEnabled 'New agent is available without a Sai account'
+    if ($CheckGitHubContext) {
+        (Find-Element 'PanelToggle' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        (Find-Element 'MemoryTab' -Visible).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+        $github = Find-NamedOption 'GitHub context'
+        Assert-State ($null -ne $github) 'The Memory panel offers GitHub context'
+        $github.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Assert-State ($null -ne (Find-NamedOption 'Create a fine-grained token')) 'GitHub context offers fine-grained token setup'
+        (Find-NamedOption 'Connect').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Assert-State ($null -ne (Find-NamedOption 'Enter a fine-grained GitHub token beginning with github_pat_.')) 'GitHub rejects invalid credentials before sending a request'
+        (Find-NamedOption 'Done').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Complete-Smoke
+        return
+    }
+    if ($SteeringModel) {
+        $composerValue = (Find-Element 'Composer').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        $composerValue.SetValue('Think of three names for a fictional garden. Reply with only your favorite name. Use no tools.')
+        (Find-Element 'SendButton' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $steeringText = 'Reply with just ROSEMARY instead. Use no tools.'
+        $composerValue.SetValue($steeringText)
+        (Find-Element 'SendButton' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $steer = Find-Element 'SendSteering' -Visible
+        Assert-State ($null -ne $steer) "$SteeringHarness offers to send the queued message to its active turn"
+        $steer.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $deadline = [DateTime]::UtcNow.AddMinutes(3)
+        do {
+            Start-Sleep -Milliseconds 250
+            $history = @(Get-Content -Raw (Join-Path $env:AGENT_S_DATA_DIR 'conversations.json') | ConvertFrom-Json)[0].Entries
+            $delivered = @($history | Where-Object { $_.Role -eq 'You' -and $_.Text -eq $steeringText })
+        } until ($delivered.Count -gt 0 -or [DateTime]::UtcNow -ge $deadline)
+        Assert-State ($delivered.Count -eq 1) "The active $SteeringHarness turn acknowledges the instruction once"
+        $stopDeadline = [DateTime]::UtcNow.AddMinutes(3)
+        do {
+            $stop = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $stopCondition)
+            if ($null -eq $stop -or -not $stop.Current.IsEnabled) { break }
+            Start-Sleep -Milliseconds 250
+        } while ([DateTime]::UtcNow -lt $stopDeadline)
+        Assert-State ($null -eq $stop -or -not $stop.Current.IsEnabled) 'The steered turn completes'
+        $history = @(Get-Content -Raw (Join-Path $env:AGENT_S_DATA_DIR 'conversations.json') | ConvertFrom-Json)[0].Entries
+        Assert-State (@($history | Where-Object { $_.Role -eq 'Agent' -and $_.Text -match 'ROSEMARY' }).Count -gt 0) 'The local model responds to the new instruction'
+        Complete-Smoke
+        return
+    }
     if ($SandboxFilesFixture) {
         (Find-Element 'PanelToggle' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
         (Find-Element 'FilesTab' -Visible).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
@@ -252,6 +315,95 @@ try {
             Start-Sleep -Milliseconds 100
         }
         Assert-State ($weekly.Current.Name -notlike 'Checking*' -and $weekly.Current.Name -match 'Weekly usage is unavailable|% used|Couldn.t check|Could not|Codex|Claude Code') 'The account weekly usage section reaches a settled state'
+        Complete-Smoke
+        return
+    }
+    if ($CheckGroupChats) {
+        $store = Join-Path $env:AGENT_S_DATA_DIR 'groups.json'
+        $savedRoom = Test-Path $store
+        (Find-Element 'GroupChatsButton' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        if ($savedRoom) {
+            (Find-NamedOption 'Routing smoke room').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        }
+        else {
+            (Find-NamedOption ("New group chat" + [char]0x2026)).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            (Find-Element 'GroupName' -Visible).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Routing smoke room')
+            foreach ($name in 'Alpha', 'Beta') {
+                $nameCondition = New-Object System.Windows.Automation.PropertyCondition(
+                    [System.Windows.Automation.AutomationElement]::NameProperty, $name)
+                $checkBoxCondition = New-Object System.Windows.Automation.PropertyCondition(
+                    [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::CheckBox)
+                $condition = New-Object System.Windows.Automation.AndCondition($nameCondition, $checkBoxCondition)
+                $member = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+                Assert-State ($null -ne $member) "Group creation offers $name"
+                $member.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+            }
+            (Find-NamedOption 'Create').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        }
+        $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+        $roomCondition = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::NameProperty, 'Routing smoke room')
+        $room = $null
+        for ($attempt = 0; $attempt -lt 60; $attempt++) {
+            $room = $desktop.FindFirst([System.Windows.Automation.TreeScope]::Children, $roomCondition)
+            if ($null -ne $room -and $room.Current.ProcessId -eq $process.Id) { break }
+            Start-Sleep -Milliseconds 100
+        }
+        Assert-State ($null -ne $room -and $room.Current.ProcessId -eq $process.Id) 'Group opens in a native Windows chat'
+        $main = $root
+        $root = $room
+        $marker = if ($GroupFollowUp) { 'GROUP-FOLLOWUP' } else { 'GROUP-OK' }
+        $code = if ($GroupFollowUp) { 'Reply with GROUP-FOLLOWUP. Use no tools.' }
+                elseif ($GroupLocalModel) { '@beta Reply with GROUP-OK. Use no tools.' }
+                else { '@beta route this synthetic request' }
+        $previousSession = $null
+        $previousRequestCount = 0
+        if ($GroupFollowUp) {
+            Assert-State ($savedRoom -and $GroupLocalModel) 'The follow-up test reopens a room with a local model'
+            $before = @(Get-Content -Raw $store | ConvertFrom-Json)[0]
+            $previousRequestCount = @($before.Requests).Count
+            $previousSession = ($before.Members | Where-Object { $_.Session.Name -eq 'Beta' }).Session.HarnessSessions.DeepSeek
+            Assert-State (-not [string]::IsNullOrWhiteSpace($previousSession)) 'The first reply saved a group session'
+            (Find-NamedOption 'Reply').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        }
+        if (!$savedRoom -or $GroupFollowUp) {
+            (Find-Element 'GroupComposer' -Visible).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($code)
+            (Find-Element 'SendGroupMessage' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        }
+        Assert-State ($null -ne (Find-NamedOption $code)) 'Group transcript shows the request'
+        if ($GroupLocalModel) {
+            $deadline = [DateTime]::UtcNow.AddMinutes(5)
+        }
+        else {
+            Assert-State ($null -ne (Find-NamedOption ("Beta " + [char]0x00B7 + " Interrupted"))) 'Only the named member reaches the route availability check'
+        }
+        $saved = $null
+        do {
+            $saved = @(Get-Content -Raw $store | ConvertFrom-Json)[0]
+            if (!$GroupLocalModel) { break }
+            $requests = @($saved.Requests)
+            if ($requests.Count -gt $previousRequestCount -and $requests[-1].Replies[0].State -eq 2) { break }
+            Start-Sleep -Milliseconds 200
+        } while ([DateTime]::UtcNow -lt $deadline)
+        $request = @($saved.Requests)[-1]
+        $betaId = ($saved.Members | Where-Object { $_.Session.Name -eq 'Beta' }).Session.Id
+        Assert-State (@($request.Replies).Count -eq 1 -and $request.Replies[0].MemberId -eq $betaId) 'Saved room keeps the exact recipient'
+        if ($GroupLocalModel) {
+            Assert-State (@($saved.Requests).Count -gt $previousRequestCount -and $request.Replies[0].State -eq 2) 'The named group member completes the new local DeepSeek turn'
+            $reply = @($request.Replies[0].Entries | Where-Object { $_.Role -eq 'Agent' -and $_.Text })
+            Assert-State ($reply.Count -gt 0 -and ($GroupFollowUp -or ($reply.Text -match $marker))) 'The actual local reply is saved in the group transcript'
+        }
+        if ($GroupFollowUp) {
+            $resumedSession = ($saved.Members | Where-Object { $_.Session.Name -eq 'Beta' }).Session.HarnessSessions.DeepSeek
+            Assert-State ($resumedSession -eq $previousSession -and $request.Quote -match 'GROUP-OK') 'A quoted follow-up keeps the room session and original reply'
+        }
+        (Find-Element 'GroupTasksButton' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $taskLabel = if ($GroupFollowUp) { 'Reply with GROUP-FOLLOWUP. (1/1)' } elseif ($GroupLocalModel) { '@beta Reply with GROUP-OK. (1/1)' } else { '@beta route this synthetic request (0/1)' }
+        $task = Find-NamedOption $taskLabel
+        Assert-State ($null -ne $task) 'Group Tasks lists the saved request and reply progress'
+        $task.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $room.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+        $root = $main
         Complete-Smoke
         return
     }
