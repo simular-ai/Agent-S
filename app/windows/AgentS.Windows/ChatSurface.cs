@@ -36,7 +36,8 @@ public sealed partial class MainWindow
     private ChatSurface Chat => mainChat ??= new ChatSurface(Messages, Transcript, () => selected, compact: false);
     /// <summary>The floating window's surface, once it exists.</summary>
     private ChatSurface? activityChat;
-    private IEnumerable<ChatSurface> Surfaces => activityChat is null ? [Chat] : [Chat, activityChat];
+    private IEnumerable<ChatSurface> Surfaces =>
+        (activityChat is null ? new[] { Chat } : new[] { Chat, activityChat }).Concat(roomReplySurfaces.Values);
 
     // The main chat's state, by the names the rest of the window uses.
     private Dictionary<string, TextBlock> entryText => Chat.Text;

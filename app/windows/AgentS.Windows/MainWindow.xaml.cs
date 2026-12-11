@@ -73,6 +73,7 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             windowClosed = true;
+            groupWindow?.Close();
             updateTimer?.Stop();
             foreach (var active in turns.Values) active.Cancellation.Cancel();
             client?.Dispose();
@@ -87,7 +88,7 @@ public sealed partial class MainWindow : Window
     {
         try
         {
-            foreach (var conversation in await store.Read()) { UpgradeSteps(conversation); conversations.Add(conversation); }
+            foreach (var conversation in await store.Read<Conversation>()) { UpgradeSteps(conversation); conversations.Add(conversation); }
             storageReady = true;
             var key = Secrets.Read();
             if (key is not null) client = new SaiClient(key);
@@ -97,6 +98,7 @@ public sealed partial class MainWindow : Window
             else if (!AppSettings.Current.FinishedFirstAgentSetup) { AppSettings.Current.FinishedFirstAgentSetup = true; AppSettings.Current.Save(); }
         }
         catch (Exception error) { Error(error); }
+        await LoadGroupRooms();
         Controls();
         StartUpdateChecks();
     }
@@ -332,6 +334,7 @@ public sealed partial class MainWindow : Window
 
     private void Controls()
     {
+        ScheduleGroupTurns();
         // As on macOS, agents stay selectable and the composer stays usable while a turn runs.
         bool mine = IsWorking(selected);
         // The agent working on the selected agent's computer (itself or another): a message waits for it.
@@ -609,10 +612,11 @@ public sealed partial class MainWindow : Window
         if (key is null) { Secrets.Delete(); client?.Dispose(); client = null; }
         else { Secrets.Save(key); client?.Dispose(); client = new SaiClient(key); }
         // A different credential must never reuse the prior account's sessions or live links.
-        foreach (var conversation in conversations.Where(item => item.Target == ConversationTarget.Sai))
+        foreach (var conversation in AllAgentSessions.Where(item => item.Target == ConversationTarget.Sai))
             conversation.SessionId = null;
         liveLinks.Clear(); computers = []; models = [];
         await Persist();
+        await SaveGroupRooms();
         return client is null ? null : await Refresh();
     }
 
@@ -632,12 +636,13 @@ public sealed partial class MainWindow : Window
                 chatAccounts.Remove(key);
             privateScreenImage = null;
             // Harness sessions lived in the guest that was just erased.
-            foreach (var conversation in conversations.Where(c => c.Target == ConversationTarget.Private))
+            foreach (var conversation in AllAgentSessions.Where(c => c.Target == ConversationTarget.Private))
             {
                 conversation.HarnessSessions.Clear();
                 conversation.PrivateAttachmentPaths.Clear();
                 conversation.AccountSessions.Clear();
             }
+            await SaveGroupRooms();
             await Persist();
         });
     }
@@ -1458,6 +1463,7 @@ public sealed partial class MainWindow : Window
     private void Add(Conversation owner, ChatEntry entry)
     {
         owner.Entries.Add(entry);
+        if (roomReplySurfaces.TryGetValue(owner, out var view)) Draw(entry, view);
         Row(owner).Refresh();
         if (selected == owner) { Draw(entry); EmptyChat.Visibility = Visibility.Collapsed; UpdateContext(); }
         // The floating window shows the same conversation, row for row.
@@ -1581,7 +1587,7 @@ public sealed partial class MainWindow : Window
     private readonly Dictionary<Conversation, string> drafts = [];
 
     /// <returns>True when the turn finished on its own; false when it failed or was stopped.</returns>
-    private async Task<bool> RunTurn(Conversation owner, string message, IReadOnlyList<string>? attachments = null)
+    private async Task<bool> RunTurn(Conversation owner, string message, IReadOnlyList<string>? attachments = null, string? routedPrompt = null)
     {
         bool local = owner.Target == ConversationTarget.Private;
         bool pc = owner.Target == ConversationTarget.ThisPc;
@@ -1601,11 +1607,12 @@ public sealed partial class MainWindow : Window
         if (attachments is { Count: > 0 }) userEntry.Attachments = attachments.Select(Path.GetFileName).OfType<string>().ToList();
         // The files go to the agent's computer; the message tells it where they are.
         ChatAttachments? staged = null;
-        var prompt = message;
+        var prompt = routedPrompt ?? message;
         Add(owner, userEntry);
         if (selected == owner) ScrollChatToEnd(Chat);
         try
         {
+            if (IsGroupMember(owner) && !await SaveGroupRooms()) return false;
             await Persist();
             // "Ask for approval" (as on macOS): Box and Private turns confirm before they start.
             if (attachments is { Count: > 0 })
@@ -1668,7 +1675,7 @@ public sealed partial class MainWindow : Window
             else
             {
                 var uploads = staged is null ? null : await client!.UploadAttachments(staged.Files, cancellation.Token);
-                await foreach (var value in client!.Run(string.IsNullOrWhiteSpace(message) ? ChatAttachments.Review : message, owner.ComputerId, owner.SessionId,
+                await foreach (var value in client!.Run(string.IsNullOrWhiteSpace(prompt) ? ChatAttachments.Review : prompt, owner.ComputerId, owner.SessionId,
                     owner.ModelId, cancellation.Token, autonomous: AutoApproves(owner), attachments: uploads))
                     await Apply(owner, value);
                 if (current.StopRequested && !current.Stopped) Show("The stream ended without confirming that the remote task stopped.");
@@ -1677,7 +1684,11 @@ public sealed partial class MainWindow : Window
         }
         catch (OperationCanceledException) when (current.Stopped)
         { Show(local ? "Private turn stopped." : pc ? "Stopped. Nothing else runs on this PC." : onBox ? "Stopped. The harness was closed; a Box action already sent may still finish." : "Sai confirmed the stop request.", false); }
-        catch (Exception error) { Error(error); }
+        catch (Exception error)
+        {
+            if (IsGroupMember(owner)) Add(owner, new ChatEntry { Role = "Error", Text = Describe(error) });
+            else Error(error);
+        }
         finally
         {
             // A This PC step still waiting when the turn ends is denied, never left to run later.
@@ -1700,7 +1711,9 @@ public sealed partial class MainWindow : Window
             if (pc) ActivityTurnEnded(owner);
             await Persist();
         }
-        await ContinueQueue(owner, succeeded);
+        if (IsGroupMember(owner)) StartWaiting();
+        else await ContinueQueue(owner, succeeded);
+        StartGroupTurns();
         return succeeded;
     }
 
