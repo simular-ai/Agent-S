@@ -138,6 +138,37 @@ function Capture([string]$name) {
     }
     finally { $graphics.Dispose(); $bitmap.Dispose() }
 }
+function Check-ComposerClipboard($composer) {
+    $value = $composer.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $header = "Version:0.9`r`nStartHTML:{0:D10}`r`nEndHTML:{1:D10}`r`nStartFragment:{2:D10}`r`nEndFragment:{3:D10}`r`n"
+    $prefix = '<html><body><!--StartFragment-->'
+    $fragment = 'Review <a href="https://example.com/report">the report</a>.'
+    $suffix = '<!--EndFragment--></body></html>'
+    $start = ($header -f 0, 0, 0, 0).Length
+    $end = $start + $prefix.Length + $fragment.Length + $suffix.Length
+    $html = ($header -f $start, $end, ($start + $prefix.Length), ($end - $suffix.Length)) + $prefix + $fragment + $suffix
+
+    $original = [System.Windows.Forms.Clipboard]::GetDataObject()
+    try {
+        $clipboard = New-Object System.Windows.Forms.DataObject
+        $clipboard.SetData([System.Windows.Forms.DataFormats]::Html, $html)
+        $clipboard.SetText('Review the report.')
+        [System.Windows.Forms.Clipboard]::SetDataObject($clipboard)
+        $composer.SetFocus()
+        Assert-State $composer.Current.HasKeyboardFocus 'The dev composer has keyboard focus before pasting'
+        [System.Windows.Forms.SendKeys]::SendWait('^v')
+        $expected = 'Review [the report](<https://example.com/report>).'
+        for ($attempt = 0; $attempt -lt 30 -and $value.Current.Value -ne $expected; $attempt++) {
+            Start-Sleep -Milliseconds 100
+        }
+        Assert-State ($value.Current.Value -eq $expected) 'Pasting a hyperlink preserves its label and destination'
+        $value.SetValue('')
+    }
+    finally {
+        if ($null -eq $original) { [System.Windows.Forms.Clipboard]::Clear() }
+        else { [System.Windows.Forms.Clipboard]::SetDataObject($original, $true) }
+    }
+}
 function Complete-Smoke {
     $null = $process.CloseMainWindow()
     if (-not $process.WaitForExit(10000)) { throw 'Agent S did not close cleanly.' }
@@ -234,38 +265,7 @@ try {
             [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'MaximizeButton')
         $computer = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $computerCondition)
         Assert-State ($null -eq $computer -or $computer.Current.IsOffscreen) 'Computer view starts collapsed'
-        if ($CheckClipboard) {
-            $composer = Find-Element 'Composer' -Visible
-            $value = $composer.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-            $header = "Version:0.9`r`nStartHTML:{0:D10}`r`nEndHTML:{1:D10}`r`nStartFragment:{2:D10}`r`nEndFragment:{3:D10}`r`n"
-            $prefix = '<html><body><!--StartFragment-->'
-            $fragment = 'Review <a href="https://example.com/report">the report</a>.'
-            $suffix = '<!--EndFragment--></body></html>'
-            $start = ($header -f 0, 0, 0, 0).Length
-            $end = $start + $prefix.Length + $fragment.Length + $suffix.Length
-            $html = ($header -f $start, $end, ($start + $prefix.Length), ($end - $suffix.Length)) + $prefix + $fragment + $suffix
-
-            $original = [System.Windows.Forms.Clipboard]::GetDataObject()
-            try {
-                $clipboard = New-Object System.Windows.Forms.DataObject
-                $clipboard.SetData([System.Windows.Forms.DataFormats]::Html, $html)
-                $clipboard.SetText('Review the report.')
-                [System.Windows.Forms.Clipboard]::SetDataObject($clipboard)
-                $composer.SetFocus()
-                Assert-State $composer.Current.HasKeyboardFocus 'The dev composer has keyboard focus before pasting'
-                [System.Windows.Forms.SendKeys]::SendWait('^v')
-                $expected = 'Review [the report](<https://example.com/report>).'
-                for ($attempt = 0; $attempt -lt 30 -and $value.Current.Value -ne $expected; $attempt++) {
-                    Start-Sleep -Milliseconds 100
-                }
-                Assert-State ($value.Current.Value -eq $expected) 'Pasting a hyperlink preserves its label and destination'
-                $value.SetValue('')
-            }
-            finally {
-                if ($null -eq $original) { [System.Windows.Forms.Clipboard]::Clear() }
-                else { [System.Windows.Forms.Clipboard]::SetDataObject($original, $true) }
-            }
-        }
+        if ($CheckClipboard) { Check-ComposerClipboard (Find-Element 'Composer' -Visible) }
         $hiddenPrompt = $promptText.Current.BoundingRectangle
         $hiddenSend = (Find-Element 'SendButton').Current.BoundingRectangle
         $hiddenAttach = (Find-Element 'AttachButton').Current.BoundingRectangle
@@ -329,13 +329,20 @@ try {
             foreach ($candidate in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $processId)) {
                 if ($candidate.Current.NativeWindowHandle -eq $root.Current.NativeWindowHandle) { continue }
                 $openActivity = $candidate.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $activityId)
-                if ($null -ne $openActivity) { break }
+                if ($null -ne $openActivity) { $activityWindow = $candidate; break }
             }
             if ($null -ne $openActivity -and $window.Current.WindowVisualState -eq 'Minimized') { break }
             Start-Sleep -Milliseconds 100
         }
         Assert-State ($null -ne $openActivity -and -not $openActivity.Current.IsOffscreen) 'This PC opens a floating activity window'
         Assert-State ($window.Current.WindowVisualState -eq 'Minimized') 'Floating chat reveals the desktop by minimizing the main window'
+        if ($CheckClipboard) {
+            $message = New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::NameProperty, 'Message')
+            $floatingComposer = $activityWindow.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $message)
+            Assert-State ($null -ne $floatingComposer) 'The floating chat has its own composer'
+            Check-ComposerClipboard $floatingComposer
+        }
         $openActivity.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
         for ($attempt = 0; $attempt -lt 30 -and $window.Current.WindowVisualState -eq 'Minimized'; $attempt++) {
             Start-Sleep -Milliseconds 100
