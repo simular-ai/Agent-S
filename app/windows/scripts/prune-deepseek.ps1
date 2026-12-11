@@ -12,6 +12,11 @@ foreach ($line in Get-Content $Packages) {
     if ($entry -and -not $entry.StartsWith('#')) { [void]$keep.Add($entry) }
 }
 
+# The shared allowlist records the macOS variants. Keep the corresponding native Windows packages.
+foreach ($package in "node-addon-require-builtin-$Platform-msvc", "@koromix/koffi-$Platform", "@img/sharp-$Platform") {
+    [void]$keep.Add($package)
+}
+
 function Prune-Modules([string]$modules, [string]$prefix) {
     if (-not (Test-Path -LiteralPath $modules)) { return }
     foreach ($entry in Get-ChildItem -LiteralPath $modules -Directory) {
