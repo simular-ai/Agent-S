@@ -395,6 +395,8 @@ public sealed partial class MainWindow
         var body = new StackPanel { Spacing = 10 };
         body.Children.Add(new TextBlock { Text = "SESSION", Style = (Style)Application.Current.Resources["SectionLabel"] });
         body.Children.Add(grid);
+        if (owner.Provider.UsesAccount() && owner.Target is (ConversationTarget.ThisPc or ConversationTarget.Private))
+            body.Children.Add(SubscriptionWeeklyUsageSection(owner));
         var (label, instructions) = Instructions(owner, harness);
         if (instructions is not null)
         {

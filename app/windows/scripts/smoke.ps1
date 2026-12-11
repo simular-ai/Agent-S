@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory = $true)][string]$EvidenceDirectory,
     [switch]$CheckChatLayout,
     [switch]$CheckClipboard,
-    [string]$SandboxFilesFixture
+    [string]$SandboxFilesFixture,
+    [ValidateSet("Claude", "Codex")][string]$WeeklyUsageHarness
 )
 
 # Run with Windows PowerShell -STA on a fresh Windows CI desktop. No API key or tasks.
@@ -161,6 +162,11 @@ try {
     if ($SandboxFilesFixture) {
         Set-Content -Path (Join-Path $env:AGENT_S_DATA_DIR 'conversations.json') -Value '[{"Name":"Files smoke","Target":"Private","Harness":"DeepSeek","Provider":"Ollama","ModelId":"gemma4","Entries":[]}]' -Encoding ascii
     }
+    if ($WeeklyUsageHarness) {
+        $seedHarness = if ($WeeklyUsageHarness -eq "Claude") { "ClaudeCode" } else { "Codex" }
+        $seed = @(@{Name="Weekly usage smoke"; Target="ThisPc"; Harness=$seedHarness; Provider="${WeeklyUsageHarness}Account"; Entries=@()})
+        Set-Content -Path (Join-Path $env:AGENT_S_DATA_DIR "conversations.json") -Value (ConvertTo-Json -InputObject $seed -Depth 4 -Compress) -Encoding ascii
+    }
     $startedAt = Get-Date
     $process = Start-Process -FilePath $Executable -WorkingDirectory (Split-Path $Executable) -PassThru
     $deadline = [DateTime]::UtcNow.AddSeconds(45)
@@ -202,6 +208,19 @@ try {
         Assert-State $up.Current.IsEnabled 'Closing the preview restores the file controls'
         $up.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
         Assert-State ($null -ne (Find-NamedOption "Open $SandboxFilesFixture")) 'Up returns to the sandbox work folder'
+        Complete-Smoke
+        return
+    }
+    if ($WeeklyUsageHarness) {
+        (Find-Element 'PanelToggle' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        (Find-Element 'MemoryTab' -Visible).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+        (Find-Element 'SidebarSession' -Visible).GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        (Find-Element "${WeeklyUsageHarness}WeeklyUsage" -Visible).GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        $weekly = Find-Element "${WeeklyUsageHarness}WeeklyUsageStatus" -Visible
+        for ($attempt = 0; $attempt -lt 220 -and ($weekly.Current.Name -eq '' -or $weekly.Current.Name -like 'Checking*'); $attempt++) {
+            Start-Sleep -Milliseconds 100
+        }
+        Assert-State ($weekly.Current.Name -notlike 'Checking*' -and $weekly.Current.Name -match 'Weekly usage is unavailable|% used|Couldn.t check|Could not|Codex|Claude Code') 'The account weekly usage section reaches a settled state'
         Complete-Smoke
         return
     }
