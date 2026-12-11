@@ -41,7 +41,9 @@ struct ChatMarkdownLayoutTests {
         #expect(restoredHeight == wideHeight)
     }
 
-    @Test func resizingSplitViewKeepsTheFollowingMessageCloseToTheCodeBlock() async throws {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] != "true",
+                   "Dragging an offscreen NSSplitView needs a window server to lay out text. See PR #473."))
+    func resizingSplitViewKeepsTheFollowingMessageCloseToTheCodeBlock() async throws {
         let paragraphs = Array(repeating: String(repeating: "Example prose for the chat transcript. ", count: 5),
                                count: 20).joined(separator: "\n\n")
         let code = String(repeating: "Some example text with a literal \\n marker in the string. ", count: 24)
