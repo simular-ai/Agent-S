@@ -186,6 +186,10 @@ struct TaskChatRoom: Identifiable, Codable {
         ChatMentionFormatting(members: members, reservedHandles: reservedHandles)
     }
 
+    func includesAgent(_ id: UUID, on computer: TaskComputerID) -> Bool {
+        members.contains { $0.id == id } && routes[id]?.taskComputerID == computer
+    }
+
     var computers: [TaskComputer] {
         var computers: [TaskComputer] = []
         for member in members {

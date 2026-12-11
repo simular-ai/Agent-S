@@ -27,6 +27,18 @@ struct TaskChatsTests {
         #expect(chats.activeRuns(for: roomID).map(\.member.id) == [addressesPeer ? peer.id : agent.id])
     }
 
+    @Test func computerWorkIsScopedToTheRoomsConfiguredMembersAndComputers() throws {
+        let roomID = UUID()
+        let files = try makeFixture([roomID])
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+        let room = try #require(chats.rooms.first)
+
+        #expect(room.includesAgent(agent.id, on: .thisMac))
+        #expect(!room.includesAgent(agent.id, on: .sandbox))
+        #expect(!room.includesAgent(UUID(), on: .thisMac))
+    }
+
     @Test func taskCardsTrackOnlyLiveRunsForTheirRequests() throws {
         let roomID = UUID()
         let peer = AgentConfig(name: "Peer agent", privacy: .thisMac, harness: .deepSeek,

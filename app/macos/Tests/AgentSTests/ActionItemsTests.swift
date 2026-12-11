@@ -1,6 +1,10 @@
+import AppKit
 @testable import AgentSCore
+import CoreML
 import Foundation
+import SwiftUI
 import Testing
+import Vision
 @testable import AgentS
 
 @MainActor
@@ -67,4 +71,67 @@ import Testing
     reopened.reconcileSlack(.init(pending: [], suggestions: [], addressedPaths: [],
                                   pendingPaths: [permalink.path]), as: identity)
     #expect(reopened.items == [dismissed, previouslyAdded])
+}
+
+
+@MainActor
+@Test func groupActionItemsShowComputerWorkAndSharedRequestsWithOneCount() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let queue = ActionItems(file: directory.appendingPathComponent("action-items.json"))
+    let gmailURL = try #require(URL(string: "https://mail.google.com/mail/u/0/#inbox/example"))
+    let slackURL = try #require(URL(string: "https://example.slack.com/archives/C1/p1735689600000100"))
+    let gmail = try #require(ActionItem.Source(author: "Maya", quote: "Please send the agenda.", url: gmailURL))
+    let slack = try #require(ActionItem.Source(author: "Sam", quote: "Please review the proposal.", url: slackURL))
+    let shared = ActionItem(title: "Send agenda", proposedAction: "", sources: [gmail])
+    var addressed = ActionItem(title: "Review proposal", proposedAction: "", sources: [slack])
+    addressed.state = .dismissed
+    try #require(queue.add(shared))
+    try #require(queue.add(addressed))
+
+    let agent = AgentSession(config: AgentConfig(name: "Test agent", privacy: .thisMac, harness: .codex,
+                                                provider: .codexAccount, ollamaModel: "", openRouterModel: ""))
+    var memory = AgentMemory()
+    try memory.saveUserNote(kind: .activeWork, text: "Check the build")
+    let computer = ComputerActionItems(agent: agent, notes: memory.notes, approvals: [], computerName: "This Mac")
+    let list = ActionItemsList(items: queue.items, computers: [computer])
+    #expect(list.count == queue.items.count - 1 + memory.notes.count)
+    #expect(list.items(matching: .gmail) == [shared])
+    #expect(list.items(matching: .slack) == [addressed])
+    #expect(list.computers(matching: .computer(.thisMac)).flatMap(\.notes) == memory.notes)
+    #expect(list.items(matching: .computer(.thisMac)).isEmpty)
+
+    let runtime = SlackRuntime(directory: directory, actionItems: queue)
+    let roomID = UUID()
+    let host = NSHostingView(rootView: VStack {
+        ChatSidebarControls(selection: .actionItems, group: true, tabs: [.actionItems],
+                            actionItemCount: list.count, select: { _ in })
+        ActionItemsView(queue: queue, slack: runtime, ask: { _ in }, discover: {},
+                        list: list, roomID: roomID)
+    }.frame(width: 520, height: 720).background(.white).environment(\.colorScheme, .light))
+    let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 520, height: 720),
+                          styleMask: .borderless, backing: .buffered, defer: false)
+    window.contentView = host
+    defer { window.contentView = nil }
+    host.layoutSubtreeIfNeeded()
+
+    let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+    host.cacheDisplay(in: host.bounds, to: bitmap)
+    let image = try #require(bitmap.cgImage)
+    let request = VNRecognizeTextRequest()
+    request.recognitionLanguages = ["en-US"]
+    for (stage, devices) in try request.supportedComputeStageDevices {
+        let cpu = devices.first {
+            if case .cpu = $0 { return true }
+            return false
+        }
+        if let cpu {
+            request.setComputeDevice(cpu, for: stage)
+        }
+    }
+    try VNImageRequestHandler(cgImage: image).perform([request])
+    let visibleText = request.results?.compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n") ?? ""
+    #expect(visibleText.contains("Check the build"))
+    #expect(visibleText.contains("Send agenda"))
+    #expect(visibleText.contains("Action Items (\(list.count))"))
 }

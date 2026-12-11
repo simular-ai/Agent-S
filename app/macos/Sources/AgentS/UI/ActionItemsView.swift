@@ -1,6 +1,57 @@
 import AgentSCore
 import SwiftUI
 
+@MainActor
+struct ComputerActionItems: Identifiable {
+    let agent: AgentSession
+    let notes: [AgentMemoryNote]
+    let approvals: [ChatItem]
+
+    nonisolated var id: UUID { agent.id }
+    var computer: TaskComputerID { agent.config.taskComputerID }
+    let computerName: String
+    var count: Int { notes.count + approvals.count }
+}
+
+struct ActionItemsList {
+    enum Filter: Hashable {
+        case all, slack, gmail, computer(TaskComputerID)
+    }
+
+    let items: [ActionItem]
+    let computers: [ComputerActionItems]
+
+    @MainActor
+    var count: Int {
+        items.lazy.filter { !Self.isAddressed($0) }.count + computers.reduce(0) { $0 + $1.count }
+    }
+
+    func items(matching filter: Filter) -> [ActionItem] {
+        switch filter {
+        case .all: items
+        case .slack: items.filter { $0.sources.contains { $0.service == "Slack" } }
+        case .gmail: items.filter { $0.sources.contains { $0.service == "Gmail" } }
+        case .computer: []
+        }
+    }
+
+    @MainActor
+    func computers(matching filter: Filter) -> [ComputerActionItems] {
+        switch filter {
+        case .all: computers.filter { $0.count > 0 }
+        case .slack, .gmail: []
+        case let .computer(id): computers.filter { $0.computer == id && $0.count > 0 }
+        }
+    }
+
+    static func isAddressed(_ item: ActionItem) -> Bool {
+        switch item.state {
+        case .dismissed, .sent: return true
+        default: return item.slackAddressed == true && item.state != .inProgress
+        }
+    }
+}
+
 struct ActionItemsView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var agent: AgentSession
@@ -8,15 +59,29 @@ struct ActionItemsView: View {
     @ObservedObject var slack: SlackRuntime
     let ask: (ActionItem) -> Void
     let discover: () -> Void
-    var showsAgentApprovals = true
+    let list: ActionItemsList
+    let roomID: UUID?
+    @State private var filter: ActionItemsList.Filter = .all
     @State private var adding = false
     @State private var review: ActionItem?
     @State private var showHistory = false
 
     var body: some View {
+        let selectedFilter = availableFilter
+        let items = list.items(matching: selectedFilter)
+        let computerItems = list.computers(matching: selectedFilter)
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
-                Text("Action Items").font(.headline).accessibilityAddTraits(.isHeader)
+                Text("Action Items (\(list.count))").font(.headline).accessibilityAddTraits(.isHeader)
+                Picker("Source", selection: Binding(get: { availableFilter }, set: { filter = $0 })) {
+                    Text("All sources").tag(ActionItemsList.Filter.all)
+                    Text("Slack").tag(ActionItemsList.Filter.slack)
+                    Text("Gmail").tag(ActionItemsList.Filter.gmail)
+                    ForEach(computerSources(list.computers)) { source in
+                        Text(verbatim: source.computerName).tag(ActionItemsList.Filter.computer(source.computer))
+                    }
+                }
+                .controlSize(.small)
                 HStack {
                     Button("Find follow-ups", action: discover)
                     Button("Add Gmail request…") { adding = true }
@@ -26,30 +91,22 @@ struct ActionItemsView: View {
                 if let error = queue.error {
                     Text(error).font(.callout).foregroundStyle(.red)
                 }
-                let approvals = showsAgentApprovals ? agent.pendingActionItems : []
-                if queue.items.allSatisfy(isAddressed), approvals.isEmpty {
-                    Text("Follow Slack channels to find requests automatically, or add messages from the Gmail feed in Context.")
+                if items.allSatisfy(ActionItemsList.isAddressed), computerItems.isEmpty {
+                    Text("No open action items.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
 
-                ForEach(approvals) { item in
-                    VStack(alignment: .leading, spacing: 8) {
-                        Label(item.approvalTitle ?? "Approval request", systemImage: "hand.raised")
-                            .font(.callout.weight(.semibold))
-                        ActionItemQuote(text: item.text)
-                        Button("Review approval") { model.revealChatItem(item.id, in: agent) }
-                            .controlSize(.small)
-                    }
-                    .modifier(ActionItemCardStyle())
+                ForEach(computerItems) { source in
+                    computerWork(source)
                 }
-                ActionItemAgeTimeline(items: queue.items) { now in
-                    let ranked = ActionItem.ranked(queue.items, item: { $0 }, as: slack.identity, at: now)
-                    ForEach(ranked.filter { !isAddressed($0.value) }, id: \.value.id) { entry in
+                ActionItemAgeTimeline(items: items) { now in
+                    let ranked = ActionItem.ranked(items, item: { $0 }, as: slack.identity, at: now)
+                    ForEach(ranked.filter { !ActionItemsList.isAddressed($0.value) }, id: \.value.id) { entry in
                         ActionItemSummary(item: entry.value, names: slack.names, priority: entry.priority, now: now) {
                             controls(for: entry.value)
                         }
                     }
-                    let history = ranked.filter { isAddressed($0.value) }
+                    let history = ranked.filter { ActionItemsList.isAddressed($0.value) }
                     if !history.isEmpty {
                         DisclosureGroup("Addressed (\(history.count))", isExpanded: $showHistory) {
                             ForEach(history, id: \.value.id) { entry in
@@ -69,6 +126,7 @@ struct ActionItemsView: View {
             }
             .padding(16)
         }
+        .onChange(of: availableFilter) { _, current in filter = current }
         .sheet(isPresented: $adding) { GmailActionItemSheet(queue: queue) }
         .sheet(item: $review) { item in
             ActionReviewSheet(item: item, queue: queue, slack: slack, agent: agent) { review = nil }
@@ -76,11 +134,35 @@ struct ActionItemsView: View {
         }
     }
 
-    private func isAddressed(_ item: ActionItem) -> Bool {
-        switch item.state {
-        case .dismissed, .sent: return true
-        default: return item.slackAddressed == true && item.state != .inProgress
+    private var availableFilter: ActionItemsList.Filter {
+        if case let .computer(id) = filter, !list.computers.contains(where: { $0.computer == id }) {
+            return .all
         }
+        return filter
+    }
+
+    private func computerSources(_ sources: [ComputerActionItems]) -> [ComputerActionItems] {
+        var seen: Set<TaskComputerID> = []
+        return sources.filter { seen.insert($0.computer).inserted }
+    }
+
+    private func computerWork(_ source: ComputerActionItems) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(verbatim: "\(source.agent.config.name) · \(source.computerName)")
+                .font(.callout.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            ForEach(source.approvals) { item in
+                Label(item.approvalTitle ?? "Approval request", systemImage: "hand.raised")
+                    .font(.callout.weight(.semibold))
+                ActionItemQuote(text: item.text)
+                Button("Review approval") { model.revealChatItem(item.id, in: source.agent) }
+                    .controlSize(.small)
+            }
+            if !source.notes.isEmpty {
+                OpenWorkChecklist(agent: source.agent, roomID: roomID, notes: source.notes)
+            }
+        }
+        .modifier(ActionItemCardStyle())
     }
 
     @ViewBuilder
@@ -451,6 +533,130 @@ private struct ActionReviewSheet: View {
             }
             queue.finish(action)
             close()
+        }
+    }
+}
+
+private struct ActionItemDisclosure: View {
+    let title: String
+    let details: String
+
+    var body: some View {
+        DisclosureGroup {
+            Text(verbatim: details)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 6)
+        } label: {
+            Text(verbatim: title)
+                .font(.callout)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+    }
+}
+
+private func actionItemTitle(_ text: String) -> String? {
+    guard let firstLine = text.split(whereSeparator: \.isNewline)
+        .first(where: { !$0.allSatisfy(\.isWhitespace) }) else { return nil }
+    let line = firstLine.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    var title = line
+    line.enumerateSubstrings(in: line.startIndex..<line.endIndex, options: .bySentences) { sentence, _, _, stop in
+        title = (sentence ?? line).trimmingCharacters(in: .whitespacesAndNewlines)
+        stop = true
+    }
+    return title
+}
+
+private struct OpenWorkChecklist: View {
+    @EnvironmentObject private var model: AppModel
+    @ObservedObject var agent: AgentSession
+    let roomID: UUID?
+    @State private var selection: Set<UUID> = []
+    @State private var pendingDeletion: Set<UUID> = []
+    @State private var startingWork = false
+    @State private var actionError: String?
+
+    let notes: [AgentMemoryNote]
+
+    private var checkedIDs: Set<UUID> { selection.intersection(notes.map(\.id)) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !checkedIDs.isEmpty {
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button("Delete", role: .destructive) { pendingDeletion = checkedIDs }
+                        .buttonStyle(.bordered)
+                        .disabled(startingWork)
+                    Button("Run", action: run)
+                        .buttonStyle(.borderedProminent).tint(Theme.accent)
+                        .disabled(startingWork || !model.canRunOpenWork(for: agent))
+                        .help(model.chatBlocker(for: agent)
+                              ?? "Run checked items in one turn in \(agent.config.name)’s chat")
+                }
+                .controlSize(.small)
+                Divider()
+            }
+            ForEach(notes) { note in
+                let title = actionItemTitle(note.text) ?? "Open work"
+                HStack(alignment: .top, spacing: 8) {
+                    Toggle(title, isOn: Binding(
+                        get: { selection.contains(note.id) },
+                        set: { checked in
+                            if checked { selection.insert(note.id) }
+                            else { selection.remove(note.id) }
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.checkbox)
+                    .disabled(startingWork)
+
+                    ActionItemDisclosure(title: title, details: note.text)
+                }
+            }
+        }
+        .onChange(of: notes.map(\.id)) { _, ids in selection.formIntersection(ids) }
+        .confirmationDialog("Delete checked work?", isPresented: Binding(
+            get: { !pendingDeletion.isEmpty }, set: { if !$0 { pendingDeletion.removeAll() } }
+        ), presenting: pendingDeletion) { ids in
+            Button("Delete", role: .destructive) { delete(ids) }
+        }
+        .alert("Open work", isPresented: Binding(
+            get: { actionError != nil }, set: { if !$0 { actionError = nil } }
+        )) {
+            Button("OK", role: .cancel) { actionError = nil }
+        } message: {
+            Text(actionError ?? "")
+        }
+    }
+
+    private func run() {
+        let ids = checkedIDs
+        startingWork = true
+        Task {
+            defer { startingWork = false }
+            if await model.runOpenWork(ids: ids, for: agent, in: roomID) {
+                selection.subtract(ids)
+            } else {
+                actionError = model.chatBlocker(for: agent) ?? "Couldn’t run the checked items."
+            }
+        }
+    }
+
+    private func delete(_ ids: Set<UUID>) {
+        guard model.canManageOpenWork(for: agent, in: roomID) else { return }
+        let current = ids.intersection(model.openWork(for: agent).map(\.id))
+        guard !current.isEmpty else { return }
+        do {
+            try agent.forgetMemoryNotes(ids: current)
+            selection.subtract(current)
+        } catch {
+            actionError = error.localizedDescription
         }
     }
 }

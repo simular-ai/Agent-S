@@ -166,13 +166,7 @@ private struct TaskComputerCard: View {
         return "Use your keyboard and mouse on this computer."
     }
 
-    private var computerName: String {
-        switch computer.id {
-        case .sandbox, .thisMac: computer.location.displayName
-        case let .sai(endpoint, machine): model.saiComputer(for: machine, endpoint: endpoint)?.name ?? "Sai computer"
-        case let .box(_, name): name ?? "Simular Box"
-        }
-    }
+    private var computerName: String { model.computerDisplayName(for: computer.id) }
 
     private var endpointName: String? {
         computer.config.endpoint.flatMap { URL(string: $0)?.host }

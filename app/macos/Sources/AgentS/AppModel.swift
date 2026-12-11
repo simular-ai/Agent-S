@@ -1808,6 +1808,15 @@ final class AppModel: ObservableObject {
         saiInventory[endpoint]?.machines.first { $0.id == machine }
     }
 
+    func computerDisplayName(for computer: TaskComputerID) -> String {
+        switch computer {
+        case .sandbox: AgentLocation.linuxVM.displayName
+        case .thisMac: AgentLocation.thisMac.displayName
+        case let .sai(endpoint, machine): saiComputer(for: machine, endpoint: endpoint)?.name ?? "Sai computer"
+        case let .box(_, name): name ?? "Simular Box"
+        }
+    }
+
     func computerPlatform(for config: AgentConfig) -> AgentComputerPlatform {
         let os = config.computer == .sai
             ? saiComputer(for: config.saiMachine, endpoint: config.saiEndpoint)?.os
@@ -2771,15 +2780,23 @@ final class AppModel: ObservableObject {
         canDispatch(to: session) && memoryRoute(for: session).allowsAutomaticRecall
     }
 
-    func runOpenWork(ids: Set<UUID>, for session: AgentSession) async -> Bool {
-        guard !ids.isEmpty, selectedAgentID == session.id, canRunOpenWork(for: session) else { return false }
+    func canManageOpenWork(for session: AgentSession, in roomID: UUID?) -> Bool {
+        guard agents.contains(where: { $0 === session }), taskChats.selectedID == roomID else { return false }
+        guard let roomID else { return selectedAgentID == session.id }
+        guard let room = taskChats.rooms.first(where: { $0.id == roomID }) else { return false }
+        return room.includesAgent(session.id, on: session.config.taskComputerID)
+    }
+
+    func runOpenWork(ids: Set<UUID>, for session: AgentSession, in roomID: UUID?) async -> Bool {
+        guard !ids.isEmpty, canManageOpenWork(for: session, in: roomID),
+              canRunOpenWork(for: session) else { return false }
         let route = memoryRoute(for: session)
         let selected = openWork(for: session).filter { ids.contains($0.id) }
         guard selected.count == ids.count else { return false }
         if route.provider == .ollama {
             guard await Self.verifyOllamaMemoryRoute(route) == route else { return false }
         }
-        guard !Task.isCancelled, selectedAgentID == session.id, canRunOpenWork(for: session),
+        guard !Task.isCancelled, canManageOpenWork(for: session, in: roomID), canRunOpenWork(for: session),
               memoryRoute(for: session) == route,
               openWork(for: session).filter({ ids.contains($0.id) }) == selected else { return false }
         let list = selected.map { "- " + $0.text.replacingOccurrences(of: "\n", with: "\n  ") }.joined(separator: "\n")
