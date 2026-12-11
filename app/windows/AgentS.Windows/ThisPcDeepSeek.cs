@@ -63,7 +63,8 @@ internal static class ThisPcDeepSeek
         using var tool = new HostToolsBridge(tools, token);
         tool.Start();
         var start = ThisPcRpc.StartInfo(runtime.Node, work, home);
-        foreach (var argument in new[] { runtime.Entry, "--profile", "sdk-minimal", "--patch", patch })
+        var resolver = new Uri(Path.Combine(assets, "deepseek-profile-resolver.mjs")).AbsoluteUri;
+        foreach (var argument in new[] { "--import", resolver, runtime.Entry, "--profile", "sdk-minimal", "--patch", patch })
             start.ArgumentList.Add(argument);
         start.Environment["DSH_HOME"] = home;
         start.Environment["DSH_AGENTS_HOME"] = home;

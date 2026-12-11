@@ -61,7 +61,7 @@
     <!-- The DeepSeek Harness runtime. A vendored build (scripts/vendor-deepseek.ps1) ships the pinned Node.js
          and its packages so no Node install is needed; without one the manifest ships and the app asks the
          person to install Node.js and the runtime. The patch and the live-text plugin always ship. -->
-    <Content Include="../scripts/this-pc.patch.yml;../scripts/deepseek-live-text.mjs"
+    <Content Include="../scripts/this-pc.patch.yml;../scripts/deepseek-live-text.mjs;../scripts/deepseek-profile-resolver.mjs"
              Link="DeepSeekRuntime/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../macos/DeepSeekRuntime/package.json;../../macos/DeepSeekRuntime/package-lock.json"
              Link="DeepSeekRuntime/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"

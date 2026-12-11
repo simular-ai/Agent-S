@@ -95,6 +95,13 @@ Remove-Item -Recurse -Force $node
 # Keep only the packages dsh's profile loads, as the macOS vendor script does.
 & (Join-Path $scripts 'prune-deepseek.ps1') -Runtime $staging -Packages (Join-Path $manifest 'packages.txt') `
     -Platform ($Runtime -replace '^win-', 'win32-')
+# --version does not boot the SDK. Load the native binding from the pruned tree.
+Push-Location -LiteralPath $staging
+try {
+    & (Join-Path $staging "bin/node.exe") -e "require('node-addon-require-builtin').requireBuiltin('fs')"
+    if ($LASTEXITCODE -ne 0) { throw "The bundled DeepSeek native binding could not load for $Runtime." }
+}
+finally { Pop-Location }
 Set-Content -Path (Join-Path $staging '.stamp') -Value $stamp -NoNewline
 
 if (Test-Path $Out) { Remove-Item -Recurse -Force $Out }
