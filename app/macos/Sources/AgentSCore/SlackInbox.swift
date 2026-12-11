@@ -39,6 +39,34 @@ public actor SlackInbox {
     private var trackedChannels: [String: Tracked] = [:]
     private var index: [String: [SlackMessage]] = [:]
     private var seen = Set<String>()
+    private var threadOnly = Set<String>()
+
+    /// Extends the existing JSONL message format. Older lines were all from channel history.
+    private struct TranscriptEntry: Codable {
+        private enum CodingKeys: String, CodingKey { case threadOnly }
+        let message: SlackMessage
+        let threadOnly: Bool
+
+        init(message: SlackMessage, threadOnly: Bool) {
+            self.message = message
+            self.threadOnly = threadOnly
+        }
+
+        init(from decoder: Decoder) throws {
+            message = try SlackMessage(from: decoder)
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            threadOnly = try fields.decodeIfPresent(Bool.self, forKey: .threadOnly) ?? false
+        }
+
+        func encode(to encoder: Encoder) throws {
+            try message.encode(to: encoder)
+            if threadOnly {
+                var fields = encoder.container(keyedBy: CodingKeys.self)
+                try fields.encode(true, forKey: .threadOnly)
+            }
+        }
+    }
+
     private struct Person: Codable, Equatable {
         let name: String
         let avatarURL: URL?
@@ -98,14 +126,21 @@ public actor SlackInbox {
             let text = try String(contentsOf: transcriptURL, encoding: .utf8)
             index = [:]
             seen = []
+            threadOnly = []
             var containsUnfollowed = false
             for line in text.split(separator: "\n") {
-                guard let message = try? JSONDecoder().decode(SlackMessage.self, from: Data(line.utf8)) else { continue }
+                guard let entry = try? JSONDecoder().decode(TranscriptEntry.self, from: Data(line.utf8)) else { continue }
+                let message = entry.message
                 guard trackedChannels[message.channel] != nil else {
                     containsUnfollowed = true
                     continue
                 }
                 adopt(message)
+                if entry.threadOnly {
+                    threadOnly.insert(message.id)
+                } else {
+                    advanceHistoryCursor(with: message)
+                }
             }
             if containsUnfollowed { try rewriteTranscript(index.values.flatMap { $0 }) }
         }
@@ -117,14 +152,15 @@ public actor SlackInbox {
     }
 
     private func adopt(_ message: SlackMessage) {
-        let key = "\(message.channel)|\(message.ts)"
-        guard seen.insert(key).inserted else { return }
+        guard seen.insert(message.id).inserted else { return }
         index[message.channel, default: []].append(message)
-        if var entry = trackedChannels[message.channel],
-           SlackMessage.time(message.ts) > SlackMessage.time(entry.lastTS ?? "") {
-            entry.lastTS = message.ts
-            trackedChannels[message.channel] = entry
-        }
+    }
+
+    private func advanceHistoryCursor(with message: SlackMessage) {
+        guard var entry = trackedChannels[message.channel],
+              SlackMessage.time(message.ts) > SlackMessage.time(entry.lastTS ?? "") else { return }
+        entry.lastTS = message.ts
+        trackedChannels[message.channel] = entry
     }
 
     /// Sorted newest last, which is the order a transcript reads in.
@@ -144,6 +180,7 @@ public actor SlackInbox {
         public let suggestions: [ActionItem]
         public let addressedPaths: Set<String>
         public let pendingPaths: Set<String>
+        public let repliedMessageIDs: Set<String>
     }
 
     public func attention(as identity: SlackIdentity, excluding channels: Set<String>) -> Attention {
@@ -153,6 +190,7 @@ public actor SlackInbox {
         var suggestions: [ActionItem] = []
         var addressedPaths = Set<String>()
         var pendingPaths = Set<String>()
+        var repliedMessageIDs = Set<String>()
         // A stored message keeps the raw ID Slack sent; the name comes from people.json.
         let names = knownNames()
         for message in messages {
@@ -161,7 +199,9 @@ public actor SlackInbox {
             let latest = max(SlackMessage.time(replies[Thread(message)] ?? ""),
                              SlackMessage.time(status?.latestReply ?? ""))
             let acknowledged = status?.acknowledgments?[message.ts] ?? message.acknowledged(by: identity.userID)
-            let addressed = acknowledged || latest > SlackMessage.time(message.ts)
+            let replied = latest > SlackMessage.time(message.ts)
+            if replied { repliedMessageIDs.insert(message.id) }
+            let addressed = acknowledged || replied
             if let workspace = identity.teamID,
                let url = ActionItem.slackURL(workspace: workspace, channel: message.channel, timestamp: message.ts) {
                 if addressed { addressedPaths.insert(url.path) } else { pendingPaths.insert(url.path) }
@@ -172,20 +212,44 @@ public actor SlackInbox {
                                          names: names) { suggestions.append(item) }
             }
         }
-        return Attention(pending: pending, suggestions: suggestions, addressedPaths: addressedPaths, pendingPaths: pendingPaths)
+        return Attention(pending: pending, suggestions: suggestions, addressedPaths: addressedPaths,
+                         pendingPaths: pendingPaths, repliedMessageIDs: repliedMessageIDs)
     }
 
     public func actionItemSuggestions(as identity: SlackIdentity, excluding channels: Set<String>) -> [ActionItem] {
         attention(as: identity, excluding: channels).suggestions
     }
 
-    func attentionThreads(for user: String, excluding channels: Set<String>) -> [Thread] {
+    func threadsToRefresh(for user: String, excluding channels: Set<String>) -> [Thread] {
+        let recentMessages = recent(excluding: channels, limit: cap).reversed()
+        let requests = recentMessages.filter { SlackActionItems.title(for: $0, addressedTo: user) != nil }
+        // Poll the roots the feed can show, including posts that had no replies when first synced.
+        // Replies do not appear in incremental channel history unless broadcast to the channel.
+        let feed = Array(recentMessages.prefix(40)) + recentMessages.lazy.filter { !$0.isReply }.prefix(40)
         var seen = Set<Thread>()
-        return recent(excluding: channels, limit: cap).reversed().compactMap { message in
-            guard SlackActionItems.title(for: message, addressedTo: user) != nil else { return nil }
-            let thread = Thread(message)
-            return seen.insert(thread).inserted ? thread : nil
+        return (requests + feed).map(Thread.init).filter { seen.insert($0).inserted }
+    }
+
+    public struct MessageContext: Equatable, Sendable {
+        public let thread: [SlackMessage]
+        public let nearby: [SlackMessage]
+
+        public init(thread: [SlackMessage], nearby: [SlackMessage]) {
+            self.thread = thread
+            self.nearby = nearby
         }
+    }
+
+    public func context(around message: SlackMessage) -> MessageContext? {
+        try? load()
+        guard trackedChannels[message.channel] != nil else { return nil }
+        let messages = (index[message.channel] ?? []).sorted(by: SlackMessage.before)
+        let thread = messages.filter { $0.threadRoot == message.threadRoot }
+        let rootTime = SlackMessage.time(message.threadRoot)
+        let channelPosts = messages.filter { !$0.isReply && $0.ts != message.threadRoot }
+        let before = channelPosts.filter { SlackMessage.time($0.ts) < rootTime }.suffix(2)
+        let after = channelPosts.filter { SlackMessage.time($0.ts) > rootTime }.prefix(2)
+        return MessageContext(thread: thread, nearby: Array(before) + Array(after))
     }
 
     private func latestReplies(in messages: some Sequence<SlackMessage>, by user: String) -> [Thread: String] {
@@ -197,14 +261,23 @@ public actor SlackInbox {
         return latest
     }
 
-    func recordThread(_ thread: Thread, messages: [SlackMessage], user: String) throws {
-        guard let parent = messages.first(where: { $0.ts == thread.ts }), parent.channel == thread.channel,
-              trackedChannels[thread.channel] != nil else { return }
-        let reply = latestReplies(in: messages, by: user)[thread]
-        let cached = Set((index[thread.channel] ?? []).filter { $0.threadRoot == thread.ts }.map(\.ts))
-        let acknowledgments = Dictionary(messages.filter { cached.contains($0.ts) }
-            .map { ($0.ts, $0.acknowledged(by: user)) }, uniquingKeysWith: { _, latest in latest })
-        try updateThread(channel: thread.channel, thread: thread.ts, reply: reply, acknowledgments: acknowledgments)
+    @discardableResult
+    public func recordThread(channel: String, root: String, messages: [SlackMessage], user: String,
+                             now: Date = .now) throws -> Int {
+        try load()
+        let members = messages.filter { $0.channel == channel && $0.threadRoot == root }
+        guard members.contains(where: { $0.ts == root }), trackedChannels[channel] != nil else { return 0 }
+        let reply = latestReplies(in: members, by: user).values.first
+        let added = try append(members, now: now, advancesHistory: false)
+        let acknowledgments = Dictionary(members.map { ($0.ts, $0.acknowledged(by: user)) },
+                                         uniquingKeysWith: { _, latest in latest })
+        try updateThread(channel: channel, thread: root, reply: reply, acknowledgments: acknowledgments)
+        return added
+    }
+
+    public func recordPostedReply(_ message: SlackMessage) throws {
+        try recordReply(channel: message.channel, thread: message.threadRoot, timestamp: message.ts)
+        try append([message], now: .now, advancesHistory: false)
     }
 
     public func recordReply(channel: String, thread: String, timestamp: String) throws {
@@ -356,7 +429,8 @@ public actor SlackInbox {
         let previous = trackedChannels
         for channel in removed {
             for message in index.removeValue(forKey: channel) ?? [] {
-                seen.remove("\(message.channel)|\(message.ts)")
+                seen.remove(message.id)
+                threadOnly.remove(message.id)
             }
             trackedChannels.removeValue(forKey: channel)
         }
@@ -382,22 +456,46 @@ public actor SlackInbox {
     /// Appends only what is new, then moves each channel's cursor forward. Returns the count added.
     @discardableResult
     public func append(_ messages: [SlackMessage], now: Date = .now) throws -> Int {
+        try append(messages, now: now, advancesHistory: true)
+    }
+
+    @discardableResult
+    private func append(_ messages: [SlackMessage], now: Date, advancesHistory: Bool) throws -> Int {
         try load()
         var pending: [SlackMessage] = []
         var keys = Set<String>()
         var lines = Data()
         let encoder = JSONEncoder()
         for message in messages {
-            let key = "\(message.channel)|\(message.ts)"
-            guard trackedChannels[message.channel] != nil, !seen.contains(key), !message.text.isEmpty,
+            guard trackedChannels[message.channel] != nil, !seen.contains(message.id), !message.text.isEmpty,
                   SlackMessage.time(message.ts) >= now.addingTimeInterval(-retention).timeIntervalSince1970,
-                  keys.insert(key).inserted else { continue }
-            let line = try encoder.encode(message)
+                  keys.insert(message.id).inserted else { continue }
+            let line = try encoder.encode(TranscriptEntry(message: message, threadOnly: !advancesHistory))
             pending.append(message)
             lines.append(line)
             lines.append(0x0A)
         }
-        guard !pending.isEmpty else { return 0 }
+        if !pending.isEmpty {
+            try writeTranscriptLines(lines)
+            for message in pending { adopt(message) }
+            if !advancesHistory { threadOnly.formUnion(keys) }
+        }
+        if advancesHistory {
+            // A broadcast reply may already have arrived via conversations.replies.
+            let previous = trackedChannels
+            for message in messages where seen.contains(message.id) { advanceHistoryCursor(with: message) }
+            if trackedChannels != previous {
+                do { try saveChannels() }
+                catch {
+                    trackedChannels = previous
+                    throw error
+                }
+            }
+        }
+        return pending.count
+    }
+
+    private func writeTranscriptLines(_ lines: Data) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         if !FileManager.default.fileExists(atPath: transcriptURL.path) {
@@ -414,9 +512,6 @@ public actor SlackInbox {
             try? handle.truncate(atOffset: offset)
             throw error
         }
-        for message in pending { adopt(message) }
-        try saveChannels()
-        return pending.count
     }
 
     // MARK: housekeeping
@@ -438,7 +533,8 @@ public actor SlackInbox {
         guard dropped > 0 else { return 0 }
         try rewriteTranscript(kept)
         index = Dictionary(grouping: kept, by: \.channel)
-        seen = Set(kept.map { "\($0.channel)|\($0.ts)" })
+        seen = Set(kept.map(\.id))
+        threadOnly.formIntersection(seen)
         let roots = Dictionary(grouping: kept, by: \.channel).mapValues { Set($0.map(\.threadRoot)) }
         for channel in Array(threadStatuses.keys) {
             threadStatuses[channel] = threadStatuses[channel]?.filter { roots[channel]?.contains($0.key) == true }
@@ -456,13 +552,14 @@ public actor SlackInbox {
         threadStatuses = [:]
         index = [:]
         seen = []
+        threadOnly = []
     }
 
     private func rewriteTranscript(_ messages: [SlackMessage]) throws {
         let encoder = JSONEncoder()
         var data = Data()
         for message in messages.sorted(by: SlackMessage.before) {
-            data.append(try encoder.encode(message))
+            data.append(try encoder.encode(TranscriptEntry(message: message, threadOnly: threadOnly.contains(message.id))))
             data.append(0x0A)
         }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,

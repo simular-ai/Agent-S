@@ -30,6 +30,7 @@ struct ContextPanel: View {
     @State private var token = ""
     @State private var channelSearch = ""
     @State private var draftError = false
+    @State private var preparingDrafts = Set<String>()
     /// Which cards a long message has been opened in, keyed by channel and timestamp.
     @State private var expanded = Set<String>()
     @State private var section: Section = .feed
@@ -316,10 +317,22 @@ struct ContextPanel: View {
 
     @ViewBuilder
     private func messageActions(_ item: ActionItem, message: SlackMessage) -> some View {
-        if let identity = runtime.identity,
-           let channel = runtime.channels.first(where: { $0.id == message.channel }),
-           let prompt = ChatSlackReplyDraft.request(for: message, in: channel, as: identity) {
-            Button("Draft reply") { draftError = !requestDraft(prompt) }.fixedSize()
+        if runtime.identity != nil {
+            let preparing = preparingDrafts.contains(message.id)
+            let title = runtime.repliedMessageIDs.contains(message.id) ? "Draft another reply" : "Draft reply"
+            Button(preparing ? "Checking thread…" : title) {
+                guard preparingDrafts.insert(message.id).inserted else { return }
+                Task {
+                    defer { preparingDrafts.remove(message.id) }
+                    guard let prompt = await runtime.requestDraft(for: message) else {
+                        draftError = true
+                        return
+                    }
+                    draftError = !requestDraft(prompt)
+                }
+            }
+            .disabled(preparing)
+            .fixedSize()
         }
         Button("Ask about this") { ask(item) }.fixedSize()
         Button(actionItems.contains(item) ? "View Action Items" : "Add to Action Items") {
@@ -398,17 +411,29 @@ struct ContextPanel: View {
                             SlackAuthorBadge(name: author, photo: message.user.flatMap { runtime.avatars[$0] })
                             Text(verbatim: author)
                                 .font(.callout.weight(.semibold))
+                            if runtime.repliedMessageIDs.contains(message.id) {
+                                Label("Replied", systemImage: "checkmark.circle")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                            }
                             if let priority = entry.priority {
                                 ActionItemPriorityBadge(priority: priority)
                             }
                         }
+                        if let channel = runtime.channels.first(where: { $0.id == message.channel }),
+                           let workspace = runtime.identity?.teamID {
+                            SlackChannelLink(channel: channel, workspace: workspace)
+                        }
                         if let date = source.slackMessageDate {
-                            ContextMessageTimestamp(date: date, now: now,
-                                                  channel: runtime.channels.first { $0.id == message.channel }?.label)
+                            ContextMessageTimestamp(date: date, now: now)
                         }
                         SlackMessageBody(text: source.quote, names: runtime.names,
                                          expanded: expandedBinding(message.id))
-                        Link("Open in Slack", destination: source.url).font(.caption)
+                        if let identity = runtime.identity {
+                            SlackThreadContextView(runtime: runtime, message: message, identity: identity)
+                        }
+                        Link(message.isReply ? "Open reply in Slack" : "Open message in Slack",
+                             destination: source.url).font(.caption)
                         ViewThatFits(in: .horizontal) {
                             HStack { messageActions(item, message: message) }
                             VStack(alignment: .leading) { messageActions(item, message: message) }
