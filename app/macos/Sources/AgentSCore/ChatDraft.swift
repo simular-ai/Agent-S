@@ -27,7 +27,11 @@ public enum ChatDraft: Equatable, Sendable {
         let lines = trimmed.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         guard lines.count >= 3, lines.first == "```openui", lines.last == "```" else { return nil }
         let source = lines.dropFirst().dropLast().joined(separator: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return fields(inSource: source, component: component, count: count)
+    }
+
+    static func fields(inSource source: String, component: String, count: Int) -> [String]? {
+        let source = source.trimmingCharacters(in: .whitespacesAndNewlines)
         let prefix = "root = \(component)("
         guard source.hasPrefix(prefix), source.hasSuffix(")") else { return nil }
         let arguments = source.dropFirst(prefix.count).dropLast()

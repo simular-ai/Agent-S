@@ -148,9 +148,16 @@ public enum TaskChatReply {
         return text.prefix(limit).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
     }
 
-    /// Attachments stand in when the message has no text, and a draft collapses to its summary.
+    /// Attachments stand in when the message has no text, and a standalone draft collapses to its summary.
     private static func quotableText(of message: TaskChatMessage) -> String {
-        let text = message.agentAuthorID.flatMap { _ in ChatDraft(reply: message.text)?.summary } ?? message.text
+        if message.agentAuthorID != nil, let email = ChatEmailDraft.parseReply(message.text) {
+            let prose = [email.before, email.after].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            return prose.isEmpty ? email.draft.summary : prose.joined(separator: "\n\n")
+        }
+        let text = message.agentAuthorID.flatMap { _ in
+            ChatSlackReplyDraft(reply: message.text).map { ChatDraft.slackReply($0).summary }
+        } ?? message.text
         let readable = strippingOpenUIPayload(text)
         guard !readable.isEmpty else { return (message.attachmentNames ?? []).joined(separator: ", ") }
         return readable

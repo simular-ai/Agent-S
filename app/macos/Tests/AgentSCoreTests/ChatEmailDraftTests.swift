@@ -15,7 +15,28 @@ import Testing
     #expect(ChatEmailDraft(reply: "```openui\nroot = EmailDraft(\"\", \"Subject\", \"Body\")") == nil)
     #expect(ChatEmailDraft(reply: "```openui\nroot = EmailDraft(\"\", \"Subject\", @OpenUrl(\"https://example.com\"))\n```") == nil)
     #expect(ChatEmailDraft(reply: "```openui\nroot = EmailDraft(\"Subject\", \"Body\")\n```") == nil)
-    #expect(ChatEmailDraft(reply: "Example:\n```openui\nroot = EmailDraft(\"\", \"Subject\", \"Body\")\n```") == nil)
+}
+
+@Test func emailDraftRecognizesOneCardBetweenMarkdownParagraphs() throws {
+    let draft = ChatEmailDraft(recipients: "recipient@example.test", subject: "Subject",
+                               body: "Hello,\n\nEmail body")
+    let block = "```openui\n\(draft.openUISource)\n```"
+    let before = "Here's the draft.\n\n"
+    let after = "\n\n**Why this wording?**\n\nIt keeps the request short."
+    let reply = before + block + after
+    #expect(ChatDraft(reply: reply) == .email(draft))
+    let parsed = try #require(ChatEmailDraft.parseReply(reply))
+    #expect(parsed.before == before)
+    #expect(parsed.after == after)
+}
+
+@Test func emailDraftRejectsQuotedNestedAndAmbiguousBlocks() {
+    let block = "```openui\nroot = EmailDraft(\"\", \"Subject\", \"Body\")\n```"
+    let quoted = block.split(separator: "\n").map { "> " + $0 }.joined(separator: "\n")
+    #expect(ChatDraft(reply: quoted) == nil)
+    #expect(ChatDraft(reply: "````markdown\n\(block)\n````") == nil)
+    #expect(ChatDraft(reply: "First draft\n\n\(block)\n\nSecond draft\n\n\(block)") == nil)
+    #expect(ChatDraft(reply: block + "\n\n```openui\n") == nil)
 }
 
 @Test func emailDraftMailURLKeepsEditedTextInTheRightFields() throws {

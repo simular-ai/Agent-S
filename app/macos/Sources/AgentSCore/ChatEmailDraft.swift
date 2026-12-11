@@ -1,6 +1,6 @@
 import Foundation
 
-/// The first chat component accepts a single OpenUI expression with three literal strings.
+/// An email draft accepts a single OpenUI expression with three literal strings.
 public struct ChatEmailDraft: Equatable, Sendable {
     public var recipients: String
     public var subject: String
@@ -22,8 +22,40 @@ public struct ChatEmailDraft: Equatable, Sendable {
         """
 
     public init?(reply: String) {
-        guard let fields = ChatDraft.fields(in: reply, component: "EmailDraft", count: 3) else { return nil }
-        self.init(recipients: fields[0], subject: fields[1], body: fields[2])
+        guard let parsed = Self.parseReply(reply) else { return nil }
+        self = parsed.draft
+    }
+
+    /// Finds the one draft block in a reply and keeps the surrounding Markdown in order.
+    public static func parseReply(_ reply: String) -> (draft: Self, before: String, after: String)? {
+        guard reply.contains("openui"), reply.utf8.count <= 32_768 else { return nil }
+        var openFence: (marker: Substring, line: Substring, isOpenUI: Bool)?
+        var draftBlock: (source: String, range: Range<String.Index>)?
+
+        for line in reply.split(whereSeparator: \.isNewline) {
+            guard let fence = line.wholeMatch(of: #/ {0,3}(`{3,}|~{3,})(.*)/#) else { continue }
+            let (_, marker, info) = fence.output
+            if let open = openFence {
+                guard marker.first == open.marker.first, marker.count >= open.marker.count,
+                      info.allSatisfy({ $0 == " " || $0 == "\t" }) else { continue }
+                if open.isOpenUI {
+                    guard draftBlock == nil else { return nil }
+                    draftBlock = (String(reply[open.line.endIndex..<line.startIndex]),
+                                  open.line.startIndex..<line.endIndex)
+                }
+                openFence = nil
+            } else {
+                // A backtick fence cannot have backticks in its info string.
+                guard marker.first != "`" || !info.contains("`") else { continue }
+                let isOpenUI = marker.first == "`" && info.trimmingCharacters(in: .whitespaces) == "openui"
+                openFence = (marker, line, isOpenUI)
+            }
+        }
+
+        guard openFence?.isOpenUI != true, let block = draftBlock,
+              let fields = ChatDraft.fields(inSource: block.source, component: "EmailDraft", count: 3) else { return nil }
+        let draft = Self(recipients: fields[0], subject: fields[1], body: fields[2])
+        return (draft, String(reply[..<block.range.lowerBound]), String(reply[block.range.upperBound...]))
     }
 
     public var openUISource: String {
