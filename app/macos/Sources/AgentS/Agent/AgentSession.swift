@@ -1448,10 +1448,12 @@ final class AgentSession: ObservableObject, Identifiable {
     private var pendingApprovals: [String: CheckedContinuation<String, Never>] = [:]
     var pendingMacApprovals: [ChatItem] { pendingMacApprovals(in: items) }
 
-    var pendingActionItems: [ChatItem] {
+    var pendingActionItems: [ChatItem] { pendingActionItems(in: items) }
+
+    func pendingActionItems(in items: [ChatItem]) -> [ChatItem] {
         guard harness == .sai, saiTask?.isCancelled == false,
               let turnStart = items.lastIndex(where: { $0.kind == .user && $0.isSteering != true }) else {
-            return pendingMacApprovals
+            return pendingMacApprovals(in: items)
         }
         // Sai emits requests for the active turn. Historical cards may still be unanswered.
         return items[turnStart...].filter { item in

@@ -58,8 +58,10 @@ Saved sandbox state uses the network mode it was created with. Choose that mode 
 or use **Discard saved state and start…** to boot in the selected mode. Files saved to the
 sandbox disk carry over.
 
-The Computer panel shows pending requests and open work first. Check items under
-**Open work** to run them together in one chat turn or delete them from memory.
+Open the **Action Items** tab to see computer approvals and open work alongside
+Slack and Gmail requests. A group chat includes open work from its members'
+configured computers. Filter by source, or check work for one agent to run it in
+one turn or delete it from that agent's memory.
 
 ## Choose how an agent runs
 

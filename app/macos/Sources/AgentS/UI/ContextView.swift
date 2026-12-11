@@ -1,21 +1,16 @@
 import SwiftUI
 import AgentSCore
 
-/// The selected agent's open work, memory, and session details, below the computer screen.
+/// The selected agent's memory and session details, below the computer screen.
 struct ContextView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var agent: AgentSession
-    @State private var showOpenWork = false
     @State private var showSessionDetails = false
     @State private var showInstructions = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                if !model.openWork(for: agent).isEmpty {
-                    openWork
-                    Divider()
-                }
                 AgentMemoryView()
                 Divider()
                 VStack(alignment: .leading, spacing: 10) {
@@ -29,19 +24,6 @@ struct ContextView: View {
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private var openWork: some View {
-        let work = model.openWork(for: agent)
-        return DisclosureGroup(isExpanded: $showOpenWork) {
-            OpenWorkChecklist(notes: work)
-                .id("\(agent.id)/\(model.memoryRoute(for: agent).continuationKey)")
-                .padding(.top, 8)
-        } label: {
-            Text("Open work (\(work.count))")
-                .font(.headline)
-                .accessibilityAddTraits(.isHeader)
         }
     }
 
@@ -166,128 +148,6 @@ struct ContextView: View {
                 .font(mono ? .system(.callout, design: .monospaced) : .callout)
                 .textSelection(.enabled)
                 .lineLimit(2)
-        }
-    }
-}
-
-private struct ActionItemDisclosure: View {
-    let title: String
-    let details: String
-
-    var body: some View {
-        DisclosureGroup {
-            Text(verbatim: details)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, 6)
-        } label: {
-            Text(verbatim: title)
-                .font(.callout)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-        }
-    }
-}
-
-private func actionItemTitle(_ text: String) -> String? {
-    guard let firstLine = text.split(whereSeparator: \.isNewline)
-        .first(where: { !$0.allSatisfy(\.isWhitespace) }) else { return nil }
-    let line = firstLine.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-    var title = line
-    line.enumerateSubstrings(in: line.startIndex..<line.endIndex, options: .bySentences) { sentence, _, _, stop in
-        title = (sentence ?? line).trimmingCharacters(in: .whitespacesAndNewlines)
-        stop = true
-    }
-    return title
-}
-
-private struct OpenWorkChecklist: View {
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var agent: AgentSession
-    @State private var selection: Set<UUID> = []
-    @State private var pendingDeletion: Set<UUID> = []
-    @State private var startingWork = false
-    @State private var actionError: String?
-
-    let notes: [AgentMemoryNote]
-
-    private var checkedIDs: Set<UUID> { selection.intersection(notes.map(\.id)) }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if !checkedIDs.isEmpty {
-                HStack(spacing: 8) {
-                    Spacer()
-                    Button("Delete", role: .destructive) { pendingDeletion = checkedIDs }
-                        .buttonStyle(.bordered)
-                        .disabled(startingWork)
-                    Button("Run", action: run)
-                        .buttonStyle(.borderedProminent).tint(Theme.accent)
-                        .disabled(startingWork || !model.canRunOpenWork(for: agent))
-                        .help(model.chatBlocker ?? "Run checked items in one chat turn")
-                }
-                .controlSize(.small)
-                Divider()
-            }
-            ForEach(notes) { note in
-                let title = actionItemTitle(note.text) ?? "Open work"
-                HStack(alignment: .top, spacing: 8) {
-                    Toggle(title, isOn: Binding(
-                        get: { selection.contains(note.id) },
-                        set: { checked in
-                            if checked { selection.insert(note.id) }
-                            else { selection.remove(note.id) }
-                        }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.checkbox)
-                    .disabled(startingWork)
-
-                    ActionItemDisclosure(title: title, details: note.text)
-                }
-            }
-        }
-        .onChange(of: notes.map(\.id)) { _, ids in selection.formIntersection(ids) }
-        .confirmationDialog("Delete checked work?", isPresented: Binding(
-            get: { !pendingDeletion.isEmpty }, set: { if !$0 { pendingDeletion.removeAll() } }
-        ), presenting: pendingDeletion) { ids in
-            Button("Delete", role: .destructive) { delete(ids) }
-        }
-        .alert("Open work", isPresented: Binding(
-            get: { actionError != nil }, set: { if !$0 { actionError = nil } }
-        )) {
-            Button("OK", role: .cancel) { actionError = nil }
-        } message: {
-            Text(actionError ?? "")
-        }
-    }
-
-    private func run() {
-        let ids = checkedIDs
-        startingWork = true
-        Task {
-            defer { startingWork = false }
-            if await model.runOpenWork(ids: ids, for: agent) {
-                selection.subtract(ids)
-            } else {
-                actionError = model.chatBlocker ?? "Couldn’t run the checked items."
-            }
-        }
-    }
-
-    private func delete(_ ids: Set<UUID>) {
-        guard model.selectedAgentID == agent.id else { return }
-        let current = ids.intersection(model.openWork(for: agent).map(\.id))
-        guard !current.isEmpty else { return }
-        do {
-            try agent.forgetMemoryNotes(ids: current)
-            selection.subtract(current)
-        } catch {
-            actionError = error.localizedDescription
         }
     }
 }
