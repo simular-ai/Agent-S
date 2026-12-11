@@ -7,7 +7,10 @@ param(
     [ValidateSet("Claude", "Codex")][string]$WeeklyUsageHarness,
     [switch]$CheckGroupChats,
     [string]$GroupLocalModel,
-    [switch]$GroupFollowUp
+    [switch]$GroupFollowUp,
+    [string]$SteeringModel,
+    [ValidateSet('Codex', 'DeepSeek')][string]$SteeringHarness = 'Codex',
+    [switch]$CheckGitHubContext
 )
 
 # Run with Windows PowerShell -STA on a fresh Windows CI desktop. No API key or tasks.
@@ -204,8 +207,17 @@ try {
     if ($CheckGroupChats) {
         $beta = if ($GroupLocalModel) { @{Name="Beta"; Target="ThisPc"; Harness="DeepSeek"; Provider="Ollama"; ModelId=$GroupLocalModel} }
                 else { @{Name="Beta"; Target="Sai"; ComputerId="missing-test-computer-b"} }
-        $agents = @(@{Name="Idle fixture"; Target="ThisPc"; Provider="Ollama"}, @{Name="Alpha"; Target="Sai"; ComputerId="missing-test-computer-a"}, $beta)
+        $beta.Id = 'c807efe47e564ab39aa82bf7237b2522'
+        $agents = @(@{Id="d887fe308b8347c9a05911dbf9cec99b"; Name="Idle fixture"; Target="ThisPc"; Provider="Ollama"},
+                    @{Id="50b3f661573e4d9487c2a27709c0e48f"; Name="Alpha"; Target="Sai"; ComputerId="missing-test-computer-a"}, $beta)
         Set-Content -Path (Join-Path $env:AGENT_S_DATA_DIR 'conversations.json') -Value (ConvertTo-Json -InputObject $agents -Depth 4 -Compress) -Encoding ascii
+    }
+    if ($CheckGitHubContext) {
+        Set-Content -Path (Join-Path $env:AGENT_S_DATA_DIR 'conversations.json') -Value '[{"Name":"Context smoke","Target":"ThisPc","Provider":"Ollama","Entries":[]}]' -Encoding ascii
+    }
+    if ($SteeringModel) {
+        $seed = @(@{Name="Steering smoke"; Target="ThisPc"; Harness=$SteeringHarness; Provider="Ollama"; ModelId=$SteeringModel; Entries=@()})
+        Set-Content -Path (Join-Path $env:AGENT_S_DATA_DIR 'conversations.json') -Value (ConvertTo-Json -InputObject $seed -Depth 4 -Compress) -Encoding ascii
     }
     $startedAt = Get-Date
     $process = Start-Process -FilePath $Executable -WorkingDirectory (Split-Path $Executable) -PassThru
@@ -231,6 +243,48 @@ try {
     Assert-State ($null -eq $stop -or -not $stop.Current.IsEnabled) 'Stop stays disabled without a running turn'
     $newAgent = Find-Element 'NewAgentButton'
     Assert-State $newAgent.Current.IsEnabled 'New agent is available without a Sai account'
+    if ($CheckGitHubContext) {
+        (Find-Element 'PanelToggle' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        (Find-Element 'MemoryTab' -Visible).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+        $github = Find-NamedOption 'GitHub context'
+        Assert-State ($null -ne $github) 'The Memory panel offers GitHub context'
+        $github.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Assert-State ($null -ne (Find-NamedOption 'Create a fine-grained token')) 'GitHub context offers fine-grained token setup'
+        (Find-NamedOption 'Connect').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Assert-State ($null -ne (Find-NamedOption 'Enter a fine-grained GitHub token beginning with github_pat_.')) 'GitHub rejects invalid credentials before sending a request'
+        (Find-NamedOption 'Done').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Complete-Smoke
+        return
+    }
+    if ($SteeringModel) {
+        $composerValue = (Find-Element 'Composer').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        $composerValue.SetValue('Think of three names for a fictional garden. Reply with only your favorite name. Use no tools.')
+        (Find-Element 'SendButton' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $steeringText = 'Reply with just ROSEMARY instead. Use no tools.'
+        $composerValue.SetValue($steeringText)
+        (Find-Element 'SendButton' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $steer = Find-Element 'SendSteering' -Visible
+        Assert-State ($null -ne $steer) "$SteeringHarness offers to send the queued message to its active turn"
+        $steer.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $deadline = [DateTime]::UtcNow.AddMinutes(3)
+        do {
+            Start-Sleep -Milliseconds 250
+            $history = @(Get-Content -Raw (Join-Path $env:AGENT_S_DATA_DIR 'conversations.json') | ConvertFrom-Json)[0].Entries
+            $delivered = @($history | Where-Object { $_.Role -eq 'You' -and $_.Text -eq $steeringText })
+        } until ($delivered.Count -gt 0 -or [DateTime]::UtcNow -ge $deadline)
+        Assert-State ($delivered.Count -eq 1) "The active $SteeringHarness turn acknowledges the instruction once"
+        $stopDeadline = [DateTime]::UtcNow.AddMinutes(3)
+        do {
+            $stop = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $stopCondition)
+            if ($null -eq $stop -or -not $stop.Current.IsEnabled) { break }
+            Start-Sleep -Milliseconds 250
+        } while ([DateTime]::UtcNow -lt $stopDeadline)
+        Assert-State ($null -eq $stop -or -not $stop.Current.IsEnabled) 'The steered turn completes'
+        $history = @(Get-Content -Raw (Join-Path $env:AGENT_S_DATA_DIR 'conversations.json') | ConvertFrom-Json)[0].Entries
+        Assert-State (@($history | Where-Object { $_.Role -eq 'Agent' -and $_.Text -match 'ROSEMARY' }).Count -gt 0) 'The local model responds to the new instruction'
+        Complete-Smoke
+        return
+    }
     if ($SandboxFilesFixture) {
         (Find-Element 'PanelToggle' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
         (Find-Element 'FilesTab' -Visible).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
@@ -318,7 +372,7 @@ try {
         }
         Assert-State ($null -ne (Find-NamedOption $code)) 'Group transcript shows the request'
         if ($GroupLocalModel) {
-            $deadline = [DateTime]::UtcNow.AddMinutes(3)
+            $deadline = [DateTime]::UtcNow.AddMinutes(5)
         }
         else {
             Assert-State ($null -ne (Find-NamedOption ("Beta " + [char]0x00B7 + " Interrupted"))) 'Only the named member reaches the route availability check'

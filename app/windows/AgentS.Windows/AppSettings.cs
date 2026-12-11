@@ -17,6 +17,8 @@ internal sealed class AppSettings
     /// <summary>The Hyper-V Private computer's memory (2, 4 or 6 GB), applied when it next starts. Null: the setup choice.</summary>
     public int? ComputerMemoryGB { get; set; }
 
+    public string[] GitHubRepositories { get; set; } = [];
+
     private static AppSettings? current;
     public static AppSettings Current => current ??= Load();
 

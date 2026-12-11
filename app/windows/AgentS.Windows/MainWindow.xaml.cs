@@ -1745,6 +1745,8 @@ public sealed partial class MainWindow : Window
                 {
                     case HarnessStarted begun:
                         started = true; owner.SetHarnessSession(harness, begun.SessionId); UpdateContext(); break;
+                    case HarnessSteering steering:
+                        RegisterSteering(owner, steering); break;
                     case HarnessText or HarnessTextDelta or HarnessTextSnapshot:
                         RenderText(owner, item); break;
                     case HarnessToolCall call:
@@ -1801,6 +1803,8 @@ public sealed partial class MainWindow : Window
                 {
                     case HarnessStarted begun:
                         started = true; owner.SetHarnessSession(harness, begun.SessionId); UpdateContext(); break;
+                    case HarnessSteering steering:
+                        RegisterSteering(owner, steering); break;
                     case HarnessText or HarnessTextDelta or HarnessTextSnapshot:
                         RenderText(owner, item); break;
                     case HarnessToolCall call:

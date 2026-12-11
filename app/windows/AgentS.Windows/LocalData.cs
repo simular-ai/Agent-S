@@ -23,6 +23,11 @@ internal static class Secrets
     public static void SaveBox(string key) => new PasswordVault().Add(new PasswordCredential(BoxResource, "api-key", key));
     public static void DeleteBox() => Delete(BoxResource);
 
+    private const string GitHubResource = "ai.simular.agent-s.windows.github";
+    public static string? ReadGitHub() => Read(GitHubResource);
+    public static void SaveGitHub(string key) => new PasswordVault().Add(new PasswordCredential(GitHubResource, "api-key", key));
+    public static void DeleteGitHub() => Delete(GitHubResource);
+
     private static string? Read(string resource)
     {
         try

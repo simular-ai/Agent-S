@@ -47,6 +47,7 @@ Check(ComposerClipboard.LinkedText("<a href='javascript:alert(1)'>Unsafe</a><a h
     "Clipboard HTML with no safe links falls back to plain text");
 
 GroupRoomTests.Run(Check);
+await GitHubContextTests.Run(Check);
 var events = await Read(": keepalive\n\ndata: {\"type\":\n" + "data: \"finish\"}\n\ndata: [DONE]\n\n");
 Check(events.Count == 1 && events[0].GetProperty("type").GetString() == "finish", "SSE comments, multiline data, blank frames and DONE");
 Check((await Read("data: {\"type\":\"finish\"}")).Count == 1, "SSE final frame without trailing blank line");

@@ -30,6 +30,7 @@ public static class Harnesses
 /// <summary>One thing the harness said or did, from its JSON output.</summary>
 public abstract record HarnessEvent;
 public sealed record HarnessStarted(string SessionId) : HarnessEvent;
+public sealed record HarnessSteering(Func<string, CancellationToken, Task<bool>> Send) : HarnessEvent;
 public sealed record HarnessText(string Text) : HarnessEvent;
 /// <param name="Detail">The input worth showing in the step details (command, file, URL, query), as received.</param>
 public sealed record HarnessToolCall(string Id, string Name, string Summary, string? Detail = null) : HarnessEvent;
