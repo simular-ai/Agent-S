@@ -19,20 +19,25 @@ struct ChatReplyContent: View {
     var body: some View {
         if !latestBlockOnly, let suggestions = ActionItem.suggestions(in: text) {
             ActionItemSuggestions(suggestions: suggestions)
-        } else if !latestBlockOnly, let draft = ChatDraft(reply: text) {
-            switch draft {
-            case .email(let email):
+        } else if !latestBlockOnly, let email = ChatEmailDraft.parseReply(text) {
+            VStack(alignment: .leading, spacing: 8) {
+                if !email.before.allSatisfy(\.isWhitespace) { markdown(email.before) }
                 if isEmailDraftEditable {
-                    SavedEmailDraft(draft: email, messageID: messageID)
+                    SavedEmailDraft(draft: email.draft, messageID: messageID)
                 } else {
-                    ArchivedEmailDraft(draft: email, messageID: messageID)
+                    ArchivedEmailDraft(draft: email.draft, messageID: messageID)
                 }
-            case .slackReply(let reply):
-                SlackReplyDraftCard(draft: reply, messageID: messageID)
+                if !email.after.allSatisfy(\.isWhitespace) { markdown(email.after) }
             }
+        } else if !latestBlockOnly, let reply = ChatSlackReplyDraft(reply: text) {
+            SlackReplyDraftCard(draft: reply, messageID: messageID)
         } else {
-            ChatMarkdown(markdown: text, mentionFormatting: mentionFormatting, latestBlockOnly: latestBlockOnly)
+            markdown(text)
         }
+    }
+
+    private func markdown(_ source: String) -> some View {
+        ChatMarkdown(markdown: source, mentionFormatting: mentionFormatting, latestBlockOnly: latestBlockOnly)
     }
 }
 

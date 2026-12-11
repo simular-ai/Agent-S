@@ -190,10 +190,10 @@ struct TaskChatTests {
     @Test func quoteBodyFallsBackToAttachmentsAndHidesDraftSource() {
         let images = TaskChatMessage(author: .user, text: "", attachmentNames: ["screen.png", "log.txt"])
         let mixed = TaskChatMessage(author: .bot(id: lead, name: "Lead", avatarColor: nil, avatarImage: nil),
-                                    text: "Here is my reply.\n\n```openui\nroot = EmailDraft(\"a@b.c\", \"Hi\", \"Body\")\n```")
+                                    text: "Here is my reply.\n\n```openui\nroot = EmailDraft(\"a@b.c\", \"Hi\", \"Body\")\n```\n\nA note about the draft.")
 
         #expect(TaskChatReply.quoteBody(of: images) == "screen.png, log.txt")
-        #expect(TaskChatReply.quoteBody(of: mixed) == "Here is my reply.")
+        #expect(TaskChatReply.quoteBody(of: mixed) == "Here is my reply.\n\nA note about the draft.")
     }
 
     @Test func promptNamesTheMessageTheUserRepliedTo() {
