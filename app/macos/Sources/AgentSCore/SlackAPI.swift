@@ -460,40 +460,59 @@ public actor SlackClient {
         return found
     }
 
+    struct HistoryFetch: Sendable {
+        let channel: String
+        let oldest: String?
+        var parameters: [String: String]
+        var messages: [SlackMessage] = []
+        var visited = Set<String>()
+
+        init(channel: String, oldest: String?, limit: Int) {
+            self.channel = channel
+            self.oldest = oldest
+            parameters = ["channel": channel, "limit": String(max(1, min(limit, 200)))]
+            if let oldest, !oldest.isEmpty { parameters["oldest"] = oldest }
+        }
+    }
+
+    var historyRetryAfter: Date? { retryAfter["conversations.history"] }
+
     /// Messages newer than `oldest` (a `ts`), oldest first.
     public func history(channel: String, oldest: String?, limit: Int = 50) async throws -> [SlackMessage] {
-        var parameters = ["channel": channel, "limit": String(max(1, min(limit, 200)))]
-        if let oldest, !oldest.isEmpty { parameters["oldest"] = oldest }
+        var fetch = HistoryFetch(channel: channel, oldest: oldest, limit: limit)
+        return try await history(&fetch)
+    }
+
+    /// Keeps successfully fetched pages and the next request when Slack throttles a catch-up.
+    func history(_ fetch: inout HistoryFetch) async throws -> [SlackMessage] {
         struct Page: Decodable {
             struct Message: Decodable { let ts: String? }
             let has_more: Bool?
             let messages: [Message]
         }
-        var messages: [SlackMessage] = []
-        var visited = Set<String>()
         while true {
-            let data = try await send(SlackRequest(method: "conversations.history", parameters: parameters))
-            messages += try SlackAPI.messages(from: data, channel: channel)
+            let data = try await send(SlackRequest(method: "conversations.history", parameters: fetch.parameters))
+            fetch.messages += try SlackAPI.messages(from: data, channel: fetch.channel)
             // An initial sync takes the latest page. Once there is a saved cursor, read the
             // full interval before returning so advancing it cannot skip older unseen messages.
-            guard oldest != nil else { break }
+            guard fetch.oldest != nil else { break }
             if let cursor = SlackAPI.nextCursor(from: data) {
-                guard visited.insert("cursor:\(cursor)").inserted else {
+                guard fetch.visited.insert("cursor:\(cursor)").inserted else {
                     throw SlackAPIError(code: "invalid_cursor")
                 }
-                parameters["cursor"] = cursor
+                fetch.parameters["cursor"] = cursor
             } else if let page = try? JSONDecoder().decode(Page.self, from: data), page.has_more == true {
                 guard let latest = page.messages.compactMap(\.ts).min(by: { SlackMessage.time($0) < SlackMessage.time($1) }),
-                      visited.insert("latest:\(latest)").inserted else {
+                      fetch.visited.insert("latest:\(latest)").inserted else {
                     throw SlackAPIError(code: "invalid_cursor")
                 }
-                parameters["cursor"] = nil
-                parameters["latest"] = latest
+                fetch.parameters["cursor"] = nil
+                fetch.parameters["latest"] = latest
             } else {
                 break
             }
         }
-        return messages.sorted(by: SlackMessage.before)
+        return fetch.messages.sorted(by: SlackMessage.before)
     }
 
     /// The parent and replies for a tracked thread, including current reactions.

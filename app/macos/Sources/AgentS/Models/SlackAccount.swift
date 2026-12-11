@@ -27,6 +27,7 @@ final class SlackRuntime: ObservableObject {
     /// Slack user ID → the name a card shows, learned from `users.list`.
     @Published private(set) var names: [String: String] = [:]
     @Published private(set) var avatars: [String: URL] = [:]
+    @Published private(set) var recentMessages: [SlackMessage] = []
     @Published private(set) var pendingMessages: [SlackMessage] = []
     /// True when the saved token predates `users:read`, so cards fall back to raw IDs.
     @Published private(set) var namesUnavailable = false
@@ -127,6 +128,7 @@ final class SlackRuntime: ObservableObject {
         identity = nil
         names = [:]
         avatars = [:]
+        recentMessages = []
         pendingMessages = []
         namesUnavailable = false
         hasToken = false
@@ -338,10 +340,13 @@ final class SlackRuntime: ObservableObject {
     }
 
     private func publish(_ connection: Connection) async {
+        let excluded = unavailableChannels
         let followed = await connection.inbox.tracked()
+        let recent = await connection.inbox.recent(excluding: excluded, limit: 40)
         let summary = await connection.inbox.summary()
-        guard self.connection === connection, !Task.isCancelled else { return }
-        self.followed = Set(followed.map(\.id)).subtracting(unavailableChannels)
+        guard self.connection === connection, unavailableChannels == excluded, !Task.isCancelled else { return }
+        self.followed = Set(followed.map(\.id)).subtracting(excluded)
+        recentMessages = Array(recent.reversed())
         self.summary = summary
     }
 
