@@ -332,7 +332,6 @@ struct SlackSyncTests {
         let sync = SlackSync(client: SlackClient(token: { "synthetic" }, transport: transport), inbox: inbox)
         #expect(await sync.tick(now: now).errors == ["C1": "ratelimited"])
         #expect(await inbox.cursor(for: "C1") == "1735689600.000100")
-        await transport.queue("conversations.history", newestPage)
         await transport.queue("conversations.history", """
         {"ok": true, "messages": [{"ts": "1735689650.000100", "text": "in between"}]}
         """)
@@ -341,7 +340,7 @@ struct SlackSyncTests {
         #expect(await inbox.recent().map(\.text) == ["saved", "in between", "newest"])
         let calls = await transport.calls("conversations.history")
         #expect(calls.allSatisfy { $0.parameters["oldest"] == "1735689600.000100" })
-        #expect(calls.map { $0.parameters["cursor"] } == [nil, "second_page", nil, "second_page"])
+        #expect(calls.map { $0.parameters["cursor"] } == [nil, "second_page", "second_page"])
     }
 
     @Test func oneBrokenChannelDoesNotCostTheOthers() async {

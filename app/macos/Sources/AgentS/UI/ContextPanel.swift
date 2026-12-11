@@ -13,6 +13,11 @@ struct ContextPanel: View {
         case settings = "Settings"
     }
 
+    private enum SlackFeedFilter: String, CaseIterable {
+        case latest = "Latest"
+        case requests = "Requests"
+    }
+
     @ObservedObject var runtime: SlackRuntime
     let github: GitHubContext
     @ObservedObject var gmail: GmailContext
@@ -28,6 +33,7 @@ struct ContextPanel: View {
     /// Which cards a long message has been opened in, keyed by channel and timestamp.
     @State private var expanded = Set<String>()
     @State private var section: Section = .feed
+    @State private var slackFeedFilter: SlackFeedFilter = .latest
 
     var body: some View {
         VStack(spacing: 0) {
@@ -124,7 +130,7 @@ struct ContextPanel: View {
                         .foregroundStyle(.red)
                 }
                 channelList
-                Text("Followed channels sync about once a minute while Agent S is open.")
+                Text("Slack sync runs while Agent S is open. How quickly channels update depends on Slack’s rate limit.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
@@ -333,7 +339,14 @@ struct ContextPanel: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            let failedChannels = tick.errors.keys.filter { runtime.followed.contains($0) }.sorted()
+            if tick.errors.values.contains("ratelimited") {
+                Text("Slack is limiting sync requests. Updates will resume automatically.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            let failedChannels = tick.errors.keys.filter {
+                runtime.followed.contains($0) && tick.errors[$0] != "ratelimited"
+            }.sorted()
             if !failedChannels.isEmpty {
                 DisclosureGroup("Slack sync issues") {
                     VStack(alignment: .leading, spacing: 4) {
@@ -347,20 +360,36 @@ struct ContextPanel: View {
                 .font(.caption)
             }
         }
-        let dismissed = runtime.identity.map { actionItems.dismissedSlackPaths(as: $0) } ?? []
-        let cards = runtime.pendingMessages.compactMap { message -> (message: SlackMessage, item: ActionItem)? in
+        Picker("Slack messages", selection: $slackFeedFilter) {
+            ForEach(SlackFeedFilter.allCases, id: \.self) { filter in
+                Text(filter.rawValue).tag(filter)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .accessibilityLabel("Slack messages")
+        let showsRequests = slackFeedFilter == .requests
+        let dismissed = showsRequests
+            ? runtime.identity.map { actionItems.dismissedSlackPaths(as: $0) } ?? []
+            : []
+        let messages = showsRequests ? runtime.pendingMessages : runtime.recentMessages
+        let cards = messages.compactMap { message -> (message: SlackMessage, item: ActionItem)? in
             guard runtime.followed.contains(message.channel),
                   let item = runtime.actionItem(for: message), let source = item.sources.first,
                   !dismissed.contains(source.url.path) else { return nil }
             return (message, item)
         }
         if cards.isEmpty {
-            Text(runtime.lastTick == nil ? "Checking Slack…" : "No unaddressed requests.")
+            Text(runtime.lastTick == nil ? "Checking Slack…"
+                 : showsRequests ? "No unaddressed requests." : "No Slack messages synced yet.")
                 .font(.callout).foregroundStyle(.secondary)
         }
         ActionItemAgeTimeline(items: cards.map(\.item)) { now in
-            let ranked = ActionItem.ranked(cards, item: { $0.item }, at: now)
-            ForEach(ranked.prefix(40), id: \.value.message.id) { entry in
+            let entries = showsRequests
+                ? ActionItem.ranked(cards, item: { $0.item }, at: now)
+                    .map { (value: $0.value, priority: Optional($0.priority)) }
+                : cards.map { (value: $0, priority: nil) }
+            ForEach(entries.prefix(40), id: \.value.message.id) { entry in
                 let (message, item) = entry.value
                 if let source = item.sources.first {
                     VStack(alignment: .leading, spacing: 8) {
@@ -369,7 +398,9 @@ struct ContextPanel: View {
                             SlackAuthorBadge(name: author, photo: message.user.flatMap { runtime.avatars[$0] })
                             Text(verbatim: author)
                                 .font(.callout.weight(.semibold))
-                            ActionItemPriorityBadge(priority: entry.priority)
+                            if let priority = entry.priority {
+                                ActionItemPriorityBadge(priority: priority)
+                            }
                         }
                         if let date = source.slackMessageDate {
                             ContextMessageTimestamp(date: date, now: now,

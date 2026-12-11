@@ -302,6 +302,15 @@ public actor SlackInbox {
         return trackedChannels[channel]?.lastTS
     }
 
+    /// History outside the local retention window will be discarded by append.
+    func historyCursor(for channel: String, now: Date) -> String? {
+        guard let saved = cursor(for: channel) else { return nil }
+        let floor = now.addingTimeInterval(-retention).timeIntervalSince1970
+        return SlackMessage.time(saved) >= floor
+            ? saved
+            : String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), floor)
+    }
+
     public func tracked() -> [Tracked] {
         try? load()
         return trackedChannels.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }

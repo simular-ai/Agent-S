@@ -28,9 +28,10 @@ public actor SlackSync {
     private let userID: String?
     private var checkedThreads: [SlackInbox.Thread: Date] = [:]
     private var lastTick: Tick?
-    private var resumeAtChannel: String?
+    private var interruptedHistory: SlackClient.HistoryFetch?
+    private var syncing = false
 
-    public init(client: SlackClient, inbox: SlackInbox, pageSize: Int = 50, userID: String? = nil) {
+    public init(client: SlackClient, inbox: SlackInbox, pageSize: Int = 15, userID: String? = nil) {
         self.client = client
         self.inbox = inbox
         self.pageSize = pageSize
@@ -46,27 +47,43 @@ public actor SlackSync {
         return channels
     }
 
+    var historyRetryAfter: Date? { get async { await client.historyRetryAfter } }
+
     public func tick(now: Date = .now) async -> Tick {
+        guard !syncing else { return lastTick ?? Tick(at: now, channels: 0, added: 0, errors: [:]) }
+        syncing = true
+        defer { syncing = false }
         let channels = await inbox.tracked()
-        let first = channels.firstIndex { $0.id == resumeAtChannel } ?? 0
+        let first = channels.firstIndex { $0.id == interruptedHistory?.channel } ?? 0
         let ordered = channels[first...] + channels[..<first]
-        resumeAtChannel = nil
+        let previous = interruptedHistory
+        interruptedHistory = nil
         var added = 0
         var errors: [String: String] = [:]
         for channel in ordered {
             if Task.isCancelled { break }
+            let fetch = previous?.channel == channel.id ? previous : nil
+            var history: SlackClient.HistoryFetch
+            if let fetch {
+                history = fetch
+            } else {
+                let oldest = await inbox.historyCursor(for: channel.id, now: now)
+                history = SlackClient.HistoryFetch(channel: channel.id, oldest: oldest, limit: pageSize)
+            }
             do {
-                let oldest = await inbox.cursor(for: channel.id)
-                let messages = try await client.history(channel: channel.id, oldest: oldest, limit: pageSize)
+                let messages = try await client.history(&history)
                 try Task.checkCancellation()
                 added += try await inbox.append(messages, now: now)
             } catch {
-                if Task.isCancelled { break }
+                if Task.isCancelled {
+                    interruptedHistory = fetch
+                    break
+                }
                 let failure = error as? SlackAPIError ?? SlackAPIError(code: "failed")
                 errors[channel.id] = failure.code
                 if failure.channelUnavailable { try? await inbox.untrack(channel.id) }
                 if failure.code == "ratelimited" {
-                    resumeAtChannel = channel.id
+                    interruptedHistory = history
                     break
                 }
             }
@@ -130,7 +147,8 @@ public actor SlackRoutine {
                 let tick = await sync.tick()
                 guard !Task.isCancelled else { break }
                 await report(tick)
-                do { try await Task.sleep(for: interval) } catch { break }
+                let retryAfter = await sync.historyRetryAfter?.timeIntervalSinceNow ?? 0
+                do { try await Task.sleep(for: max(interval, .seconds(retryAfter))) } catch { break }
             }
         }
     }
