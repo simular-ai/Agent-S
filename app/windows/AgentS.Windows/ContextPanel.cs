@@ -113,6 +113,7 @@ public sealed partial class MainWindow
         var tab = (ToggleButton)sender;
         SelectSidebarTab(tab);
         if (tab == ComputerTab) _ = UpdateScreen();
+        if (tab == FilesTab) _ = ReloadSandboxFiles();
     }
 
     private void SidebarTabUnchecked(object sender, RoutedEventArgs e)
@@ -124,10 +125,12 @@ public sealed partial class MainWindow
     {
         selectingSidebarTab = true;
         ComputerTab.IsChecked = tab == ComputerTab;
+        FilesTab.IsChecked = tab == FilesTab;
         TasksTab.IsChecked = tab == TasksTab;
         MemoryTab.IsChecked = tab == MemoryTab;
         selectingSidebarTab = false;
         PanelScroll.Visibility = tab == ComputerTab ? Visibility.Visible : Visibility.Collapsed;
+        SandboxFilesPanel.Visibility = tab == FilesTab ? Visibility.Visible : Visibility.Collapsed;
         TasksScroll.Visibility = tab == TasksTab ? Visibility.Visible : Visibility.Collapsed;
         MemoryScroll.Visibility = tab == MemoryTab ? Visibility.Visible : Visibility.Collapsed;
         if (tab != ComputerTab && (takeOver is not null || takeOverStarting)) EndTakeOver();
@@ -137,6 +140,9 @@ public sealed partial class MainWindow
     {
         var owner = selected;
         TasksTab.IsEnabled = MemoryTab.IsEnabled = owner is not null;
+        var showFiles = IsPrivate && PrivateComputer.UsesWsl;
+        FilesTab.Visibility = showFiles ? Visibility.Visible : Visibility.Collapsed;
+        if (!showFiles && FilesTab.IsChecked == true) SelectSidebarTab(ComputerTab);
         if (owner is null && ComputerTab.IsChecked != true) SelectSidebarTab(ComputerTab);
         var shown = owner is null ? "" : string.Join('|',
             owner.Id, owner.Name, owner.Target, owner.Harness, owner.Provider, owner.ModelId, owner.ComputerId, owner.BoxName, owner.SessionId,

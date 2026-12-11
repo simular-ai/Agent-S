@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory = $true)][string]$Executable,
     [Parameter(Mandatory = $true)][string]$EvidenceDirectory,
     [switch]$CheckChatLayout,
-    [switch]$CheckClipboard
+    [switch]$CheckClipboard,
+    [string]$SandboxFilesFixture
 )
 
 # Run with Windows PowerShell -STA on a fresh Windows CI desktop. No API key or tasks.
@@ -157,6 +158,9 @@ try {
         $conversation = '[{"Name":"Layout smoke","Target":"ThisPc","Provider":"OpenRouter","ModelId":"organization/model-with-a-long-name-for-testing-the-narrow-chat-header","Entries":[{"Role":"You","Text":"Chat layout smoke prompt"},{"Role":"Sai","Text":"This reply should wrap within the chat column when the computer view is open.\n\n---\n\nThe divider should fit both layouts."}]}]'
         Set-Content -Path (Join-Path $env:AGENT_S_DATA_DIR 'conversations.json') -Value $conversation -Encoding ascii
     }
+    if ($SandboxFilesFixture) {
+        Set-Content -Path (Join-Path $env:AGENT_S_DATA_DIR 'conversations.json') -Value '[{"Name":"Files smoke","Target":"Private","Harness":"DeepSeek","Provider":"Ollama","ModelId":"gemma4","Entries":[]}]' -Encoding ascii
+    }
     $startedAt = Get-Date
     $process = Start-Process -FilePath $Executable -WorkingDirectory (Split-Path $Executable) -PassThru
     $deadline = [DateTime]::UtcNow.AddSeconds(45)
@@ -181,6 +185,26 @@ try {
     Assert-State ($null -eq $stop -or -not $stop.Current.IsEnabled) 'Stop stays disabled without a running turn'
     $newAgent = Find-Element 'NewAgentButton'
     Assert-State $newAgent.Current.IsEnabled 'New agent is available without a Sai account'
+    if ($SandboxFilesFixture) {
+        (Find-Element 'PanelToggle' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        (Find-Element 'FilesTab' -Visible).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+        Assert-State ($null -ne (Find-Element 'SandboxFileLocation' -Visible)) 'Private computer opens its Files tab'
+        $folder = Find-NamedOption "Open $SandboxFilesFixture"
+        Assert-State ($null -ne $folder) 'The Dev sandbox fixture appears in the Files tab'
+        $folder.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $file = Find-NamedOption 'Preview access-check.txt'
+        Assert-State ($null -ne $file) 'Files opens a sandbox subfolder'
+        $file.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Assert-State ($null -ne (Find-NamedOption 'sandbox parity test content')) 'A sandbox file opens in the native preview'
+        (Find-NamedOption 'Close preview').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $up = Find-Element 'SandboxFilesUp' -Visible
+        for ($attempt = 0; $attempt -lt 30 -and -not $up.Current.IsEnabled; $attempt++) { Start-Sleep -Milliseconds 100 }
+        Assert-State $up.Current.IsEnabled 'Closing the preview restores the file controls'
+        $up.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Assert-State ($null -ne (Find-NamedOption "Open $SandboxFilesFixture")) 'Up returns to the sandbox work folder'
+        Complete-Smoke
+        return
+    }
     Capture 'startup'
     if ($CheckChatLayout) {
         $promptCondition = New-Object System.Windows.Automation.PropertyCondition(

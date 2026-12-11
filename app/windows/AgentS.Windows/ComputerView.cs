@@ -33,7 +33,7 @@ public sealed partial class MainWindow
 
     private void InitializeComputerView()
     {
-        foreach (var tab in new[] { ComputerTab, TasksTab, MemoryTab })
+        foreach (var tab in new[] { ComputerTab, FilesTab, TasksTab, MemoryTab })
         {
             tab.Checked += SidebarTabChecked;
             tab.Unchecked += SidebarTabUnchecked;
