@@ -75,7 +75,9 @@ import Vision
 
 
 @MainActor
-@Test func groupActionItemsShowComputerWorkAndSharedRequestsWithOneCount() throws {
+@Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] != "true",
+               "Offscreen bitmap rendering and Vision text recognition need a window server. See PR #473."))
+func groupActionItemsShowComputerWorkAndSharedRequestsWithOneCount() throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
     let queue = ActionItems(file: directory.appendingPathComponent("action-items.json"))
