@@ -210,9 +210,10 @@ public static partial class Markdown
             if (c == '[' && link is null && LinkRegex().Match(text, i) is { Success: true } found && found.Index == i)
             {
                 Emit();
-                var target = SafeLink(found.Groups[2].Value);
+                var destination = found.Groups[2].Success ? found.Groups[2].Value : found.Groups[3].Value;
+                var target = SafeLink(destination);
                 Inlines(found.Groups[1].Value, style, output, target);
-                if (target is null && found.Groups[2].Value.Length > 0) output.Add(new MdInline($" ({found.Groups[2].Value})", style));
+                if (target is null && destination.Length > 0) output.Add(new MdInline($" ({destination})", style));
                 i += found.Length; continue;
             }
 
@@ -299,6 +300,6 @@ public static partial class Markdown
     [GeneratedRegex(@"^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$")] private static partial Regex ListRegex();
     [GeneratedRegex(@"^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?$")] private static partial Regex TableSeparatorRegex();
     [GeneratedRegex(@"(?<!\\)\|")] private static partial Regex PipeRegex();
-    [GeneratedRegex(@"\[([^\]]*)\]\(\s*<?([^)\s>]*)>?(?:\s+""[^""]*"")?\s*\)")] private static partial Regex LinkRegex();
+    [GeneratedRegex(@"\[((?:\\.|[^\]\\])*)\]\(\s*(?:<([^>\r\n]*)>|([^)\s>]*))(?:\s+""[^""]*"")?\s*\)")] private static partial Regex LinkRegex();
     [GeneratedRegex(@"<(https?://[^>\s]+)>|(https?://[^\s<>()\[\]]+(?:\([^\s<>()]*\)[^\s<>()\[\]]*)*)")] private static partial Regex AutoLinkRegex();
 }

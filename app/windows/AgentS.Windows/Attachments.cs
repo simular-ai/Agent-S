@@ -87,18 +87,19 @@ public sealed partial class MainWindow
     /// <summary>Pasting copied files, or an image, attaches it; text pastes as usual.</summary>
     private async void ComposerPaste(object sender, TextControlPasteEventArgs e)
     {
-        if (selected is not { } owner || !CanAttach(owner)) return;
+        if (selected is not { } owner) return;
         var content = Clipboard.GetContent();
-        if (content.Contains(StandardDataFormats.StorageItems))
+        if (CanAttach(owner) && content.Contains(StandardDataFormats.StorageItems))
         {
             e.Handled = true;
             AddAttachments(owner, (await content.GetStorageItemsAsync()).OfType<IStorageFile>().Select(f => f.Path));
         }
-        else if (content.Contains(StandardDataFormats.Bitmap) && !content.Contains(StandardDataFormats.Text))
+        else if (CanAttach(owner) && content.Contains(StandardDataFormats.Bitmap) && !content.Contains(StandardDataFormats.Text))
         {
             e.Handled = true;
             AddAttachments(owner, [await SaveImage(owner, await content.GetBitmapAsync(), "Pasted image")]);
         }
+        else await PasteComposerLinks(Composer, e, content, () => selected == owner);
     }
 
     private void AddAttachments(Conversation owner, IEnumerable<string> paths)

@@ -248,6 +248,12 @@ public sealed partial class MainWindow
         Grid.SetColumnSpan(activityComposerStatus, 2);
         composer.Children.Add(activityComposerStatus);
         activityComposer = new TextBox { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MaxHeight = 96 };
+        activityComposer.Paste += async (sender, e) =>
+        {
+            var owner = activityOwner;
+            await PasteComposerLinks((TextBox)sender, e, global::Windows.ApplicationModel.DataTransfer.Clipboard.GetContent(),
+                () => activityOwner == owner);
+        };
         activityComposer.GotFocus += (_, _) => { activityComposerFocused = true; ActivityPauseChanged(); };
         activityComposer.LostFocus += (_, _) => { activityComposerFocused = false; ActivityPauseChanged(); };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(activityComposer, "Message");
@@ -272,7 +278,11 @@ public sealed partial class MainWindow
         activityComposer.PreviewKeyDown += (_, args) =>
         {
             bool shift = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(global::Windows.System.VirtualKey.Shift).HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down);
-            if (args.Key == global::Windows.System.VirtualKey.Enter && !shift) { args.Handled = true; Submit(); }
+            if (args.Key == global::Windows.System.VirtualKey.Enter && !shift)
+            {
+                args.Handled = true;
+                if (!args.KeyStatus.WasKeyDown) Submit();
+            }
         };
         Grid.SetColumn(send, 1);
         composer.Children.Add(activityComposer); composer.Children.Add(send);

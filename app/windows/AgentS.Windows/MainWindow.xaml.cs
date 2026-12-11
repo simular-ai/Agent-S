@@ -166,7 +166,7 @@ public sealed partial class MainWindow : Window
             .HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down);
         if (shift) return;
         e.Handled = true;
-        if (SendButton.IsEnabled) Send(SendButton, new RoutedEventArgs());
+        if (!e.KeyStatus.WasKeyDown && SendButton.IsEnabled) Send(SendButton, new RoutedEventArgs());
     }
     private void ComposerChanged(object sender, TextChangedEventArgs e) => Controls();
 
