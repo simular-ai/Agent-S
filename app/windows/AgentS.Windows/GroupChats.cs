@@ -116,9 +116,13 @@ public sealed partial class MainWindow
         var room = existing ?? new GroupRoom();
         var chosen = boxes.Where(pair => pair.Value.IsChecked == true).Select(pair => pair.Key).ToHashSet();
         room.Name = title.Text.Trim();
-        foreach (var member in room.Members) member.Active = chosen.Contains(member.SourceId);
-        foreach (var id in chosen)
-            if (!room.Members.Any(member => member.SourceId == id)) room.Members.Add(GroupMember.From(candidates[id], room.Members));
+        foreach (var member in room.Members) member.Active = false;
+        foreach (var source in candidates.Values.Where(source => chosen.Contains(source.Id)))
+        {
+            var member = room.Members.LastOrDefault(candidate => candidate.MatchesRoute(source));
+            if (member is null) room.Members.Add(GroupMember.From(source, room.Members));
+            else member.Active = true;
+        }
         if (existing is null) groupRooms.Add(room);
         if (await SaveGroupRooms() && !windowClosed) OpenGroupRoom(room);
     }
@@ -327,16 +331,18 @@ public sealed partial class MainWindow
             {
                 if (replies.Any(active => active.MemberId == reply.MemberId && active.State == GroupReplyState.Running)) continue;
                 var member = room.Members.FirstOrDefault(candidate => candidate.Id == reply.MemberId && candidate.Active);
-                if (member is not null && (Blocking(member.Session) is not null || GetChatAccountState(member.Session) is { Pending: true })) continue;
-                if (member is null || !CanRun(member.Session))
+                var source = member is null ? null : conversations.FirstOrDefault(agent => agent.Id == member.SourceId);
+                bool canUseRoute = member is not null && source is not null && member.MatchesRoute(source);
+                if (canUseRoute && (Blocking(member!.Session) is not null || GetChatAccountState(member.Session) is { Pending: true })) continue;
+                if (!canUseRoute || !CanRun(member!.Session))
                 {
                     reply.State = GroupReplyState.Interrupted;
-                    reply.Entries.Add(new ChatEntry { Role = "Error", Text = member is null ? "This member is no longer in the group." : "This member's computer or account needs attention. Open its individual chat to check setup." });
+                    reply.Entries.Add(new ChatEntry { Role = "Error", Text = !canUseRoute ? "This member was removed or its settings changed. Open Manage members to review." : "This member's computer or account needs attention. Open its individual chat to check setup." });
                     _ = SaveGroupRooms();
                     if (shownRoom == room) RedrawGroupRoom();
                     continue;
                 }
-                _ = RunGroupReply(room, request, reply, member.Session);
+                _ = RunGroupReply(room, request, reply, member!.Session);
             }
             if (replies.All(reply => reply.State is not (GroupReplyState.Queued or GroupReplyState.Running))) enabledGroupQueues.Remove(room);
         }
@@ -351,6 +357,7 @@ public sealed partial class MainWindow
         {
             var succeeded = await RunTurn(session, request.Text, routedPrompt: room.Prompt(request));
             reply.State = succeeded && reply.Entries.Any(entry => entry.Role is "Agent" or "Sai")
+                && !reply.Entries.Any(entry => entry.Role == "Error")
                 ? GroupReplyState.Completed : GroupReplyState.Interrupted;
         }
         finally

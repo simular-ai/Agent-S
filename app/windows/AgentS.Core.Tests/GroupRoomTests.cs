@@ -16,6 +16,9 @@ internal static class GroupRoomTests
 
         check(a.Id != first.Id && a.Session.SessionId is null && a.Session.Entries.Count == 0,
             "Group members inherit the configured route without individual history or sessions");
+        check(a.MatchesRoute(first) && b.MatchesRoute(second), "Member copies match their source routes");
+        first.ModelId = "another-model";
+        check(!a.MatchesRoute(first), "Group dispatch requires confirmation after an agent's route changes");
         check(a.Handle == "editor" && b.Handle == "editor-2", "Duplicate display names get distinct mention handles");
         check(room.Recipients("Hello @editor-2", null).Select(member => member.Id).SequenceEqual([b.Id]),
             "A longer mention does not route to its shorter prefix");

@@ -56,6 +56,11 @@ public sealed class GroupMember
     [JsonIgnore] public string Id => Session.Id;
     public Conversation Session { get; init; } = new();
 
+    public bool MatchesRoute(Conversation source) =>
+        source.Id == SourceId && source.Target == Session.Target && source.ComputerId == Session.ComputerId
+        && source.BoxName == Session.BoxName && source.ModelId == Session.ModelId && source.Harness == Session.Harness
+        && source.Provider == Session.Provider && source.AutoApprove == Session.AutoApprove;
+
     public static GroupMember From(Conversation source, IEnumerable<GroupMember> existing)
     {
         var used = existing.Select(member => member.Handle).ToHashSet(StringComparer.OrdinalIgnoreCase);
