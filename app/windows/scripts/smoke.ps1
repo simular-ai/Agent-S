@@ -449,11 +449,30 @@ try {
             $resumedSession = ($saved.Members | Where-Object { $_.Session.Name -eq 'Beta' }).Session.HarnessSessions.$GroupHarness
             Assert-State ($resumedSession -eq $previousSession -and $request.Quote -match 'GROUP-OK') 'A quoted follow-up keeps the room session and original reply'
         }
+        (Find-Element 'GroupPanelToggle' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Assert-State ($null -ne (Find-NamedOption 'Group computers')) 'Group header opens the right computer sidebar'
+        (Find-Element 'GroupActionsTab' -Visible).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+        Assert-State ($null -ne (Find-NamedOption 'Action items (0)')) 'Group action items are scoped to the selected room'
+        (Find-Element 'GroupContextTab' -Visible).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+        Assert-State ($null -ne (Find-NamedOption 'GitHub context')) 'The group Context tab exposes GitHub'
+        (Find-Element 'MemoryTab' -Visible).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+        Assert-State ($null -ne (Find-NamedOption 'Assignment memory')) 'Group Memory shows assignment rules'
         (Find-Element 'GroupTasksButton' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
         $taskLabel = if ($GroupFollowUp) { 'Reply with GROUP-FOLLOWUP. (1/1)' } elseif ($GroupLocalModel) { '@beta Reply with GROUP-OK. (1/1)' } else { '@beta route this synthetic request (0/1)' }
         $task = Find-NamedOption $taskLabel
         Assert-State ($null -ne $task) 'Group Tasks lists the saved request and reply progress'
         $task.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        if ($GroupLocalModel) {
+            (Find-NamedOption 'Remember assignment').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+            (Find-Element 'RememberGroupMember-beta' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            (Find-Element 'MemoryTab' -Visible).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+            Assert-State ($null -ne (Find-NamedOption 'Assign to Beta (@beta)')) 'A completed task can save an assignment rule'
+            (Find-Element 'GroupTasksButton' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        }
+        Select-ChatRow (Find-NamedOption 'Idle fixture')
+        Select-ChatRow (Find-Element 'GroupChatRow' -Visible)
+        Assert-State ($null -ne (Find-NamedOption 'Group tasks')) 'Switching back restores the group sidebar tab'
+        (Find-Element 'CloseSidebarButton' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
         Complete-Smoke
         return
     }

@@ -149,7 +149,7 @@ public sealed partial class MainWindow
         var draft = roomDrafts.GetValueOrDefault(room);
         groupQuote = draft.Quote;
         GroupChatTitle.Text = room.Name;
-        GroupChatTitle.Visibility = GroupChatPane.Visibility = Visibility.Visible;
+        GroupChatTitle.Visibility = GroupChatPane.Visibility = GroupHeaderActions.Visibility = Visibility.Visible;
         ModelPill.Visibility = AgentHeaderActions.Visibility = DirectChatPane.Visibility = Visibility.Collapsed;
         var chrome = new Grid { RowSpacing = 10 };
         chrome.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -160,7 +160,7 @@ public sealed partial class MainWindow
         manage.Click += async (_, _) => await EditGroupRoom(room);
         var tasks = new Button { Content = "Tasks" };
         AutomationProperties.SetAutomationId(tasks, "GroupTasksButton");
-        tasks.Click += (_, _) => OpenGroupTasks(tasks, room);
+        tasks.Click += (_, _) => OpenSidebar(TasksTab);
         actions.Children.Add(tasks);
         actions.Children.Add(manage);
         groupResume = new Button { Content = "Resume queued replies" };
@@ -196,7 +196,11 @@ public sealed partial class MainWindow
         groupMessages = null; groupScroll = null; groupStatus = null; groupResume = null; groupClearQuote = null;
         groupQuote = null; shownRoom = null;
         GroupChatPane.Content = null;
-        GroupChatTitle.Visibility = GroupChatPane.Visibility = Visibility.Collapsed;
+        GroupChatTitle.Visibility = GroupChatPane.Visibility = GroupHeaderActions.Visibility = Visibility.Collapsed;
+        groupComputerImages.Clear();
+        groupScreenPreviews.Clear();
+        expandedGroupComputer = null;
+        GroupSidebarSections.Children.Clear();
         ModelPill.Visibility = AgentHeaderActions.Visibility = DirectChatPane.Visibility = Visibility.Visible;
     }
 
@@ -291,24 +295,6 @@ public sealed partial class MainWindow
             groupClearQuote.Visibility = groupQuote is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private void OpenGroupTasks(Button button, GroupRoom room)
-    {
-        var menu = new MenuFlyout();
-        if (room.Requests.Count == 0) menu.Items.Add(new MenuFlyoutItem { Text = "No tasks yet", IsEnabled = false });
-        foreach (var request in room.Requests.Reverse<GroupRequest>())
-        {
-            var complete = request.Replies.Count(reply => reply.State == GroupReplyState.Completed);
-            var item = new MenuFlyoutItem { Text = $"{FirstSentence(request.Text)} ({complete}/{request.Replies.Count})" };
-            item.Click += (_, _) =>
-            {
-                if (groupRequestRows.TryGetValue(request, out var row))
-                    row.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0 });
-            };
-            menu.Items.Add(item);
-        }
-        menu.ShowAt(button);
-    }
-
     private void RedrawGroupRoom()
     {
         if (shownRoom is not { } room || groupMessages is not { } messages || groupScroll is not { } scroll) return;
@@ -370,6 +356,7 @@ public sealed partial class MainWindow
             }
         }
         RefreshGroupStatus();
+        if (panelOpen) RenderGroupSidebar();
         if (following) DispatcherQueue.TryEnqueue(() =>
         {
             if (groupScroll == scroll) scroll.ChangeView(null, scroll.ScrollableHeight, null, true);

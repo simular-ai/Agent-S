@@ -205,6 +205,21 @@
             <FontIcon Glyph="&#xE7F4;" FontSize="14" />
           </Button>
         </StackPanel>
+        <StackPanel x:Name="GroupHeaderActions" Grid.Column="1" Orientation="Horizontal" Spacing="6" Visibility="Collapsed">
+          <Button x:Name="GroupPanelToggle" Style="{StaticResource CircleButton}" Click="TogglePanel"
+                  ToolTipService.ToolTip="Group computers" AutomationProperties.Name="Group computers"
+                  AutomationProperties.AutomationId="GroupPanelToggle">
+            <FontIcon Glyph="&#xE7F4;" FontSize="14" />
+          </Button>
+          <Button Style="{StaticResource CircleButton}" Click="OpenGroupContext" ToolTipService.ToolTip="Group context"
+                  AutomationProperties.Name="Group context">
+            <FontIcon Glyph="&#xE8B7;" FontSize="14" />
+          </Button>
+          <Button Style="{StaticResource CircleButton}" Click="OpenGroupActions" ToolTipService.ToolTip="Group action items"
+                  AutomationProperties.Name="Group action items">
+            <FontIcon Glyph="&#xE9D5;" FontSize="14" />
+          </Button>
+        </StackPanel>
         <Button x:Name="UpdateButton" Grid.Row="1" Grid.ColumnSpan="2" HorizontalAlignment="Left"
                 Margin="0,6,0,0" Style="{StaticResource AccentButtonStyle}" CornerRadius="16" Padding="12,6"
                 Click="ShowUpdateDetails" Visibility="Collapsed"
@@ -322,6 +337,14 @@
                         ToolTipService.ToolTip="Memory" AutomationProperties.Name="Memory" AutomationProperties.AutomationId="MemoryTab">
             <FontIcon Glyph="&#xE82F;" FontSize="14" />
           </ToggleButton>
+          <ToggleButton x:Name="GroupContextTab" Style="{StaticResource CircleToggleButton}" Visibility="Collapsed"
+                        ToolTipService.ToolTip="Context" AutomationProperties.Name="Context" AutomationProperties.AutomationId="GroupContextTab">
+            <FontIcon Glyph="&#xE8B7;" FontSize="14" />
+          </ToggleButton>
+          <ToggleButton x:Name="GroupActionsTab" Style="{StaticResource CircleToggleButton}" Visibility="Collapsed"
+                        ToolTipService.ToolTip="Action items" AutomationProperties.Name="Action items" AutomationProperties.AutomationId="GroupActionsTab">
+            <FontIcon Glyph="&#xE73A;" FontSize="14" />
+          </ToggleButton>
           <Button Style="{StaticResource CircleButton}" Click="TogglePanel" ToolTipService.ToolTip="Hide sidebar"
                   AutomationProperties.Name="Hide sidebar" AutomationProperties.AutomationId="CloseSidebarButton">
             <FontIcon Glyph="&#xE711;" FontSize="14" />
@@ -418,6 +441,9 @@
           <StackPanel x:Name="SandboxFileRows" Padding="14,0,14,12" Spacing="6" />
         </ScrollViewer>
       </Grid>
+      <ScrollViewer x:Name="GroupSidebarScroll" Grid.Row="1" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel x:Name="GroupSidebarSections" Padding="16" Spacing="10" />
+      </ScrollViewer>
       <ScrollViewer x:Name="TasksScroll" Grid.Row="1" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled">
         <StackPanel x:Name="TaskSections" Padding="20" />
       </ScrollViewer>

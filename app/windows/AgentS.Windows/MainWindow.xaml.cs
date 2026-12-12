@@ -5,6 +5,7 @@ using System.Text.Json;
 using AgentS.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Windowing;
 using global::Windows.Storage.Streams;
@@ -186,7 +187,8 @@ public sealed partial class MainWindow : Window
     {
         if (!panelOpen) { ShowComputerPanel(); return; }
         HideComputerPanel();
-        PanelToggle.Focus(FocusState.Programmatic);
+        if (shownRoom is { } room) groupSidebarTabs.Remove(room);
+        (shownRoom is null ? PanelToggle : GroupPanelToggle).Focus(FocusState.Programmatic);
     }
 
     private void HideComputerPanel()
@@ -199,9 +201,11 @@ public sealed partial class MainWindow : Window
         if (following) ScrollChatToEnd(Chat);
     }
 
-    private void ShowComputerPanel()
+    private void ShowComputerPanel() => OpenSidebar(ComputerTab);
+
+    private void OpenSidebar(ToggleButton tab)
     {
-        SelectSidebarTab(ComputerTab);
+        SelectSidebarTab(tab);
         if (!panelOpen)
         {
             bool following = Chat.Following;
@@ -210,7 +214,7 @@ public sealed partial class MainWindow : Window
             ClampPanel();
             if (following) ScrollChatToEnd(Chat);
         }
-        _ = UpdateScreen();
+        if (shownRoom is null) _ = UpdateScreen();
     }
 
     private async void OpenModelMenu(object sender, RoutedEventArgs e)
@@ -1289,18 +1293,25 @@ public sealed partial class MainWindow : Window
         }
         // Each conversation keeps its own draft as the selection changes.
         if (selected is not null) drafts[selected] = Composer.Text;
+        if (shownRoom is null && room is not null)
+            directSidebarTab = panelOpen ? CurrentDirectSidebarTab() : null;
+        if (shownRoom is not null || room is not null)
+            HideComputerPanel();
+        bool leavingGroup = shownRoom is not null;
         CloseGroupRoom();
         attachmentError = null;
         selected = next; usage = null; boxState = null;
         if (room is not null)
         {
-            if (panelOpen) HideComputerPanel();
             OpenGroupRoom(room);
+            if (groupSidebarTabs.TryGetValue(room, out var tab)) OpenSidebar(tab);
         }
         else
         {
             Composer.Text = selected is not null ? drafts.GetValueOrDefault(selected, "") : "";
             Redraw(Chat);
+            if (leavingGroup && directSidebarTab is { } previous && selected is not null)
+                OpenSidebar(previous == FilesTab && !IsPrivate ? ComputerTab : previous);
         }
         Controls();
         if (!busy && selected?.Target == ConversationTarget.Sai && client is not null && computers.Length == 0)
@@ -1493,7 +1504,11 @@ public sealed partial class MainWindow : Window
     private void Add(Conversation owner, ChatEntry entry)
     {
         owner.Entries.Add(entry);
-        if (roomReplySurfaces.TryGetValue(owner, out var view)) Draw(entry, view);
+        if (roomReplySurfaces.TryGetValue(owner, out var view))
+        {
+            Draw(entry, view);
+            if (entry.Role == "Needs you" && ShowingGroupActions) RenderGroupSidebar();
+        }
         Row(owner).Refresh();
         if (selected == owner) { Draw(entry); EmptyChat.Visibility = Visibility.Collapsed; UpdateContext(); }
         // The floating window shows the same conversation, row for row.
@@ -1512,6 +1527,7 @@ public sealed partial class MainWindow : Window
             if (following) ScrollChatToEnd(surface);
         }
         if (activityVisible && activityOwner?.Entries.Contains(entry) == true) RefreshActivity();
+        if (entry.Role == "Needs you" && ShowingGroupActions) RenderGroupSidebar();
     }
     private static string? Str(JsonElement value, string field) => value.ValueKind == JsonValueKind.Object && value.TryGetProperty(field, out var found) && found.ValueKind == JsonValueKind.String ? found.GetString() : null;
 
@@ -1696,7 +1712,7 @@ public sealed partial class MainWindow : Window
                 else turn = agent.Run(prompt, owner.ModelId ?? OllamaSetup.DefaultModel, history, computer, cancellation.Token);
                 await foreach (var progress in turn)
                 {
-                    if (progress.Screenshot is { } screenshot) await ShowPrivateScreen(screenshot);
+                    if (progress.Screenshot is { } screenshot) await ShowPrivateScreen(screenshot, owner: owner);
                     if (string.IsNullOrWhiteSpace(progress.Text)) continue;
                     // Desktop actions are tool steps; "Private desktop ready." is a status line.
                     bool step = progress.Role == "Activity" && progress.Text != "Private desktop ready.";
@@ -1791,7 +1807,7 @@ public sealed partial class MainWindow : Window
                         Change(done.Entry);
                         if (!result.IsError && done.Screenshot && File.Exists(ThisPcRunner.ScreenshotPath))
                         {
-                            try { await ShowPrivateScreen(await File.ReadAllBytesAsync(ThisPcRunner.ScreenshotPath, token), "pc"); } catch (IOException) { }
+                            try { await ShowPrivateScreen(await File.ReadAllBytesAsync(ThisPcRunner.ScreenshotPath, token), "pc", owner); } catch (IOException) { }
                         }
                         break;
                     case HarnessUsage used:
@@ -1876,11 +1892,12 @@ public sealed partial class MainWindow : Window
             try
             {
                 await Task.Delay(4000, token);
-                if (selected != owner || !panelOpen || BoxRunner.Client() is not { } box) continue;
-                if (await box.Screenshot(owner.BoxName, token) is { } png && selected == owner)
+                if (!panelOpen || (selected != owner && !WatchingGroupComputer(owner)) || BoxRunner.Client() is not { } box) continue;
+                if (await box.Screenshot(owner.BoxName, token) is { } png)
                 {
-                    boxState = "Running";
-                    await ShowPrivateScreen(png, ScreenKindFor(owner)!);
+                    if (selected == owner) boxState = "Running";
+                    if (selected == owner || WatchingGroupComputer(owner))
+                        await ShowPrivateScreen(png, ScreenKindFor(owner)!, owner);
                 }
             }
             catch (OperationCanceledException) { return; }
@@ -1936,7 +1953,7 @@ public sealed partial class MainWindow : Window
         await StartPrivateForTurn(computer, pendingStart, token);
         if (pendingStart is null)
         {
-            try { await ShowPrivateScreen(await computer.Capture(token)); } catch (PrivateComputerException) { }
+            try { await ShowPrivateScreen(await computer.Capture(token), owner: owner); } catch (PrivateComputerException) { }
         }
         status.Text = $"Getting {harness.DisplayName()} ready…"; Change(status);
         await HarnessRunner.EnsureInstalled(new Progress<string>(line =>
@@ -2014,9 +2031,10 @@ public sealed partial class MainWindow : Window
             try
             {
                 await Task.Delay(2500, token);
-                if (selected != owner || !panelOpen || takeOver is not null) continue;
+                if (!panelOpen || (selected != owner && !WatchingGroupComputer(owner)) || takeOver is not null) continue;
                 var png = await computer.Capture(token);
-                if (selected == owner && panelOpen) await ShowPrivateScreen(png);
+                if (panelOpen && (selected == owner || WatchingGroupComputer(owner)))
+                    await ShowPrivateScreen(png, owner: owner);
             }
             catch (OperationCanceledException) { return; }
             catch (Exception) { /* A missed frame is fine; the next one follows. */ }
@@ -2127,8 +2145,10 @@ public sealed partial class MainWindow : Window
         finally { busy = false; Controls(); }
     }
 
-    private async Task ShowPrivateScreen(byte[] png, string kind = "private")
+    private async Task ShowPrivateScreen(byte[] png, string kind = "private", Conversation? owner = null)
     {
+        bool group = owner is not null && IsGroupMember(owner);
+        if (group && shownRoom?.Members.Any(member => member.Session == owner) != true) return;
         using var stream = new InMemoryRandomAccessStream();
         using (var writer = new DataWriter(stream))
         {
@@ -2140,6 +2160,11 @@ public sealed partial class MainWindow : Window
         var image = new BitmapImage();
         await image.SetSourceAsync(stream);
         if (windowClosed) return;
+        if (group)
+        {
+            UpdateGroupPreview(owner!, image);
+            return;
+        }
         if (kind == "private") privateScreenImage = image;
         else otherScreen = (kind, image);
         Controls();

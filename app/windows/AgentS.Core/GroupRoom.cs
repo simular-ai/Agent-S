@@ -9,14 +9,29 @@ public sealed class GroupRoom
     public string Name { get; set; } = "";
     public List<GroupMember> Members { get; init; } = [];
     public List<GroupRequest> Requests { get; init; } = [];
+    public List<GroupAssignment> Assignments { get; init; } = [];
+
+    private static readonly Regex Mention = new(@"(?<![\p{L}\p{N}_.@])@([a-zA-Z0-9][a-zA-Z0-9_-]*)");
 
     public IEnumerable<GroupMember> Recipients(string message, string? quotedMemberId)
     {
-        var handles = Regex.Matches(message, @"(?<![\p{L}\p{N}_.@])@([a-zA-Z0-9][a-zA-Z0-9_-]*)")
+        var handles = Mention.Matches(message)
             .Select(match => match.Groups[1].Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var addressed = Members.Where(member => member.Active && (member.Id == quotedMemberId || handles.Contains(member.Handle))).ToArray();
-        return addressed.Length > 0 ? addressed : Members.Where(member => member.Active).Take(1);
+        if (addressed.Length > 0) return addressed;
+        var assignment = AssignmentRequest(message);
+        var remembered = Assignments.LastOrDefault(rule => SameRequest(rule.Request, assignment));
+        var preferred = Members.FirstOrDefault(member => member.Active && member.Id == remembered?.MemberId);
+        return preferred is null ? Members.Where(member => member.Active).Take(1) : [preferred];
     }
+
+    public static bool SameRequest(string first, string second) =>
+        string.Equals(first.Trim(), second.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    public string AssignmentRequest(string message) => Regex.Replace(
+        Mention.Replace(message, match => Members.Any(member =>
+            string.Equals(member.Handle, match.Groups[1].Value, StringComparison.OrdinalIgnoreCase)) ? "" : match.Value),
+        @"\s+", " ").Trim();
 
     public GroupRequest AddRequest(string message, string? quotedMemberId = null, string? quote = null, ChatAttachments? attachments = null)
     {
@@ -49,6 +64,8 @@ public sealed class GroupRoom
             + "\n\nCurrent request:\n" + request.Text;
     }
 }
+
+public sealed record GroupAssignment(string Request, string MemberId);
 
 public sealed class GroupMember
 {
