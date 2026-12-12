@@ -18,11 +18,13 @@ public sealed class GroupRoom
         return addressed.Length > 0 ? addressed : Members.Where(member => member.Active).Take(1);
     }
 
-    public GroupRequest AddRequest(string message, string? quotedMemberId = null, string? quote = null)
+    public GroupRequest AddRequest(string message, string? quotedMemberId = null, string? quote = null, ChatAttachments? attachments = null)
     {
         var request = new GroupRequest
         {
             Text = message, Quote = quote,
+            AttachmentBatch = attachments is null ? null : Path.GetFileName(attachments.Folder),
+            AttachmentNames = attachments?.Names.ToArray() ?? [],
             Replies = Recipients(message, quotedMemberId).Select(member => new GroupReply { MemberId = member.Id }).ToList(),
         };
         if (request.Replies.Count == 0) throw new InvalidOperationException("Add a member to this group first.");
@@ -86,6 +88,8 @@ public sealed class GroupRequest
 {
     public string Text { get; init; } = "";
     public string? Quote { get; init; }
+    public string? AttachmentBatch { get; init; }
+    public string[] AttachmentNames { get; init; } = [];
     public List<GroupReply> Replies { get; init; } = [];
 }
 

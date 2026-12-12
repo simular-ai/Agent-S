@@ -163,6 +163,15 @@ public sealed partial class MainWindow : Window
 
     private void ComposerPreviewKeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
     {
+        // WinUI only raises TextBox.Paste for text, so handle file-only clipboard input here.
+        if (e.Key == VirtualKey.V && !e.KeyStatus.WasKeyDown
+            && Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
+                .HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down)
+            && PasteFilesFromKeyboard())
+        {
+            e.Handled = true;
+            return;
+        }
         // Enter sends; Shift+Enter adds a new line, like the macOS composer.
         if (e.Key != VirtualKey.Enter) return;
         var shift = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
@@ -335,7 +344,7 @@ public sealed partial class MainWindow : Window
         AddBrowse(); menu.ShowAt(ModelPill);
     }
 
-    private bool HasDraft => !string.IsNullOrWhiteSpace(Composer.Text) || (selected is not null && DraftFiles(selected).Count > 0);
+    private bool HasDraft => !string.IsNullOrWhiteSpace(Composer.Text) || CurrentAttachmentDraft()?.Files.Count > 0;
 
     private void Controls()
     {
@@ -1281,6 +1290,7 @@ public sealed partial class MainWindow : Window
         // Each conversation keeps its own draft as the selection changes.
         if (selected is not null) drafts[selected] = Composer.Text;
         CloseGroupRoom();
+        attachmentError = null;
         selected = next; usage = null; boxState = null;
         if (room is not null)
         {
@@ -1639,7 +1649,7 @@ public sealed partial class MainWindow : Window
             if (attachments is { Count: > 0 })
             {
                 staged = ChatAttachments.Stage(attachments, AppIdentity.LocalFolder, owner.Id, HarnessRules.MaxAttachmentBytes(owner.Target));
-                if (pc) prompt = await ChatAttachments.Prompt(App.Core, message, staged.Files.Select(f => f.Replace(Path.DirectorySeparatorChar, '/')).ToList(), cancellation.Token);
+                if (pc) prompt = await ChatAttachments.Prompt(App.Core, prompt, staged.Files.Select(f => f.Replace(Path.DirectorySeparatorChar, '/')).ToList(), cancellation.Token);
             }
             bool allowed = !(onBox || local) || await ApproveTaskStart(owner, onBox ? $"Start this task on {owner.BoxName ?? "your Simular Box"}?"
                     : "Allow this run to use the Private computer?", cancellation.Token);
@@ -1650,7 +1660,7 @@ public sealed partial class MainWindow : Window
                 owner.PrivateAttachmentPaths.AddRange(await WslComputer.CopyIn(staged.Files, cancellation.Token));
             }
             if (allowed && local && owner.PrivateAttachmentPaths.Count > 0)
-                prompt = await ChatAttachments.Prompt(App.Core, message, owner.PrivateAttachmentPaths, cancellation.Token);
+                prompt = await ChatAttachments.Prompt(App.Core, prompt, owner.PrivateAttachmentPaths, cancellation.Token);
             if (!allowed)
                 current.Stopped = true; // Denied: nothing ran.
             else if (pc)

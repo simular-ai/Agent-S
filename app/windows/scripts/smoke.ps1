@@ -7,10 +7,12 @@ param(
     [ValidateSet("Claude", "Codex")][string]$WeeklyUsageHarness,
     [switch]$CheckGroupChats,
     [string]$GroupLocalModel,
+    [ValidateSet('DeepSeek', 'Codex')][string]$GroupHarness = 'DeepSeek',
     [switch]$GroupFollowUp,
     [string]$SteeringModel,
     [ValidateSet('Codex', 'DeepSeek')][string]$SteeringHarness = 'Codex',
-    [switch]$CheckGitHubContext
+    [switch]$CheckGitHubContext,
+    [switch]$CheckGroupAttachments
 )
 
 # Run with Windows PowerShell -STA on a fresh Windows CI desktop. No API key or tasks.
@@ -217,7 +219,7 @@ try {
         Set-Content -Path (Join-Path $env:AGENT_S_DATA_DIR "conversations.json") -Value (ConvertTo-Json -InputObject $seed -Depth 4 -Compress) -Encoding ascii
     }
     if ($CheckGroupChats) {
-        $beta = if ($GroupLocalModel) { @{Name="Beta"; Target="ThisPc"; Harness="DeepSeek"; Provider="Ollama"; ModelId=$GroupLocalModel} }
+        $beta = if ($GroupLocalModel) { @{Name="Beta"; Target="ThisPc"; Harness=$GroupHarness; Provider="Ollama"; ModelId=$GroupLocalModel} }
                 else { @{Name="Beta"; Target="Sai"; ComputerId="missing-test-computer-b"} }
         $beta.Id = 'c807efe47e564ab39aa82bf7237b2522'
         $agents = @(@{Id="d887fe308b8347c9a05911dbf9cec99b"; Name="Idle fixture"; Target="ThisPc"; Provider="Ollama"},
@@ -384,11 +386,29 @@ try {
             Assert-State ($savedRoom -and $GroupLocalModel) 'The follow-up test reopens a room with a local model'
             $before = @(Get-Content -Raw $store | ConvertFrom-Json)[0]
             $previousRequestCount = @($before.Requests).Count
-            $previousSession = ($before.Members | Where-Object { $_.Session.Name -eq 'Beta' }).Session.HarnessSessions.DeepSeek
+            $previousSession = ($before.Members | Where-Object { $_.Session.Name -eq 'Beta' }).Session.HarnessSessions.$GroupHarness
             Assert-State (-not [string]::IsNullOrWhiteSpace($previousSession)) 'The first reply saved a group session'
             (Find-NamedOption 'Reply').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
         }
         if (!$savedRoom -or $GroupFollowUp) {
+            if ($CheckGroupAttachments) {
+                Assert-State ($null -ne (Find-Element 'AttachButton' -Visible)) 'The group composer exposes the same attachment button'
+                $attachment = Join-Path $EvidenceDirectory 'group-note.txt'
+                Set-Content -LiteralPath $attachment -Value 'Group attachment smoke fixture' -Encoding ascii
+                $original = [System.Windows.Forms.Clipboard]::GetDataObject()
+                try {
+                    $paths = New-Object System.Collections.Specialized.StringCollection
+                    $null = $paths.Add($attachment)
+                    [System.Windows.Forms.Clipboard]::SetFileDropList($paths)
+                    $groupComposer.SetFocus()
+                    [System.Windows.Forms.SendKeys]::SendWait('^v')
+                    Assert-State ($null -ne (Find-NamedOption 'Remove group-note.txt')) 'Pasting a file adds a group attachment chip'
+                }
+                finally {
+                    if ($null -eq $original) { [System.Windows.Forms.Clipboard]::Clear() }
+                    else { [System.Windows.Forms.Clipboard]::SetDataObject($original, $true) }
+                }
+            }
             $groupEditor.SetValue($code)
             $groupComposer.SetFocus()
             Assert-State $groupComposer.Current.HasKeyboardFocus 'The group composer has keyboard focus before sending'
@@ -414,15 +434,19 @@ try {
             Start-Sleep -Milliseconds 200
         } while ([DateTime]::UtcNow -lt $deadline)
         $request = @($saved.Requests)[-1]
+        if ($CheckGroupAttachments) {
+            Assert-State ($request.AttachmentNames.Count -eq 1 -and $request.AttachmentNames[0] -eq 'group-note.txt') 'The group transcript persists the attachment filename'
+            Assert-State ($null -ne (Find-NamedOption 'group-note.txt')) 'The sent group message displays the attachment'
+        }
         $betaId = ($saved.Members | Where-Object { $_.Session.Name -eq 'Beta' }).Session.Id
         Assert-State (@($request.Replies).Count -eq 1 -and $request.Replies[0].MemberId -eq $betaId) 'Saved room keeps the exact recipient'
         if ($GroupLocalModel) {
-            Assert-State (@($saved.Requests).Count -gt $previousRequestCount -and $request.Replies[0].State -eq 2) 'The named group member completes the new local DeepSeek turn'
+            Assert-State (@($saved.Requests).Count -gt $previousRequestCount -and $request.Replies[0].State -eq 2) 'The named group member completes the new local harness turn'
             $reply = @($request.Replies[0].Entries | Where-Object { $_.Role -eq 'Agent' -and $_.Text })
             Assert-State ($reply.Count -gt 0 -and ($GroupFollowUp -or ($reply.Text -match $marker))) 'The actual local reply is saved in the group transcript'
         }
         if ($GroupFollowUp) {
-            $resumedSession = ($saved.Members | Where-Object { $_.Session.Name -eq 'Beta' }).Session.HarnessSessions.DeepSeek
+            $resumedSession = ($saved.Members | Where-Object { $_.Session.Name -eq 'Beta' }).Session.HarnessSessions.$GroupHarness
             Assert-State ($resumedSession -eq $previousSession -and $request.Quote -match 'GROUP-OK') 'A quoted follow-up keeps the room session and original reply'
         }
         (Find-Element 'GroupTasksButton' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
