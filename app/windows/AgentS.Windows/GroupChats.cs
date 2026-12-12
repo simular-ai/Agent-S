@@ -393,7 +393,7 @@ public sealed partial class MainWindow
                 messages.Children.Add(rows);
                 var surface = new ChatSurface(rows, scroll, () => member?.Session, compact: false);
                 if (reply.State == GroupReplyState.Running && member is not null) roomReplySurfaces[member.Session] = surface;
-                foreach (var entry in reply.Entries.Where(entry => entry.Role != "You")) Draw(entry, surface);
+                foreach (var entry in reply.Entries.Where(GroupRoom.ShowsInReply)) Draw(entry, surface);
                 surface.OpenGroup?.Refresh();
             }
         }

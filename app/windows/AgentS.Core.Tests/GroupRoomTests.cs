@@ -55,5 +55,8 @@ internal static class GroupRoomTests
         check(revisionRoom.Revision > before &&
               JsonSerializer.Deserialize<GroupRoom>(JsonSerializer.Serialize(revisionRoom))!.Revision == 0,
             "A transcript change bumps the room revision, which is not saved");
+        check(!GroupRoom.ShowsInReply(new ChatEntry { Role = "You", Text = "Once" }) &&
+              GroupRoom.ShowsInReply(new ChatEntry { Role = "Agent", Text = "Reply" }),
+            "A group reply never draws a second copy of the person's message");
     }
 }
