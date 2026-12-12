@@ -13,17 +13,9 @@ internal static class BoxRunner
 {
     private static string ProfileFolder => Path.Combine(AppIdentity.LocalFolder, "claude-box");
 
-    private static BoxClient? client;
-    private static string? clientKey;
+    private static readonly BoxClient screenClient = new(BoxAccount.Token);
 
-    /// <summary>The app's own Box connection (for the screen, live view and wake), renewed when the key changes.</summary>
-    public static BoxClient? Client()
-    {
-        var key = Secrets.ReadBox();
-        if (key is null) { client?.Dispose(); client = null; clientKey = null; return null; }
-        if (client is null || clientKey != key) { client?.Dispose(); client = new BoxClient(key); clientKey = key; }
-        return client;
-    }
+    public static BoxClient? Client() => BoxAccount.Connected ? screenClient : null;
 
     /// <summary>What a Box turn with <paramref name="harness"/> still needs on this PC, or null.</summary>
     public static string? Missing(PrivateHarness harness) => harness switch
@@ -45,23 +37,32 @@ internal static class BoxRunner
             yield break;
         }
         if (Missing(harness) is { } missing) throw new PrivateComputerException(missing);
-        var boxKey = Secrets.ReadBox() ?? throw new PrivateComputerException("Add your Simular Box key in Accounts, then send again.");
 
-        string baseUrl, apiKey;
+        string baseUrl = "", apiKey = "";
         if (owner.Provider == ModelProvider.OpenRouter)
         {
             if (Secrets.ReadOpenRouter() is null) throw new PrivateComputerException("Add your OpenRouter key in Accounts, then send again.");
             var proxy = ThisPcRunner.OpenRouterProxy();
             (baseUrl, apiKey) = (proxy.BaseUrl, proxy.Token);
         }
-        else
+        else if (owner.Provider == ModelProvider.Ollama)
         {
             (baseUrl, apiKey) = (HarnessCommand.OllamaUrl, "ollama");
             model = await HarnessRunner.ContextModel(model, cancellation);
         }
+        // A Codex account brings its own session and model, so there is no proxy URL or key.
 
-        // Its own connection, so a long tool call doesn't hold up the live screen.
-        using var client = new BoxClient(boxKey);
+        // Its own connection, so a long tool call doesn't hold up the live screen. It reads the
+        // current credential for each request, so a renewal mid-turn is used rather than an old token,
+        // but a turn never crosses to a different connection if the person signs in or out mid-turn.
+        var generation = BoxAccount.Generation;
+        using var client = new BoxClient(async token =>
+        {
+            var value = await BoxAccount.Token(token);
+            if (BoxAccount.Generation != generation)
+                throw new BoxException("The Simular Box connection changed. Send the task again.");
+            return value;
+        });
         BoxAgentTools tools;
         try { tools = await BoxAgentTools.Load(client, App.Core, owner.BoxName, cancellation); }
         catch (BoxException error) { throw new PrivateComputerException(error.Message); }
@@ -77,41 +78,50 @@ internal static class BoxRunner
     private static async IAsyncEnumerable<HarnessEvent> RunClaude(Conversation owner, string prompt, string? resume, string model,
         [EnumeratorCancellation] CancellationToken cancellation)
     {
-        var claude = ThisPcRunner.FindClaude() ?? throw new PrivateComputerException("Install Claude Code on this PC first, then send again.");
-        var boxKey = Secrets.ReadBox() ?? throw new PrivateComputerException("Add your Simular Box key in Accounts, then send again.");
+        if (ThisPcRunner.FindClaude() is null) throw new PrivateComputerException("Install Claude Code on this PC first, then send again.");
+        var generation = BoxAccount.Generation;
+        var boxKey = await BoxAccount.Token(cancellation);
+        if (BoxAccount.Generation != generation)
+            throw new PrivateComputerException("The Simular Box connection changed. Send the task again.");
 
-        string baseUrl, apiKey;
+        bool usesAccount = owner.Provider == ModelProvider.ClaudeAccount;
+        string baseUrl = "", apiKey = "";
         if (owner.Provider == ModelProvider.OpenRouter)
         {
             if (Secrets.ReadOpenRouter() is null) throw new PrivateComputerException("Add your OpenRouter key in Accounts, then send again.");
             var proxy = ThisPcRunner.OpenRouterProxy();
             (baseUrl, apiKey) = (proxy.BaseUrl, proxy.Token);
         }
-        else
+        else if (owner.Provider == ModelProvider.Ollama)
         {
             (baseUrl, apiKey) = (HarnessCommand.OllamaUrl, "ollama");
             model = await HarnessRunner.ContextModel(model, cancellation);
         }
+        // With a Claude Code account the CLI uses its own signed-in profile and model.
 
         Directory.CreateDirectory(ProfileFolder);
         // The config names the key's variable only; the key itself stays in the environment.
         var mcpConfig = Path.Combine(ProfileFolder, "box-mcp.json");
         await File.WriteAllTextAsync(mcpConfig, Box.McpConfig, cancellation);
 
-        var start = new ProcessStartInfo(claude)
-        {
-            UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
-            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
-            WorkingDirectory = ProfileFolder,
-        };
-        foreach (var argument in Box.ClaudeArguments(prompt, resume, mcpConfig, owner.BoxName)) start.ArgumentList.Add(argument);
+        // As on This PC: the npm .cmd shim can't be started directly; ClaudeStartInfo uses its node entry point.
+        var start = ThisPcRunner.ClaudeStartInfo();
+        start.UseShellExecute = false;
+        start.CreateNoWindow = true;
+        start.RedirectStandardInput = start.RedirectStandardOutput = start.RedirectStandardError = true;
+        start.StandardOutputEncoding = start.StandardErrorEncoding = Encoding.UTF8;
+        // Keep the Box agent's own work directory; the account profile only supplies the CLI's sign-in.
+        start.WorkingDirectory = ProfileFolder;
+        foreach (var argument in Box.ClaudeArguments(prompt, resume, mcpConfig, owner.BoxName, usesAccount)) start.ArgumentList.Add(argument);
         start.Environment["CLAUDE_CONFIG_DIR"] = ProfileFolder;
         start.Environment["BOX_TOKEN"] = boxKey;
         if (ThisPcRunner.FindGitBash() is { } bash) start.Environment["CLAUDE_CODE_GIT_BASH_PATH"] = bash;
+        if (usesAccount) start.Environment["ENABLE_TOOL_SEARCH"] = "false";
         foreach (var name in new[] { "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX" })
             start.Environment.Remove(name);
-        foreach (var (name, value) in ThisPcAgent.ModelEnvironment(owner.Provider, baseUrl, apiKey, model)) start.Environment[name] = value;
+        // As on This PC: an account turn uses the shared signed-in Claude Code profile and native inference.
+        if (usesAccount) ThisPcAccount.ConfigureClaudeTurn(start);
+        else foreach (var (name, value) in ThisPcAgent.ModelEnvironment(owner.Provider, baseUrl, apiKey, model)) start.Environment[name] = value;
 
         using var process = Process.Start(start) ?? throw new PrivateComputerException("Could not start Claude Code.");
         process.StandardInput.Close();

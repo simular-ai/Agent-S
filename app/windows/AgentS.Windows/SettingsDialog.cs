@@ -24,7 +24,8 @@ public sealed partial class MainWindow
         new("Sai", "sapi_", new Uri("https://platform.simular.ai/api-keys"), "Sign in, click Create key, then copy it (it's shown once).", "SaiApiKey",
             Secrets.Read, key => _ = UseSaiKey(key), () => _ = UseSaiKey(null)),
         new("Simular Box", "cb_", Box.Portal, "Sign in, click Create key under Keys and devices, then copy it (it's shown once).", "BoxApiKey",
-            Secrets.ReadBox, Secrets.SaveBox, Secrets.DeleteBox),
+            Secrets.ReadBox, key => { Secrets.SaveBox(key); BoxConnectionChanged(); },
+            () => { Secrets.DeleteBox(); BoxConnectionChanged(); }),
         new("OpenRouter", "sk-or-", new Uri("https://openrouter.ai/keys"), "Sign in, click Create Key, then copy it. Setting a credit limit on it is a good idea.", "OpenRouterApiKey",
             Secrets.ReadOpenRouter, Secrets.SaveOpenRouter, Secrets.DeleteOpenRouter),
     ];
@@ -117,8 +118,14 @@ public sealed partial class MainWindow
         }
 
         // ---- Accounts ----
+        using var boxSignIn = new CancellationTokenSource();
         content.Children.Add(Header("Accounts"));
-        foreach (var kind in KeyKinds) content.Children.Add(KeySetup(kind));
+        foreach (var kind in KeyKinds)
+        {
+            if (kind.AutomationId == "BoxApiKey")
+                content.Children.Add(BoxSignInPanel(boxSignIn.Token, BoxConnectionChanged, allowDisconnect: true));
+            content.Children.Add(KeySetup(kind));
+        }
         var zdr = ZdrToggle(AppSettings.Current.OpenRouterRequiresZdr);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(zdr, "OpenRouterZdr");
         zdr.Toggled += (_, _) => { AppSettings.Current.OpenRouterRequiresZdr = zdr.IsOn; AppSettings.Current.Save(); UpdateBadges(); };
@@ -198,7 +205,8 @@ public sealed partial class MainWindow
             CloseButtonText = "Done", XamlRoot = Root.XamlRoot,
         };
         _ = CheckOllama();
-        await dialog.ShowAsync();
+        try { await dialog.ShowAsync(); }
+        finally { boxSignIn.Cancel(); }
         UpdateBadges(); Controls();
     }
 

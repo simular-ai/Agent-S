@@ -205,7 +205,8 @@ public sealed partial class MainWindow
         var harnesses = needsWsl ? [] : HarnessRules.Runnable(agent.Target);
         var currentHarness = agent.Target == ConversationTarget.Private ? agent.Harness ?? PrivateHarness.AgentS : agent.ThisPcHarness;
         PrivateHarness? SelectedHarness() => harness is { SelectedIndex: >= 0 } ? harnesses[harness.SelectedIndex] : null;
-        PrivateHarness? ProviderHarness() => agent.Target == ConversationTarget.Box ? null : SelectedHarness();
+        // Box runs its harness on this PC too, so it offers the same account providers as This PC and Private.
+        PrivateHarness? ProviderHarness() => SelectedHarness();
         TextBox? boxName = null;
         OllamaModelPanel? panel = null;
         if (agent.Target == ConversationTarget.Sai)
@@ -288,7 +289,7 @@ public sealed partial class MainWindow
             if (SelectedHarness() is { } replacement) agent.Harness = replacement;
             var selection = SelectedProvider(provider);
             if (selection.UsesAccount())
-            { agent.Provider = selection; agent.ModelId = null; }
+            { agent.Provider = selection; agent.Harness = selection.AccountHarness(); agent.ModelId = null; }
             else if (selection == ModelProvider.OpenRouter && (openRouterModel is null ? "" : ModelText(openRouterModel)) is { Length: > 0 } hostedModel)
             { agent.Provider = ModelProvider.OpenRouter; agent.ModelId = hostedModel; }
             else if (selection == ModelProvider.Ollama && ollamaModel?.SelectedItem is string localModel)

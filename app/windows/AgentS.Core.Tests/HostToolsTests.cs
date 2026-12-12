@@ -15,6 +15,13 @@ internal static class HostToolsTests
         var boxAgent = new Conversation { Target = ConversationTarget.Box, Harness = PrivateHarness.Codex, ModelId = "gemma4" };
         check(boxAgent.ThisPcHarness == PrivateHarness.Codex && boxAgent.Summary() == "Codex · gemma4", "A Box agent keeps and shows its harness");
         check(new Conversation { Target = ConversationTarget.Box }.ThisPcHarness == PrivateHarness.ClaudeCode, "Existing Box agents stay on Claude Code");
+        foreach (var account in new[] { ModelProvider.ClaudeAccount, ModelProvider.CodexAccount })
+        {
+            var boxAccount = new Conversation { Target = ConversationTarget.Box, Provider = account };
+            check(boxAccount.ThisPcHarness == account.AccountHarness()
+                  && ModelProviders.Choices(account.AccountHarness()).Contains(account),
+                $"Box offers and runs the {account.AccountName()} like This PC");
+        }
 
         using (var mixed = JsonDocument.Parse("""{"content":[{"type":"text","text":"ok"},{"type":"image","mimeType":"image/png","data":"AQID"},{"type":"image","mimeType":"image/bmp","data":"AQID"}]}"""))
         {
