@@ -209,6 +209,7 @@ enum TaskChatLaunchResult {
     case started
     case wait(String)
     case unavailable(String)
+    case sandboxOff
 }
 
 struct TaskChatRun {
@@ -286,7 +287,8 @@ final class TaskChats: ObservableObject {
     private struct Recovery {
         let name: String
         let setup: String?
-        let failure: String
+        // Nil when the sandbox was off and the member never started.
+        let failure: String?
     }
 
     private struct Request {
@@ -997,13 +999,13 @@ final class TaskChats: ObservableObject {
                              replyToMessageID: UUID? = nil, requestMessageID: UUID? = nil,
                              attachmentBatchID: UUID? = nil, transcriptOrder: Int? = nil,
                              needsOpenRouterKey: Bool? = nil, isPartialReply: Bool? = nil,
-                             wasStopped: Bool? = nil) -> TaskChatMessage {
+                             wasStopped: Bool? = nil, sandboxWasOff: Bool? = nil) -> TaskChatMessage {
         TaskChatMessage(author: author, text: text, attachmentNames: attachmentNames,
                         attachmentPreviews: attachmentPreviews, originalUserMessageID: originalUserMessageID,
                         replyToMessageID: replyToMessageID, requestMessageID: requestMessageID,
                         attachmentBatchID: attachmentBatchID, transcriptOrder: transcriptOrder ?? nextTranscriptOrder(),
                         needsOpenRouterKey: needsOpenRouterKey, isPartialReply: isPartialReply,
-                        wasStopped: wasStopped, sentAt: Date())
+                        wasStopped: wasStopped, sandboxWasOff: sandboxWasOff, sentAt: Date())
     }
 
     func busyOffers(in roomID: UUID) -> [TaskChatBusyOffer] {
@@ -1283,7 +1285,10 @@ final class TaskChats: ObservableObject {
         advance(agents: model.agents) { prompt, session, attachments in
             if session.config.privacy == .thisMac { model.observeMacUIActivity(for: session) }
             let result = model.launchTaskRun(prompt, session: session, attachments: attachments)
-            if case .unavailable = result { model.releaseTaskRunResources(session) }
+            switch result {
+            case .unavailable, .sandboxOff: model.releaseTaskRunResources(session)
+            case .started, .wait: break
+            }
             return result
         }
     }
@@ -1294,7 +1299,8 @@ final class TaskChats: ObservableObject {
         var choosingResponders = Set<UUID>()
         var waitingMembers: [UUID: Set<UUID>] = [:]
         // Replies to new user requests can pass unrelated work. Delegated replies stay ordered per room.
-        for queued in queue {
+        var pending = Array(queue.reversed())
+        while let queued = pending.popLast() {
             var request = queued
             if request.steering != nil { continue }
             guard let room = rooms.first(where: { $0.id == request.taskID }) else {
@@ -1398,13 +1404,13 @@ final class TaskChats: ObservableObject {
                                   transcriptOrder: nextTranscriptOrder())
             running.append(RunningRequest(run: run, request: request))
             session.onTurnEnded = { [weak self] session, success in self?.complete(session, success: success) }
-            session.onStagedAttachments = { [weak self] paths, isLocal, batchIDs in
+            session.onStagedAttachments = { [weak self, roomID = request.taskID] paths, isLocal, batchIDs in
                 // This Mac reads the room's own copies in place, so there is nothing to record: the
                 // source itself is the copy, and recording it as a guest copy would make the next
                 // turn think it had already staged files it cannot name.
                 guard !isLocal else { return }
                 self?.recordStaged(paths, batchIDs: batchIDs, sourceBatchID: source?.batchID,
-                                   destination: destination, in: request.taskID)
+                                   destination: destination, in: roomID)
             }
             // The room's own copies. On This Mac they are handed over in place and never deleted
             // with the turn; on another computer they are staged once and reused by every member on
@@ -1422,6 +1428,26 @@ final class TaskChats: ObservableObject {
                 }
                 releaseStaging(ownedBy: request.id)
                 waiting[room.id] = reason
+            case .sandboxOff:
+                running.removeAll { $0.run.session === session }
+                let note = "\(run.displayName) couldn’t start because the sandbox is off."
+                guard !request.addressed, request.cloneNumber == nil, round.handovers == 0,
+                      let context = routingContext(for: request, in: room, agents: agents, excludingComputer: .sandbox),
+                      let fallback = TaskChatRecovery.handover(for: context, avoiding: nil, requiringAvailable: true),
+                      let replacement = room.members.first(where: { $0.id == fallback.responderID }) else {
+                    skip(request, note: note, sandboxWasOff: true)
+                    continue
+                }
+                releaseStaging(ownedBy: request.id)
+                rounds[request.rootID]?.handovers += 1
+                rounds[request.rootID]?.scheduledReplies[member.id, default: 1] -= 1
+                request.botID = replacement.id
+                request.recovery = Recovery(name: run.displayName, setup: nil, failure: nil)
+                request.assignmentCondition = nil
+                assignResponder(&request)
+                appendLaunchNotice(note + " @\(replacement.handle) is taking over this request.",
+                                   for: request, sandboxWasOff: true)
+                pending.append(request)
             case let .unavailable(message):
                 running.removeAll { $0.run.session === session }
                 skip(request, note: "\(run.displayName) couldn’t start. \(message)",
@@ -1432,7 +1458,7 @@ final class TaskChats: ObservableObject {
     }
 
     private func routingContext(for request: Request, in room: TaskChatRoom,
-                                agents: [AgentSession]) -> TaskChatResponder.Context? {
+                                agents: [AgentSession], excludingComputer: TaskComputerID? = nil) -> TaskChatResponder.Context? {
         guard let round = rounds[request.rootID],
               let index = room.messages.firstIndex(where: { $0.id == request.rootID }) else { return nil }
         let activeMembers = Set(running.map(\.run.member.id))
@@ -1441,6 +1467,7 @@ final class TaskChats: ObservableObject {
         let runs = healthSamples(in: room)
         let candidates: [TaskChatResponder.Candidate] = room.members.compactMap { member in
             guard let bot = agents.first(where: { $0.id == member.id }),
+                  bot.config.taskComputerID != excludingComputer,
                   let authorized = round.routes[member.id], authorized == room.routes[member.id],
                   authorized == Self.routingConfig(bot.config),
                   // A member that already ran this request stopped for a reason of its own.
@@ -1550,18 +1577,24 @@ final class TaskChats: ObservableObject {
         rounds[request.rootID]?.scheduledReplies[botID, default: 0] += 1
     }
 
-    private func skip(_ request: Request, note: String, needsOpenRouterKey: Bool = false) {
+    private func skip(_ request: Request, note: String, needsOpenRouterKey: Bool = false, sandboxWasOff: Bool? = nil) {
         responderSelections.removeValue(forKey: request.id)?.cancel()
         queue.removeAll { $0.id == request.id }
         releaseStaging(ownedBy: request.id)
-        if let index = rooms.firstIndex(where: { $0.id == request.taskID }) {
-            var updated = rooms
-            updated[index].unfinishedRuns = max(0, updated[index].unfinishedRuns - 1)
-            updated[index].messages.append(makeMessage(author: .notice, text: note, requestMessageID: request.rootID,
-                                                        needsOpenRouterKey: needsOpenRouterKey ? true : nil))
-            persistResult(updated)
-        }
+        appendLaunchNotice(note, for: request, needsOpenRouterKey: needsOpenRouterKey,
+                           sandboxWasOff: sandboxWasOff, finishing: true)
         closeRoundIfFinished(request.rootID)
+    }
+
+    private func appendLaunchNotice(_ note: String, for request: Request, needsOpenRouterKey: Bool = false,
+                                    sandboxWasOff: Bool? = nil, finishing: Bool = false) {
+        guard let index = rooms.firstIndex(where: { $0.id == request.taskID }) else { return }
+        var updated = rooms
+        if finishing { updated[index].unfinishedRuns = max(0, updated[index].unfinishedRuns - 1) }
+        updated[index].messages.append(makeMessage(author: .notice, text: note, requestMessageID: request.rootID,
+                                                   needsOpenRouterKey: needsOpenRouterKey ? true : nil,
+                                                   sandboxWasOff: sandboxWasOff))
+        persistResult(updated)
     }
 
     private func complete(_ session: AgentSession, success: Bool) {
@@ -1839,14 +1872,22 @@ final class TaskChats: ObservableObject {
             Other members asked for help. Answer the requests addressed to @\(member.handle) as part of the user's task:
             \(triggers.map { String(reflecting: $0.text) }.joined(separator: "\n"))
             """
-        // A takeover starts the same request again, so say why it moved and what to check first.
-        let takeover = request.recovery.map { recovery in """
+        let takeover = request.recovery.map { recovery in
+            guard let failure = recovery.failure else {
+                return """
 
-            \(String(reflecting: recovery.name)) started this request and stopped before answering:
-            \(String(reflecting: recovery.failure))
-            Take the request over from the beginning. Check anything it left behind before repeating work,
-            and say what you found.
-            """
+                \(String(reflecting: recovery.name)) couldn’t start this request because the sandbox is off.
+                Take over the user’s original request.
+                """
+            }
+            // A member that reached a turn may have left work behind.
+            return """
+
+                \(String(reflecting: recovery.name)) started this request and stopped before answering:
+                \(String(reflecting: failure))
+                Take the request over from the beginning. Check anything it left behind before repeating work,
+                and say what you found.
+                """
         } ?? ""
         let userRequest = if !original.text.isEmpty { original.text }
             else if request.includesAttachments { "Review the attached files." }

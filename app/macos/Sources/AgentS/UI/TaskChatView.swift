@@ -998,6 +998,15 @@ struct TaskChatMessageRow: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(verbatim: message.text).font(.callout).foregroundStyle(.secondary)
                 if message.needsOpenRouterKey == true { OpenRouterKeyRecovery() }
+                if message.sandboxWasOff == true, model.canTurnOnSandbox {
+                    Button(model.hasSavedSandbox ? "Resume sandbox" : "Turn on sandbox", systemImage: "power") {
+                        Task {
+                            guard model.canTurnOnSandbox else { return }
+                            await model.start()
+                        }
+                    }
+                    .controlSize(.small)
+                }
             }
             .padding(.leading, TaskChatMessageLayout.textLeadingInset)
         }

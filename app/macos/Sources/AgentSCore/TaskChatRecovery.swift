@@ -25,9 +25,10 @@ public enum TaskChatRecovery {
     /// Who takes over. A member on another harness or computer comes first, because the same setup
     /// usually stops the same way. Nil means nobody is left to ask.
     public static func handover(for context: TaskChatResponder.Context,
-                                avoiding setup: String?) -> TaskChatResponder.Decision? {
-        let elsewhere = setup == nil ? [] : context.candidates.filter { $0.setup != setup }
-        let candidates = elsewhere.isEmpty ? context.candidates : elsewhere
+                                avoiding setup: String?, requiringAvailable: Bool = false) -> TaskChatResponder.Decision? {
+        let eligible = requiringAvailable ? context.candidates.filter(\.isAvailable) : context.candidates
+        let elsewhere = setup == nil ? [] : eligible.filter { $0.setup != setup }
+        let candidates = elsewhere.isEmpty ? eligible : elsewhere
         guard !candidates.isEmpty else { return nil }
         let narrowed = TaskChatResponder.Context(
             text: context.text, history: context.history, candidates: candidates,

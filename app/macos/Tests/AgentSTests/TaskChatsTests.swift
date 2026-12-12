@@ -207,6 +207,65 @@ struct TaskChatsTests {
         #expect(!FileManager.default.fileExists(atPath: folder.path))
     }
 
+    @Test(arguments: [false, true])
+    func offlineSandboxReassignsAutomaticRequestsButKeepsDirectMentions(addressed: Bool) throws {
+        let id = UUID()
+        let sandbox = AgentConfig(name: "Sandbox specialist", privacy: .localVM, harness: .deepSeek,
+                                  provider: .openRouter, ollamaModel: "", openRouterModel: "")
+        let sameComputer = AgentConfig(name: "Sandbox peer", privacy: .localVM, harness: .codex,
+                                       provider: .codexAccount, ollamaModel: "", openRouterModel: "")
+        let files = try makeFixture([id], peers: [sameComputer, agent], primary: sandbox)
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+        let text = addressed ? "@sandbox-specialist Review the notes" : "Sandbox specialist, review the notes"
+        try #require(chats.send(text, to: id))
+        let request = try #require(chats.rooms.first?.messages.first)
+        var attempted: [UUID] = []
+        var fallbackPrompt: String?
+        chats.advance(agents: [sandbox, sameComputer, agent].map { AgentSession(config: $0) }) { prompt, session, _ in
+            attempted.append(session.modelCredentialID)
+            if session.config.usesLocalComputer { return .sandboxOff }
+            fallbackPrompt = prompt
+            return .started
+        }
+
+        #expect(attempted == (addressed ? [sandbox.id] : [sandbox.id, agent.id]))
+        #expect(chats.active(for: id)?.member.id == (addressed ? nil : agent.id))
+        #expect(chats.replyQueue(in: id, excluding: []).count == 0)
+        let notice = try #require(chats.rooms.first?.messages.last)
+        #expect(notice.requestMessageID == request.id)
+        #expect(notice.sandboxWasOff == true)
+        #expect(notice.text.contains("@test-agent is taking over") == !addressed)
+        #expect(notice.numbered(10).sandboxWasOff == true)
+        let reloaded = TaskChats(files: files).rooms.first?.messages.first { $0.id == notice.id }
+        #expect(reloaded?.sandboxWasOff == true)
+        if !addressed {
+            #expect(fallbackPrompt?.contains(text) == true)
+            #expect(fallbackPrompt?.contains("couldn’t start this request because the sandbox is off") == true)
+        }
+    }
+
+    @Test func offlineSandboxWithOnlySandboxMembersOffersPowerWithoutRetrying() throws {
+        let id = UUID()
+        let first = AgentConfig(name: "First sandbox", privacy: .localVM, harness: .deepSeek,
+                                provider: .openRouter, ollamaModel: "", openRouterModel: "")
+        let second = AgentConfig(name: "Second sandbox", privacy: .localVM, harness: .codex,
+                                 provider: .codexAccount, ollamaModel: "", openRouterModel: "")
+        let files = try makeFixture([id], peers: [second], primary: first)
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+        try #require(chats.send("First sandbox, review the notes", to: id))
+        var attempted: [UUID] = []
+        chats.advance(agents: [first, second].map { AgentSession(config: $0) }) { _, session, _ in
+            attempted.append(session.modelCredentialID)
+            return .sandboxOff
+        }
+
+        #expect(attempted == [first.id])
+        #expect(chats.rooms.first?.messages.last?.sandboxWasOff == true)
+        #expect(chats.replyQueue(in: id, excluding: []).count == 0)
+    }
+
     @Test func aMemberThatStopsHandsTheRequestToAnotherMember() throws {
         let id = UUID()
         // A different harness, so the group does not repeat the stop on the same setup.

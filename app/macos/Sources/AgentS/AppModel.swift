@@ -1379,6 +1379,17 @@ final class AppModel: ObservableObject {
         Task { await start() }
     }
 
+    var canTurnOnSandbox: Bool {
+        switch phase {
+        case .stopped, .failed:
+            return vm.machine == nil && !isSavingSandbox && sandboxStartup == nil
+                && !needsFirstAgentSetup && !needsFirstAgentPreparation
+                && files.isPrepared && !GuestFiles.legacyAppRunning
+        default:
+            return false
+        }
+    }
+
     func start(restoreSavedState: Bool = true) async {
         guard !isSavingSandbox, sandboxStartup == nil, vm.state != .stopping else { return }
         if case .preparing = phase { return }
@@ -2889,6 +2900,7 @@ final class AppModel: ObservableObject {
            !turn.cleanupUnconfirmed || turn.verifyingCleanup {
             return .wait("Waiting for this agent’s previous sandbox turn to finish.")
         }
+        if config.usesLocalComputer, canTurnOnSandbox { return .sandboxOff }
         if let blocker = computerChatBlocker(for: session) { return .unavailable(blocker) }
         if config.provider.usesAccount, accountStatus(for: config).needsVerification {
             let account = AccountRoute(config)

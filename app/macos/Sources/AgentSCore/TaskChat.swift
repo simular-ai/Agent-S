@@ -28,6 +28,7 @@ public struct TaskChatMessage: Identifiable, Equatable, Codable, Sendable {
     public let text: String
     public let sentAt: Date?
     public let needsOpenRouterKey: Bool?
+    public let sandboxWasOff: Bool?
     public let isPartialReply: Bool?
     public let wasStopped: Bool?
     /// Whether this user message was delivered into an active turn.
@@ -60,12 +61,13 @@ public struct TaskChatMessage: Identifiable, Equatable, Codable, Sendable {
                 replyToMessageID: UUID? = nil, requestMessageID: UUID? = nil, attachmentBatchID: UUID? = nil,
                 attachmentSourceMessageID: UUID? = nil, transcriptOrder: Int? = nil,
                 needsOpenRouterKey: Bool? = nil, isPartialReply: Bool? = nil, isSteering: Bool? = nil,
-                wasStopped: Bool? = nil, sentAt: Date? = nil) {
+                wasStopped: Bool? = nil, sandboxWasOff: Bool? = nil, sentAt: Date? = nil) {
         self.id = id
         self.author = author
         self.text = text
         self.sentAt = sentAt
         self.needsOpenRouterKey = needsOpenRouterKey
+        self.sandboxWasOff = sandboxWasOff
         self.isPartialReply = isPartialReply
         self.wasStopped = wasStopped
         self.isSteering = isSteering
@@ -88,7 +90,7 @@ public struct TaskChatMessage: Identifiable, Equatable, Codable, Sendable {
                         attachmentBatchID: attachmentBatchID,
                         attachmentSourceMessageID: attachmentSourceMessageID, transcriptOrder: order,
                         needsOpenRouterKey: needsOpenRouterKey, isPartialReply: isPartialReply,
-                        isSteering: isSteering, wasStopped: wasStopped, sentAt: sentAt)
+                        isSteering: isSteering, wasStopped: wasStopped, sandboxWasOff: sandboxWasOff, sentAt: sentAt)
     }
 
     /// Number messages in the order the transcript already stores them. Their visible order is what
