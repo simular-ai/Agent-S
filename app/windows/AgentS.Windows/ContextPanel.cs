@@ -112,7 +112,7 @@ public sealed partial class MainWindow
         if (selectingSidebarTab) return;
         var tab = (ToggleButton)sender;
         SelectSidebarTab(tab);
-        if (tab == ComputerTab) _ = UpdateScreen();
+        if (tab == ComputerTab && shownRoom is null) _ = UpdateScreen();
         if (tab == FilesTab) _ = ReloadSandboxFiles();
     }
 
@@ -128,18 +128,34 @@ public sealed partial class MainWindow
         FilesTab.IsChecked = tab == FilesTab;
         TasksTab.IsChecked = tab == TasksTab;
         MemoryTab.IsChecked = tab == MemoryTab;
+        GroupContextTab.IsChecked = tab == GroupContextTab;
+        GroupActionsTab.IsChecked = tab == GroupActionsTab;
         selectingSidebarTab = false;
-        PanelScroll.Visibility = tab == ComputerTab ? Visibility.Visible : Visibility.Collapsed;
-        SandboxFilesPanel.Visibility = tab == FilesTab ? Visibility.Visible : Visibility.Collapsed;
-        TasksScroll.Visibility = tab == TasksTab ? Visibility.Visible : Visibility.Collapsed;
-        MemoryScroll.Visibility = tab == MemoryTab ? Visibility.Visible : Visibility.Collapsed;
+        bool group = shownRoom is not null;
+        PanelScroll.Visibility = !group && tab == ComputerTab ? Visibility.Visible : Visibility.Collapsed;
+        SandboxFilesPanel.Visibility = !group && tab == FilesTab ? Visibility.Visible : Visibility.Collapsed;
+        TasksScroll.Visibility = !group && tab == TasksTab ? Visibility.Visible : Visibility.Collapsed;
+        MemoryScroll.Visibility = !group && tab == MemoryTab ? Visibility.Visible : Visibility.Collapsed;
+        GroupSidebarScroll.Visibility = group ? Visibility.Visible : Visibility.Collapsed;
+        if (shownRoom is { } room)
+        {
+            groupSidebarTabs[room] = tab;
+            RenderGroupSidebar();
+        }
         if (tab != ComputerTab && (takeOver is not null || takeOverStarting)) EndTakeOver();
     }
 
     private void UpdateContext()
     {
+        bool group = shownRoom is not null;
+        GroupContextTab.Visibility = GroupActionsTab.Visibility = group ? Visibility.Visible : Visibility.Collapsed;
         var owner = selected;
-        TasksTab.IsEnabled = MemoryTab.IsEnabled = owner is not null;
+        TasksTab.IsEnabled = MemoryTab.IsEnabled = owner is not null || group;
+        if (group)
+        {
+            FilesTab.Visibility = Visibility.Collapsed;
+            return;
+        }
         var showFiles = IsPrivate && PrivateComputer.UsesWsl;
         FilesTab.Visibility = showFiles ? Visibility.Visible : Visibility.Collapsed;
         if (!showFiles && FilesTab.IsChecked == true) SelectSidebarTab(ComputerTab);

@@ -7,10 +7,12 @@ param(
     [ValidateSet("Claude", "Codex")][string]$WeeklyUsageHarness,
     [switch]$CheckGroupChats,
     [string]$GroupLocalModel,
+    [ValidateSet('DeepSeek', 'Codex')][string]$GroupHarness = 'DeepSeek',
     [switch]$GroupFollowUp,
     [string]$SteeringModel,
     [ValidateSet('Codex', 'DeepSeek')][string]$SteeringHarness = 'Codex',
-    [switch]$CheckGitHubContext
+    [switch]$CheckGitHubContext,
+    [switch]$CheckGroupAttachments
 )
 
 # Run with Windows PowerShell -STA on a fresh Windows CI desktop. No API key or tasks.
@@ -57,6 +59,18 @@ function Find-NamedOption([string]$name) {
         Start-Sleep -Milliseconds 100
     }
     return $null
+}
+function Select-ChatRow($element) {
+    $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+    while ($null -ne $element) {
+        $pattern = $null
+        if ($element.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) {
+            $pattern.Select()
+            return
+        }
+        $element = $walker.GetParent($element)
+    }
+    throw 'Chat row has no selection pattern.'
 }
 function Check-ProviderPicker([string]$target, $harness, $provider) {
     Assert-State (Reveal-Control $harness) "$target has a reachable harness selector"
@@ -205,7 +219,7 @@ try {
         Set-Content -Path (Join-Path $env:AGENT_S_DATA_DIR "conversations.json") -Value (ConvertTo-Json -InputObject $seed -Depth 4 -Compress) -Encoding ascii
     }
     if ($CheckGroupChats) {
-        $beta = if ($GroupLocalModel) { @{Name="Beta"; Target="ThisPc"; Harness="DeepSeek"; Provider="Ollama"; ModelId=$GroupLocalModel} }
+        $beta = if ($GroupLocalModel) { @{Name="Beta"; Target="ThisPc"; Harness=$GroupHarness; Provider="Ollama"; ModelId=$GroupLocalModel} }
                 else { @{Name="Beta"; Target="Sai"; ComputerId="missing-test-computer-b"} }
         $beta.Id = 'c807efe47e564ab39aa82bf7237b2522'
         $agents = @(@{Id="d887fe308b8347c9a05911dbf9cec99b"; Name="Idle fixture"; Target="ThisPc"; Provider="Ollama"},
@@ -321,12 +335,11 @@ try {
     if ($CheckGroupChats) {
         $store = Join-Path $env:AGENT_S_DATA_DIR 'groups.json'
         $savedRoom = Test-Path $store
-        (Find-Element 'GroupChatsButton' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
         if ($savedRoom) {
-            (Find-NamedOption 'Routing smoke room').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            Select-ChatRow (Find-Element 'GroupChatRow' -Visible)
         }
         else {
-            (Find-NamedOption ("New group chat" + [char]0x2026)).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            (Find-Element 'GroupChatsButton' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
             (Find-Element 'GroupName' -Visible).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Routing smoke room')
             foreach ($name in 'Alpha', 'Beta') {
                 $nameCondition = New-Object System.Windows.Automation.PropertyCondition(
@@ -340,18 +353,29 @@ try {
             }
             (Find-NamedOption 'Create').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
         }
-        $desktop = [System.Windows.Automation.AutomationElement]::RootElement
-        $roomCondition = New-Object System.Windows.Automation.PropertyCondition(
-            [System.Windows.Automation.AutomationElement]::NameProperty, 'Routing smoke room')
-        $room = $null
-        for ($attempt = 0; $attempt -lt 60; $attempt++) {
-            $room = $desktop.FindFirst([System.Windows.Automation.TreeScope]::Children, $roomCondition)
-            if ($null -ne $room -and $room.Current.ProcessId -eq $process.Id) { break }
-            Start-Sleep -Milliseconds 100
-        }
-        Assert-State ($null -ne $room -and $room.Current.ProcessId -eq $process.Id) 'Group opens in a native Windows chat'
-        $main = $root
-        $root = $room
+        $groupRow = Find-Element 'GroupChatRow' -Visible
+        Assert-State ($groupRow.Current.Name -eq 'Routing smoke room') 'Saved group appears as a sidebar row'
+        $firstDm = Find-NamedOption "Idle fixture"
+        Assert-State ($null -ne $firstDm -and $groupRow.Current.BoundingRectangle.Bottom -lt $firstDm.Current.BoundingRectangle.Top) "Group chats appear above individual chats in the sidebar"
+        $groupComposer = Find-Element 'Composer' -Visible
+        $groupSend = Find-Element 'SendButton' -Visible
+        Assert-State (-not $groupSend.Current.IsEnabled) 'The group Send button stays disabled for an empty draft'
+        if ($CheckClipboard) { Check-ComposerClipboard $groupComposer }
+        $groupEditor = $groupComposer.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        $groupEditor.SetValue('Unsent group draft')
+        Select-ChatRow (Find-NamedOption 'Idle fixture')
+        $dmComposer = Find-Element 'Composer' -Visible
+        $dmSend = Find-Element 'SendButton' -Visible
+        Assert-State ((($groupComposer.GetRuntimeId() -join ',') -eq ($dmComposer.GetRuntimeId() -join ',')) -and
+                      (($groupSend.GetRuntimeId() -join ',') -eq ($dmSend.GetRuntimeId() -join ','))) 'Group chats and DMs share the same composer and Send button'
+        $dmEditor = $dmComposer.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        $dmEditor.SetValue('Unsent individual draft')
+        Select-ChatRow (Find-Element 'GroupChatRow' -Visible)
+        Assert-State ($groupEditor.Current.Value -eq 'Unsent group draft') 'Group opens inside the main window and keeps its own draft'
+        Select-ChatRow (Find-NamedOption 'Idle fixture')
+        $dmEditor = (Find-Element 'Composer' -Visible).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        Assert-State ($dmEditor.Current.Value -eq 'Unsent individual draft') 'Switching back restores the individual chat draft'
+        Select-ChatRow (Find-Element 'GroupChatRow' -Visible)
         $marker = if ($GroupFollowUp) { 'GROUP-FOLLOWUP' } else { 'GROUP-OK' }
         $code = if ($GroupFollowUp) { 'Reply with GROUP-FOLLOWUP. Use no tools.' }
                 elseif ($GroupLocalModel) { '@beta Reply with GROUP-OK. Use no tools.' }
@@ -362,13 +386,37 @@ try {
             Assert-State ($savedRoom -and $GroupLocalModel) 'The follow-up test reopens a room with a local model'
             $before = @(Get-Content -Raw $store | ConvertFrom-Json)[0]
             $previousRequestCount = @($before.Requests).Count
-            $previousSession = ($before.Members | Where-Object { $_.Session.Name -eq 'Beta' }).Session.HarnessSessions.DeepSeek
+            $previousSession = ($before.Members | Where-Object { $_.Session.Name -eq 'Beta' }).Session.HarnessSessions.$GroupHarness
             Assert-State (-not [string]::IsNullOrWhiteSpace($previousSession)) 'The first reply saved a group session'
             (Find-NamedOption 'Reply').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
         }
         if (!$savedRoom -or $GroupFollowUp) {
-            (Find-Element 'GroupComposer' -Visible).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($code)
-            (Find-Element 'SendGroupMessage' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            if ($CheckGroupAttachments) {
+                Assert-State ($null -ne (Find-Element 'AttachButton' -Visible)) 'The group composer exposes the same attachment button'
+                $attachment = Join-Path $EvidenceDirectory 'group-note.txt'
+                Set-Content -LiteralPath $attachment -Value 'Group attachment smoke fixture' -Encoding ascii
+                $original = [System.Windows.Forms.Clipboard]::GetDataObject()
+                try {
+                    $paths = New-Object System.Collections.Specialized.StringCollection
+                    $null = $paths.Add($attachment)
+                    [System.Windows.Forms.Clipboard]::SetFileDropList($paths)
+                    $groupComposer.SetFocus()
+                    [System.Windows.Forms.SendKeys]::SendWait('^v')
+                    Assert-State ($null -ne (Find-NamedOption 'Remove group-note.txt')) 'Pasting a file adds a group attachment chip'
+                }
+                finally {
+                    if ($null -eq $original) { [System.Windows.Forms.Clipboard]::Clear() }
+                    else { [System.Windows.Forms.Clipboard]::SetDataObject($original, $true) }
+                }
+            }
+            $groupEditor.SetValue($code)
+            $groupComposer.SetFocus()
+            Assert-State $groupComposer.Current.HasKeyboardFocus 'The group composer has keyboard focus before sending'
+            [System.Windows.Forms.SendKeys]::SendWait('+{ENTER}')
+            for ($attempt = 0; $attempt -lt 20 -and $groupEditor.Current.Value -notmatch "[`r`n]"; $attempt++) { Start-Sleep -Milliseconds 50 }
+            Assert-State ($groupEditor.Current.Value -match "[`r`n]") 'Shift+Enter inserts a new line in the group composer'
+            $groupEditor.SetValue($code)
+            [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
         }
         Assert-State ($null -ne (Find-NamedOption $code)) 'Group transcript shows the request'
         if ($GroupLocalModel) {
@@ -386,24 +434,45 @@ try {
             Start-Sleep -Milliseconds 200
         } while ([DateTime]::UtcNow -lt $deadline)
         $request = @($saved.Requests)[-1]
+        if ($CheckGroupAttachments) {
+            Assert-State ($request.AttachmentNames.Count -eq 1 -and $request.AttachmentNames[0] -eq 'group-note.txt') 'The group transcript persists the attachment filename'
+            Assert-State ($null -ne (Find-NamedOption 'group-note.txt')) 'The sent group message displays the attachment'
+        }
         $betaId = ($saved.Members | Where-Object { $_.Session.Name -eq 'Beta' }).Session.Id
         Assert-State (@($request.Replies).Count -eq 1 -and $request.Replies[0].MemberId -eq $betaId) 'Saved room keeps the exact recipient'
         if ($GroupLocalModel) {
-            Assert-State (@($saved.Requests).Count -gt $previousRequestCount -and $request.Replies[0].State -eq 2) 'The named group member completes the new local DeepSeek turn'
+            Assert-State (@($saved.Requests).Count -gt $previousRequestCount -and $request.Replies[0].State -eq 2) 'The named group member completes the new local harness turn'
             $reply = @($request.Replies[0].Entries | Where-Object { $_.Role -eq 'Agent' -and $_.Text })
             Assert-State ($reply.Count -gt 0 -and ($GroupFollowUp -or ($reply.Text -match $marker))) 'The actual local reply is saved in the group transcript'
         }
         if ($GroupFollowUp) {
-            $resumedSession = ($saved.Members | Where-Object { $_.Session.Name -eq 'Beta' }).Session.HarnessSessions.DeepSeek
+            $resumedSession = ($saved.Members | Where-Object { $_.Session.Name -eq 'Beta' }).Session.HarnessSessions.$GroupHarness
             Assert-State ($resumedSession -eq $previousSession -and $request.Quote -match 'GROUP-OK') 'A quoted follow-up keeps the room session and original reply'
         }
+        (Find-Element 'GroupPanelToggle' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Assert-State ($null -ne (Find-NamedOption 'Group computers')) 'Group header opens the right computer sidebar'
+        (Find-Element 'GroupActionsTab' -Visible).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+        Assert-State ($null -ne (Find-NamedOption 'Action items (0)')) 'Group action items are scoped to the selected room'
+        (Find-Element 'GroupContextTab' -Visible).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+        Assert-State ($null -ne (Find-NamedOption 'GitHub context')) 'The group Context tab exposes GitHub'
+        (Find-Element 'MemoryTab' -Visible).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+        Assert-State ($null -ne (Find-NamedOption 'Assignment memory')) 'Group Memory shows assignment rules'
         (Find-Element 'GroupTasksButton' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
         $taskLabel = if ($GroupFollowUp) { 'Reply with GROUP-FOLLOWUP. (1/1)' } elseif ($GroupLocalModel) { '@beta Reply with GROUP-OK. (1/1)' } else { '@beta route this synthetic request (0/1)' }
         $task = Find-NamedOption $taskLabel
         Assert-State ($null -ne $task) 'Group Tasks lists the saved request and reply progress'
         $task.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-        $room.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
-        $root = $main
+        if ($GroupLocalModel) {
+            (Find-NamedOption 'Remember assignment').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+            (Find-Element 'RememberGroupMember-beta' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            (Find-Element 'MemoryTab' -Visible).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+            Assert-State ($null -ne (Find-NamedOption 'Assign to Beta (@beta)')) 'A completed task can save an assignment rule'
+            (Find-Element 'GroupTasksButton' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        }
+        Select-ChatRow (Find-NamedOption 'Idle fixture')
+        Select-ChatRow (Find-Element 'GroupChatRow' -Visible)
+        Assert-State ($null -ne (Find-NamedOption 'Group tasks')) 'Switching back restores the group sidebar tab'
+        (Find-Element 'CloseSidebarButton' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
         Complete-Smoke
         return
     }

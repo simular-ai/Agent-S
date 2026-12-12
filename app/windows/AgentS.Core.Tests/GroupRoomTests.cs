@@ -36,7 +36,14 @@ internal static class GroupRoomTests
         check(prompt.Contains("Original quote") && prompt.Contains("Relevant room reply") &&
               !prompt.Contains("Individual only") && !prompt.Contains("Newer question"),
             "The request sees its quote and earlier room context without later or individual messages");
+        room.Assignments.Add(new("Newer question", b.Id));
+        check(room.Recipients(" newer QUESTION ", null).Single() == b &&
+            room.Recipients("Newer question", a.Id).Single() == a,
+            "Remembered assignments match repeated requests and yield to a quoted member");
         var restored = JsonSerializer.Deserialize<GroupRoom>(JsonSerializer.Serialize(room))!;
+        check(restored.Recipients("Newer question", null).Single().Id == b.Id, "Group assignment memory survives reload");
+        b.Active = false;
+        check(room.Recipients("Newer question", null).Single() == a, "Saved rules fall back when the assigned member becomes inactive");
         check(restored.Requests[0].Replies[0].Entries[0].Text == "Relevant room reply" &&
               restored.Requests[1].Replies.Count == 2 && restored.Requests[1].Replies.All(reply => reply.State == GroupReplyState.Queued),
             "Room transcript order, reply targets and queued work survive reload");

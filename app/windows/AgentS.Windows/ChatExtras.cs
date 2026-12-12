@@ -207,7 +207,9 @@ public sealed partial class MainWindow
             else if (agent.Target is ConversationTarget.ThisPc or ConversationTarget.Box && agent.Provider == ModelProvider.OpenRouter && Secrets.ReadOpenRouter() is null)
                 banner = ("Add your OpenRouter key to chat.", "Settings");
         }
-        SendButton.IsEnabled = !busy && storageReady && selected is not null && HasDraft && account is not { SignedIn: false };
+        SendButton.IsEnabled = !busy && HasDraft && (shownRoom is { } room
+            ? groupStorageReady && room.Members.Any(member => member.Active)
+            : storageReady && selected is not null && account is not { SignedIn: false });
         StatusBanner.Visibility = banner is null ? Visibility.Collapsed : Visibility.Visible;
         if (banner is not { } shown) return;
         StatusBannerText.Text = shown.Text;
