@@ -41,6 +41,57 @@ struct ChatMarkdownLayoutTests {
         #expect(restoredHeight == wideHeight)
     }
 
+    @Test func tablesStackIndependentlyAndReturnToColumnsWhenResized() throws {
+        // This path fits at 520 pt in the body font and needs more room in the code font.
+        let path = "src/" + String(repeating: "iiii/", count: 12) + "File"
+        let markdown = """
+            Table examples
+
+            | Item | Count |
+            | --- | --- |
+            | Notes | 3 |
+
+            | Worktree | Branch | Commits | Changes |
+            | --- | --- | --- | --- |
+            | Review | [feature/tables](https://example.com/change) | 2 | `\(path)` |
+
+            Follow-up text
+            """
+        let host = NSHostingView(rootView: Fixture(markdown: markdown, width: 520, otherWidth: 820))
+        let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 520, height: 500),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+
+        for (width, otherWidth, stacked): (CGFloat, CGFloat, Bool) in [
+            (520, 820, true), (820, 520, false), (520, 820, true)
+        ] {
+            host.rootView = Fixture(markdown: markdown, width: width, otherWidth: otherWidth)
+            let size = host.fittingSize
+            window.setContentSize(size)
+            host.layoutSubtreeIfNeeded()
+
+            let text = try #require(textViews(in: host).first { view in
+                !view.isHiddenOrHasHiddenAncestor && view.string.hasPrefix("Table examples")
+                    && abs(view.frame.width - width) < 1
+            })
+            #expect(text.string.contains("Item\tCount"))
+            #expect(text.string.contains(stacked ? "Changes: \(path)" : "Worktree\tBranch\tCommits\tChanges"))
+            #expect(text.string.contains("Worktree\tBranch") != stacked)
+            #expect(text.string.hasSuffix("Follow-up text"))
+
+            let storage = try #require(text.textContentStorage?.textStorage)
+            let branchRange = (text.string as NSString).range(of: "feature/tables")
+            let pathRange = (text.string as NSString).range(of: path)
+            try #require(branchRange.location != NSNotFound && pathRange.location != NSNotFound)
+            let link = storage.attribute(.link, at: branchRange.location, effectiveRange: nil) as? URL
+            #expect(link?.absoluteString == "https://example.com/change")
+            let code = storage.attribute(.font, at: pathRange.location, effectiveRange: nil) as? NSFont
+            #expect(code == .monospacedSystemFont(ofSize: 12, weight: .regular))
+            #expect(abs(text.intrinsicContentSize.height - (size.height - Fixture.nextRowHeight)) <= 1)
+        }
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] != "true",
                    "Dragging an offscreen NSSplitView needs a window server to lay out text. See PR #473."))
     func resizingSplitViewKeepsTheFollowingMessageCloseToTheCodeBlock() async throws {

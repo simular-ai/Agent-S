@@ -85,15 +85,17 @@ struct ChatMarkdown: View {
 
     private func formattedReply(_ content: PreparedContent) -> some View {
         let codeBlocks = content.codeBlocks
-        let reply = MarkdownSelectableText(content.markdown, theme: Self.theme)
-            .markdownImagePolicy(.bundleOnly)
-
         return VStack(alignment: .leading, spacing: 4) {
             ReplyLayout(content: content) {
-                reply.hidden()
+                if content.hasTables {
+                    TableReplyMeasurement(content: content).hidden()
+                } else {
+                    Self.selectableReply(content.markdown).hidden()
+                }
 
                 GeometryReader { geometry in
-                    reply.frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
+                    Self.selectableReply(content.markdown(fitting: geometry.size.width))
+                        .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
                 }
             }
 
@@ -118,6 +120,10 @@ struct ChatMarkdown: View {
                 .foregroundStyle(.secondary)
             }
         }
+    }
+
+    private static func selectableReply(_ markdown: MarkdownContent) -> some View {
+        MarkdownSelectableText(markdown, theme: theme).markdownImagePolicy(.bundleOnly)
     }
 
     /// SwiftMarkdownView omits raw HTML nodes, which can include reply text in a block.
@@ -152,6 +158,8 @@ struct ChatMarkdown: View {
         let fallback: AttributedString?
         let markdown: MarkdownContent
         let codeBlocks: [(language: String?, code: String)]
+        let hasTables: Bool
+        private var tableWidths: [CGFloat] = []
         // A reply can be shown at different widths in the transcript and the task sidebar.
         var heights: [(width: CGFloat, height: CGFloat)] = []
 
@@ -160,6 +168,54 @@ struct ChatMarkdown: View {
             self.fallback = fallback
             markdown = MarkdownContent(blocks: blocks)
             codeBlocks = blocks.flatMap(\.codeBlocks)
+            hasTables = blocks.contains(where: \.containsChatTable)
+        }
+
+        func markdown(fitting width: CGFloat) -> MarkdownContent {
+            guard hasTables else { return markdown }
+
+            var tableIndex = 0
+            let blocks = markdown.blocks.flatMap { block in
+                block.replacingChatTables { table, indent in
+                    let index = tableIndex
+                    tableIndex += 1
+                    if index == tableWidths.count {
+                        tableWidths.append(table.minimumChatWidth(theme: ChatMarkdown.theme)
+                            + CGFloat(indent) * ChatMarkdown.theme.indentStep)
+                    }
+                    return width >= tableWidths[index] ? [.table(table)] : table.stackedChatRows
+                }
+            }
+            return MarkdownContent(blocks: blocks)
+        }
+    }
+
+    // Measure the representation for each proposed width while keeping the visible text view
+    // on the actual width assigned by ReplyLayout.
+    private struct TableReplyMeasurement: NSViewRepresentable {
+        let content: PreparedContent
+
+        struct Reply: View {
+            let markdown: MarkdownContent
+            let width: CGFloat?
+
+            var body: some View {
+                ChatMarkdown.selectableReply(markdown).frame(width: width, alignment: .topLeading)
+            }
+        }
+
+        func makeNSView(context: Context) -> NSHostingView<Reply> {
+            NSHostingView(rootView: Reply(markdown: content.markdown(fitting: 0), width: nil))
+        }
+
+        func updateNSView(_ view: NSHostingView<Reply>, context: Context) {
+            view.rootView = Reply(markdown: content.markdown(fitting: 0), width: nil)
+        }
+
+        func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSHostingView<Reply>, context: Context) -> CGSize? {
+            guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
+            nsView.rootView = Reply(markdown: content.markdown(fitting: width), width: width)
+            return nsView.fittingSize
         }
     }
 
@@ -244,6 +300,41 @@ private extension MarkdownBlock {
         }
     }
 
+    var containsChatTable: Bool {
+        switch self {
+        case .table:
+            return true
+        case let .aside(_, blocks):
+            return blocks.contains(where: \.containsChatTable)
+        case let .unorderedList(items), let .orderedList(_, items):
+            return items.contains { $0.blocks.contains(where: \.containsChatTable) }
+        default:
+            return false
+        }
+    }
+
+    func replacingChatTables(indent: Int = 0, _ replace: (TableData, Int) -> [Self]) -> [Self] {
+        func replaceInItems(_ items: [ListItem]) -> [ListItem] {
+            items.map { item in
+                ListItem(blocks: item.blocks.flatMap { $0.replacingChatTables(indent: indent + 1, replace) },
+                         isChecked: item.isChecked)
+            }
+        }
+
+        switch self {
+        case let .table(table):
+            return replace(table, indent)
+        case let .aside(kind, blocks):
+            return [.aside(kind: kind, content: blocks.flatMap { $0.replacingChatTables(indent: indent + 1, replace) })]
+        case let .unorderedList(items):
+            return [.unorderedList(replaceInItems(items))]
+        case let .orderedList(start, items):
+            return [.orderedList(start: start, items: replaceInItems(items))]
+        default:
+            return [self]
+        }
+    }
+
     var codeBlocks: [(language: String?, code: String)] {
         switch self {
         case let .codeBlock(language, code):
@@ -258,7 +349,99 @@ private extension MarkdownBlock {
     }
 }
 
+private extension TableData {
+    func minimumChatWidth(theme: MarkdownTextTheme) -> CGFloat {
+        let rows = [headerRow] + bodyRows
+        let columnCount = rows.map(\.cells.count).max() ?? 0
+        let padding: CGFloat = 18 // SwiftMarkdownView's gap after each tab-stop column.
+        var tabWidths = Array(repeating: CGFloat.zero, count: columnCount)
+        var renderedWidths = tabWidths
+
+        for (rowIndex, row) in rows.enumerated() {
+            let font = theme.bodyFont(bold: rowIndex == 0)
+            for (column, cell) in row.cells.enumerated() {
+                let rendered = NSMutableAttributedString()
+                for inline in cell {
+                    inline.appendTableMeasurement(to: rendered, font: font, theme: theme)
+                }
+                // A literal tab would be interpreted as a column separator by the grid.
+                if rendered.string.contains("\t") { return .infinity }
+                // The dependency sizes its tab stops with plain text even for styled runs.
+                tabWidths[column] = max(tabWidths[column],
+                    (rendered.string as NSString).size(withAttributes: [.font: font]).width)
+                renderedWidths[column] = max(renderedWidths[column], rendered.size().width)
+            }
+        }
+
+        // A cell that crosses the next tab stop can skip a column at any viewport width.
+        if zip(renderedWidths.dropLast(), tabWidths).contains(where: { $0 > $1 + padding }) {
+            return .infinity
+        }
+        return zip(renderedWidths, tabWidths).reduce(0) { $0 + max($1.0, $1.1) + padding }.rounded(.up)
+    }
+
+    var stackedChatRows: [MarkdownBlock] {
+        let headers = headerRow.cells
+        if bodyRows.isEmpty {
+            let labels = headers.filter { !$0.isEmpty }
+            return labels.isEmpty ? [] : [.paragraph(labels.enumerated().flatMap { index, label in
+                (index == 0 ? [] : [.hardBreak]) + [.strong(label)]
+            })]
+        }
+
+        return bodyRows.map { row in
+            var lines: [MarkdownInline] = []
+            for column in 0..<max(headers.count, row.cells.count) {
+                let header = column < headers.count ? headers[column] : []
+                let value = column < row.cells.count ? row.cells[column] : []
+                guard !header.isEmpty || !value.isEmpty else { continue }
+                if !lines.isEmpty { lines.append(.hardBreak) }
+                if !header.isEmpty {
+                    lines.append(.strong(header))
+                    if !value.isEmpty { lines.append(.text(": ")) }
+                }
+                lines += column == 0 ? [.strong(value)] : value
+            }
+            return .paragraph(lines)
+        }
+    }
+}
+
 private extension MarkdownInline {
+    func appendTableMeasurement(to output: NSMutableAttributedString, font: NSFont, theme: MarkdownTextTheme) {
+        let text: String
+        var renderedFont = font
+        switch self {
+        case let .text(value):
+            text = value
+        case let .code(code):
+            text = code
+            renderedFont = theme.codeFont
+        case let .inlineMath(latex):
+            text = "$\(latex)$"
+            renderedFont = theme.codeFont
+        case .softBreak, .hardBreak:
+            text = " "
+        case let .emphasis(children):
+            let italic = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
+            for child in children { child.appendTableMeasurement(to: output, font: italic, theme: theme) }
+            return
+        case let .strong(children):
+            let bold = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
+            for child in children { child.appendTableMeasurement(to: output, font: bold, theme: theme) }
+            return
+        case let .strikethrough(children), let .link(_, _, children):
+            for child in children { child.appendTableMeasurement(to: output, font: font, theme: theme) }
+            return
+        case let .image(_, alt, _):
+            text = alt
+        }
+        output.append(NSAttributedString(
+            string: text.replacingOccurrences(of: "\n", with: " "),
+            attributes: [.font: renderedFont]
+        ))
+    }
+
     /// `linkifying` is false for the text inside a markdown link: the link already has its own
     /// destination, and a bare address shown as its label must not replace it.
     func forChat(mentionRanges: ((String) -> [Range<String.Index>])?, linkifying: Bool = true) -> [Self] {
