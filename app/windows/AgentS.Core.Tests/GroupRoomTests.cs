@@ -47,5 +47,13 @@ internal static class GroupRoomTests
         check(restored.Requests[0].Replies[0].Entries[0].Text == "Relevant room reply" &&
               restored.Requests[1].Replies.Count == 2 && restored.Requests[1].Replies.All(reply => reply.State == GroupReplyState.Queued),
             "Room transcript order, reply targets and queued work survive reload");
+
+        var revisionRoom = new GroupRoom { Name = "Revision" };
+        revisionRoom.Members.Add(GroupMember.From(first, revisionRoom.Members));
+        long before = revisionRoom.Revision;
+        revisionRoom.AddRequest("A new request");
+        check(revisionRoom.Revision > before &&
+              JsonSerializer.Deserialize<GroupRoom>(JsonSerializer.Serialize(revisionRoom))!.Revision == 0,
+            "A transcript change bumps the room revision, which is not saved");
     }
 }

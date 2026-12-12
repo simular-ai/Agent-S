@@ -11,6 +11,12 @@ public sealed class GroupRoom
     public List<GroupRequest> Requests { get; init; } = [];
     public List<GroupAssignment> Assignments { get; init; } = [];
 
+    /// <summary>Changes when the room's transcript changes; lets the sidebar reuse a rendered room.</summary>
+    [JsonIgnore] public long Revision { get; private set; }
+
+    /// <summary>Marks the room's cached transcript stale after a message, reply or member change.</summary>
+    public void Touch() => Revision++;
+
     private static readonly Regex Mention = new(@"(?<![\p{L}\p{N}_.@])@([a-zA-Z0-9][a-zA-Z0-9_-]*)");
 
     public IEnumerable<GroupMember> Recipients(string message, string? quotedMemberId)
@@ -44,6 +50,7 @@ public sealed class GroupRoom
         };
         if (request.Replies.Count == 0) throw new InvalidOperationException("Add a member to this group first.");
         Requests.Add(request);
+        Touch();
         return request;
     }
 

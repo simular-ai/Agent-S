@@ -16,6 +16,20 @@ public sealed partial class MainWindow
     private readonly Dictionary<GroupRequest, FrameworkElement> groupRequestRows = [];
     private readonly Dictionary<GroupRoom, GroupChatRow> groupRows = [];
     private readonly Dictionary<GroupRoom, (string Text, (string Member, string Text)? Quote)> roomDrafts = [];
+    private readonly Dictionary<GroupRoom, GroupPane> groupPanes = [];
+
+    /// <summary>A rendered group room, kept so switching back to it does not rebuild the whole transcript.</summary>
+    private sealed class GroupPane
+    {
+        public required Grid Content { get; init; }
+        public required StackPanel Messages { get; init; }
+        public required ScrollViewer Scroll { get; init; }
+        public required TextBlock Status { get; init; }
+        public required Button ClearQuote { get; init; }
+        public required Button Resume { get; init; }
+        public long Revision { get; set; }
+        public Dictionary<GroupRequest, FrameworkElement> RequestRows { get; set; } = [];
+    }
     private bool groupStorageReady, groupPumpScheduled;
     private GroupRoom? shownRoom;
     private StackPanel? groupMessages;
@@ -129,6 +143,7 @@ public sealed partial class MainWindow
             if (existing is null) groupRooms.Remove(room);
             return;
         }
+        room.Touch();
         if (windowClosed) return;
         GroupRow(room).Refresh();
         if (existing is null)
@@ -145,12 +160,33 @@ public sealed partial class MainWindow
 
     private void OpenGroupRoom(GroupRoom room)
     {
+        // Agent Activity can open a group directly; finish leaving the prior room first.
+        if (shownRoom is { } previous && previous != room) CloseGroupRoom();
         shownRoom = room;
         var draft = roomDrafts.GetValueOrDefault(room);
         groupQuote = draft.Quote;
         GroupChatTitle.Text = room.Name;
         GroupChatTitle.Visibility = GroupChatPane.Visibility = GroupHeaderActions.Visibility = Visibility.Visible;
         ModelPill.Visibility = AgentHeaderActions.Visibility = DirectChatPane.Visibility = Visibility.Collapsed;
+        // Switching back to an unchanged room should not rebuild its whole transcript. A running
+        // reply is live, so it always takes the fresh path below.
+        if (groupPanes.TryGetValue(room, out var cached) && cached.Revision == room.Revision
+            && !room.Requests.Any(request => request.Replies.Any(reply => reply.State == GroupReplyState.Running)))
+        {
+            groupMessages = cached.Messages;
+            groupScroll = cached.Scroll;
+            groupStatus = cached.Status;
+            groupClearQuote = cached.ClearQuote;
+            groupResume = cached.Resume;
+            roomReplySurfaces.Clear();
+            groupRequestRows.Clear();
+            foreach (var (request, row) in cached.RequestRows) groupRequestRows[request] = row;
+            GroupChatPane.Content = cached.Content;
+            Composer.Text = draft.Text ?? "";
+            RefreshGroupStatus();
+            if (panelOpen) RenderGroupSidebar();
+            return;
+        }
         var chrome = new Grid { RowSpacing = 10 };
         chrome.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         chrome.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -184,6 +220,11 @@ public sealed partial class MainWindow
         chrome.Children.Add(statusRow);
         GroupChatPane.Content = chrome;
         Composer.Text = draft.Text ?? "";
+        groupPanes[room] = new GroupPane
+        {
+            Content = chrome, Messages = groupMessages!, Scroll = groupScroll!, Status = groupStatus!,
+            ClearQuote = groupClearQuote!, Resume = groupResume!, Revision = room.Revision,
+        };
         RedrawGroupRoom();
     }
 
@@ -329,6 +370,7 @@ public sealed partial class MainWindow
                         else if (reply.State == GroupReplyState.Queued)
                         {
                             reply.State = GroupReplyState.Interrupted;
+                            room.Touch();
                             await SaveGroupReply(room, request);
                             RedrawGroupRoom();
                         }
@@ -354,6 +396,11 @@ public sealed partial class MainWindow
                 foreach (var entry in reply.Entries.Where(entry => entry.Role != "You")) Draw(entry, surface);
                 surface.OpenGroup?.Refresh();
             }
+        }
+        if (groupPanes.TryGetValue(room, out var pane))
+        {
+            pane.Revision = room.Revision;
+            pane.RequestRows = new(groupRequestRows);
         }
         RefreshGroupStatus();
         if (panelOpen) RenderGroupSidebar();
@@ -391,6 +438,7 @@ public sealed partial class MainWindow
                     (request.AttachmentNames.Length > 0 && !CanAttach(member.Session)))
                 {
                     reply.State = GroupReplyState.Interrupted;
+                    room.Touch();
                     reply.Entries.Add(new ChatEntry { Role = "Error", Text = !canUseRoute ? "This member was removed or its settings changed. Open Manage members to review." : "This member's computer or account needs attention. Open its individual chat to check setup." });
                     _ = SaveGroupReply(room, request);
                     if (shownRoom == room) RedrawGroupRoom();
@@ -410,6 +458,7 @@ public sealed partial class MainWindow
     private async Task RunGroupReply(GroupRoom room, GroupRequest request, GroupReply reply, Conversation session)
     {
         reply.State = GroupReplyState.Running;
+        room.Touch();
         GroupRow(room).Refresh();
         session.Entries = reply.Entries;
         if (shownRoom == room) RedrawGroupRoom();
@@ -427,6 +476,7 @@ public sealed partial class MainWindow
         finally
         {
             if (reply.State == GroupReplyState.Running) reply.State = GroupReplyState.Interrupted;
+            room.Touch();
             session.Entries = [];
             await SaveGroupReply(room, request);
             if (!windowClosed)
