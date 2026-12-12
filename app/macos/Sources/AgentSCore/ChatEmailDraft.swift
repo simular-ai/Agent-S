@@ -26,9 +26,13 @@ public struct ChatEmailDraft: Equatable, Sendable {
         self = parsed.draft
     }
 
+    private static let fenceTag = Data("openui".utf8)
+
     /// Finds the one draft block in a reply and keeps the surrounding Markdown in order.
     public static func parseReply(_ reply: String) -> (draft: Self, before: String, after: String)? {
-        guard reply.contains("openui"), reply.utf8.count <= 32_768 else { return nil }
+        // The transcript checks ordinary replies for drafts as well. The fence tag is literal
+        // ASCII, so skip Unicode comparison and reject oversized replies before scanning.
+        guard reply.utf8.count <= 32_768, Data(reply.utf8).range(of: fenceTag) != nil else { return nil }
         var openFence: (marker: Substring, line: Substring, isOpenUI: Bool)?
         var draftBlock: (source: String, range: Range<String.Index>)?
 
