@@ -6,6 +6,29 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Agent S</title>
         <item>
+            <title>0.3.19</title>
+            <pubDate>Sat, 12 Dec 2026 01:59:28 -0800</pubDate>
+            <sparkle:version>17</sparkle:version>
+            <sparkle:shortVersionString>0.3.19</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[## macOS
+
+- The Context panel adds GitHub and read-only Gmail. Slack context shows threads and supports drafting replies in the shared message editor.
+- The Action Items tab brings computer work into one place. Group chats can learn if-then-else assignment preferences.
+- When an automatically assigned agent's sandbox is off, the chat offers a button to turn it on or resume it. An available group member on another computer can pick up the request.
+- Email drafts stay editable when an agent includes notes around them. Wide Markdown tables fit narrow chats, and reopening a group chat can reuse its rendered transcript.
+- Updated Claude compatibility for Sonnet 5 and Opus 4.8 while retaining support for earlier models.
+
+## Windows
+
+- Group chat adds member mentions, automatic assignment, clearer activity, and improved reply and attachment layout.
+- Clone an agent from the sidebar. Agent S also adds GitHub Context, live steering, sandbox files, chat links, and weekly usage.
+- Improved Simular Box support and fixed DeepSeek startup.
+]]></description>
+            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.19/Agent-S-macOS-0.3.19-arm64.dmg" length="193659295" type="application/octet-stream" sparkle:edSignature="vb3QovyqjUwi6rkQC+wDKTBaASYc9NnC2ZssuLcvfXxyfcPYj3IR5/2dCCayBim9ZheDWlEag8Kz9hT8K8HABQ=="/>
+        </item>
+        <item>
             <title>0.3.18</title>
             <pubDate>Tue, 08 Dec 2026 19:02:52 -0800</pubDate>
             <sparkle:version>16</sparkle:version>
@@ -30,7 +53,7 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
 - The sidebar is grouped into Computer, Tasks and Memory tabs.
 - The same project card is written into the agent's folder.
 ]]></description>
-            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.18/Agent-S-macOS-0.3.18-arm64.dmg" length="187121009" type="application/octet-stream" sparkle:edSignature="ZZXm/xYcd1XQrIldfgU0uMHXIPq2FQA3R7xl64eZixW4VYnEfFcX7o9/QumounVzh2aeSM0o+FjygrU+hWJgAA=="></enclosure>
+            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.18/Agent-S-macOS-0.3.18-arm64.dmg" length="187121009" type="application/octet-stream" sparkle:edSignature="ZZXm/xYcd1XQrIldfgU0uMHXIPq2FQA3R7xl64eZixW4VYnEfFcX7o9/QumounVzh2aeSM0o+FjygrU+hWJgAA=="/>
         </item>
         <item>
             <title>0.3.17</title>
@@ -145,6 +168,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: ZYG6CtqxSKuCtz5fGLocuhDOUyBTe4halwxgrxv7wgU34Zv4pr2YETlPIMkhx8zE+UGGf+PglFqc4kNQcOFWBQ==
-length: 12269
+edSignature: d89nHkdASfg0HjNHJ+Ef0LVfLqwHWlD5u8HLtQlC/8eRAxY5HR2+zP3EJf3UJJp2kT2SIr0dwMNDLwft8I82Cw==
+length: 14077
 -->
