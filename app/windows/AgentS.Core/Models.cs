@@ -75,6 +75,13 @@ public sealed class Conversation
     public List<ChatEntry> Entries { get; set; } = [];
     public override string ToString() => Name;
 
+    /// <summary>A new agent with the same route and settings, but no conversation, session or attachments.</summary>
+    public Conversation Clone(string name) => new()
+    {
+        Name = name, Target = Target, ComputerId = ComputerId, ModelId = ModelId,
+        Harness = Harness, Provider = Provider, AutoApprove = AutoApprove, BoxName = BoxName, Color = Color,
+    };
+
     /// <summary>"Claude Code · gemma4", "Sai · auto": the sidebar preview before there's a conversation, as on macOS.</summary>
     public string Summary() => Target switch
     {

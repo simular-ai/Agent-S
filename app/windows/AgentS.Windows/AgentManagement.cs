@@ -43,6 +43,32 @@ public sealed partial class MainWindow
         await Persist();
     }
 
+    /// <summary>A new agent with the same target, provider, model, harness and approval settings.</summary>
+    private async void CloneFromMenu(object sender, RoutedEventArgs e)
+    {
+        if (RowOf(sender) is not { } agent) return;
+        var clone = agent.Clone(CloneName(agent.Name));
+        var index = conversations.IndexOf(agent);
+        conversations.Insert(index < 0 ? conversations.Count : index + 1, clone);
+        RebuildAgents();
+        Select(clone);
+        await Persist();
+    }
+
+    /// <summary>A unique 100-character name, so cloning twice never produces two sidebar rows with one name.</summary>
+    private string CloneName(string name)
+    {
+        var stem = name.Trim() is { Length: > 0 } trimmed ? trimmed : "Agent";
+        for (int copy = 1; ; copy++)
+        {
+            var suffix = copy == 1 ? " copy" : $" copy {copy}";
+            var room = Math.Max(1, 100 - suffix.Length);
+            var candidate = (stem.Length > room ? stem[..room].TrimEnd() : stem) + suffix;
+            if (!conversations.Any(existing => string.Equals(existing.Name, candidate, StringComparison.OrdinalIgnoreCase)))
+                return candidate;
+        }
+    }
+
     private async void ColorFromMenu(object sender, RoutedEventArgs e)
     {
         if (RowOf(sender) is not { } agent || sender is not MenuFlyoutItem item) return;
