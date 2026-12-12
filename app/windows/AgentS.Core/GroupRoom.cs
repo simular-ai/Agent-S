@@ -17,18 +17,64 @@ public sealed class GroupRoom
     /// <summary>Marks the room's cached transcript stale after a message, reply or member change.</summary>
     public void Touch() => Revision++;
 
-    private static readonly Regex Mention = new(@"(?<![\p{L}\p{N}_.@])@([a-zA-Z0-9][a-zA-Z0-9_-]*)");
+    private const string MentionStart = @"(?<![\p{L}\p{N}\p{M}_@./=\x5c])@";
+    private static readonly Regex Mention = new(MentionStart + @"([a-zA-Z0-9][a-zA-Z0-9_-]*)");
+    private static readonly Regex DraftMention = new(MentionStart + @"([\p{L}\p{N}\p{M}_-]*)\z");
+    private static readonly Regex Continuation = new(
+        @"\A(?:please[ \t,]+)?(?:continue|keep[ \t]+going|go[ \t]+on)(?:[ \t,]+please)?[ \t]*[.!?…]*\z",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex AssignmentWord = new(@"[\p{L}\p{N}]{3,}");
+    private static readonly HashSet<string> CommonWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "and", "are", "can", "could", "for", "from", "have", "help", "into", "please", "that", "the",
+        "then", "this", "want", "will", "with", "would", "you", "your",
+    };
 
-    public IEnumerable<GroupMember> Recipients(string message, string? quotedMemberId)
+    public (int Start, string Query, GroupMember[] Members)? MentionSuggestions(string draft)
+    {
+        var match = DraftMention.Match(draft);
+        if (!match.Success) return null;
+        string query = match.Groups[1].Value;
+        var matches = Members.Where(member => member.Active &&
+            (member.Handle.Contains(query, StringComparison.OrdinalIgnoreCase)
+                || member.Session.Name.Contains(query, StringComparison.CurrentCultureIgnoreCase))).ToArray();
+        return matches.Length == 0 ? null : (match.Index, query, matches);
+    }
+
+    public IEnumerable<GroupMember> Recipients(string message, string? quotedMemberId, bool hasAttachments = false)
     {
         var handles = Mention.Matches(message)
             .Select(match => match.Groups[1].Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var addressed = Members.Where(member => member.Active && (member.Id == quotedMemberId || handles.Contains(member.Handle))).ToArray();
         if (addressed.Length > 0) return addressed;
-        var assignment = AssignmentRequest(message);
-        var remembered = Assignments.LastOrDefault(rule => SameRequest(rule.Request, assignment));
-        var preferred = Members.FirstOrDefault(member => member.Active && member.Id == remembered?.MemberId);
-        return preferred is null ? Members.Where(member => member.Active).Take(1) : [preferred];
+        var active = Members.Where(member => member.Active).ToArray();
+        var eligible = active.Where(member => !hasAttachments || HarnessRules.AcceptsAttachments(member.Session.Target)).ToArray();
+        string example = AssignmentRequest(message);
+        var terms = AssignmentTerms(example);
+        var remembered = Assignments.AsEnumerable().Reverse()
+            .Where(rule => (rule.HasAttachments is null || rule.HasAttachments == hasAttachments)
+                && eligible.Any(member => member.Id == rule.MemberId))
+            .Select(rule => (Rule: rule, Score: AssignmentScore(example, terms, rule.Request)))
+            .Where(match => match.Score > 0)
+            .OrderByDescending(match => match.Score)
+            .FirstOrDefault().Rule;
+        var preferred = eligible.FirstOrDefault(member => member.Id == remembered?.MemberId);
+        if (preferred is not null) return [preferred];
+        // Retain a recipient when no one supports attachments so the composer can report the limit.
+        return (eligible.Length > 0 ? eligible : active).Take(1);
+    }
+
+    private static HashSet<string> AssignmentTerms(string text) => AssignmentWord.Matches(text)
+        .Select(match => match.Value).Where(word => !CommonWords.Contains(word))
+        .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    private static double AssignmentScore(string example, HashSet<string> terms, string saved)
+    {
+        if (SameRequest(example, saved)) return 2;
+        var savedTerms = AssignmentTerms(saved);
+        int shared = savedTerms.Count(terms.Contains);
+        double score = shared < 2 ? 0 : (double)shared / (terms.Count + savedTerms.Count - shared);
+        return score >= 0.45 ? score : 0;
     }
 
     public static bool SameRequest(string first, string second) =>
@@ -42,6 +88,19 @@ public sealed class GroupRoom
             string.Equals(member.Handle, match.Groups[1].Value, StringComparison.OrdinalIgnoreCase)) ? "" : match.Value),
         @"\s+", " ").Trim();
 
+    public bool CanRememberAssignment(GroupRequest request) =>
+        !Continuation.IsMatch(request.Text.Trim()) && AssignmentTerms(AssignmentRequest(request.Text)).Count >= 2;
+
+    public void RememberAssignment(GroupRequest request, GroupMember member)
+    {
+        string example = AssignmentRequest(request.Text);
+        bool hasAttachments = request.AttachmentNames.Length > 0;
+        Assignments.RemoveAll(rule => SameRequest(rule.Request, example)
+            && (rule.HasAttachments is null || rule.HasAttachments == hasAttachments));
+        Assignments.Add(new(example, member.Id, hasAttachments));
+        if (Assignments.Count > 50) Assignments.RemoveRange(0, Assignments.Count - 50);
+    }
+
     public GroupRequest AddRequest(string message, string? quotedMemberId = null, string? quote = null, ChatAttachments? attachments = null)
     {
         var request = new GroupRequest
@@ -49,7 +108,7 @@ public sealed class GroupRoom
             Text = message, Quote = quote,
             AttachmentBatch = attachments is null ? null : Path.GetFileName(attachments.Folder),
             AttachmentNames = attachments?.Names.ToArray() ?? [],
-            Replies = Recipients(message, quotedMemberId).Select(member => new GroupReply { MemberId = member.Id }).ToList(),
+            Replies = Recipients(message, quotedMemberId, attachments is not null).Select(member => new GroupReply { MemberId = member.Id }).ToList(),
         };
         if (request.Replies.Count == 0) throw new InvalidOperationException("Add a member to this group first.");
         Requests.Add(request);
@@ -75,7 +134,7 @@ public sealed class GroupRoom
     }
 }
 
-public sealed record GroupAssignment(string Request, string MemberId);
+public sealed record GroupAssignment(string Request, string MemberId, bool? HasAttachments = null);
 
 public sealed class GroupMember
 {

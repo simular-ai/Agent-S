@@ -2,6 +2,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Executable,
     [Parameter(Mandatory = $true)][string]$EvidenceDirectory,
     [switch]$CheckChatLayout,
+    [switch]$CheckActivityStatus,
     [switch]$CheckClipboard,
     [string]$SandboxFilesFixture,
     [ValidateSet("Claude", "Codex")][string]$WeeklyUsageHarness,
@@ -205,6 +206,18 @@ try {
     $env:AGENT_S_DATA_DIR = Join-Path $EvidenceDirectory 'data'
     New-Item -ItemType Directory -Force -Path $env:AGENT_S_DATA_DIR | Out-Null
     Set-Content -Path (Join-Path $env:AGENT_S_DATA_DIR 'settings.json') -Value '{"FinishedFirstAgentSetup":true}' -Encoding ascii
+    if ($CheckActivityStatus) {
+        $entries = @(
+            @{Role='Activity'; Tool='check'; Text='Read a draft'; Done=$true},
+            @{Role='Activity'; Tool='check'; Text='Read a missing file'; Done=$true; Failed=$true},
+            @{Role='Activity'; Tool='check'; Text='Check the draft'; Done=$true},
+            @{Role='Agent'; Text='Finished checking the draft.'},
+            @{Role='Activity'; Tool='check'; Text='Try the first sample'; Done=$true; Failed=$true},
+            @{Role='Activity'; Tool='check'; Text='Try the second sample'; Done=$true; Failed=$true}
+        )
+        $fixture = @(@{Name='Activity smoke'; Target='ThisPc'; Entries=$entries})
+        Set-Content -Path (Join-Path $env:AGENT_S_DATA_DIR 'conversations.json') -Value (ConvertTo-Json -InputObject $fixture -Depth 4 -Compress) -Encoding ascii
+    }
     if ($CheckChatLayout) {
         $prompt = 'Chat layout smoke prompt'
         $conversation = '[{"Name":"Layout smoke","Target":"ThisPc","Provider":"OpenRouter","ModelId":"organization/model-with-a-long-name-for-testing-the-narrow-chat-header","Entries":[{"Role":"You","Text":"Chat layout smoke prompt"},{"Role":"Sai","Text":"This reply should wrap within the chat column when the computer view is open.\n\n---\n\nThe divider should fit both layouts."}]}]'
@@ -257,6 +270,46 @@ try {
     Assert-State ($null -eq $stop -or -not $stop.Current.IsEnabled) 'Stop stays disabled without a running turn'
     $newAgent = Find-Element 'NewAgentButton'
     Assert-State $newAgent.Current.IsEnabled 'New agent is available without a Sai account'
+    if ($CheckActivityStatus) {
+        $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+        foreach ($failureLabel in '1 failed', '2 failed') {
+            $label = Find-NamedOption $failureLabel
+            Assert-State ($null -ne $label -and !$label.Current.IsOffscreen) "The activity row shows $failureLabel"
+            $header = $walker.GetParent($label)
+            while ($null -ne $header -and $header.Current.ControlType -ne [System.Windows.Automation.ControlType]::Button) {
+                $header = $walker.GetParent($header)
+            }
+            Assert-State ($null -ne $header) 'The failure count is inside a collapsible activity header'
+            $rect = $header.Current.BoundingRectangle
+            $bitmap = New-Object System.Drawing.Bitmap([int]$rect.Width, [int]$rect.Height)
+            $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+            try {
+                $graphics.CopyFromScreen([int]$rect.X, [int]$rect.Y, 0, 0, $bitmap.Size)
+                $bitmap.Save((Join-Path $EvidenceDirectory "$failureLabel.png"))
+                $green = $false
+                $red = $false
+                for ($x = 0; $x -lt $bitmap.Width; $x++) {
+                    for ($y = 0; $y -lt $bitmap.Height; $y++) {
+                        $color = $bitmap.GetPixel($x, $y)
+                        if ($color.G -ge ($color.R + 60) -and $color.G -ge ($color.B + 30)) { $green = $true }
+                        if ($color.R -ge ($color.G + 60) -and $color.R -ge ($color.B + 45)) { $red = $true }
+                    }
+                }
+                if ($failureLabel -eq '1 failed') {
+                    Assert-State ($green -and !$red) 'Mixed completed steps show a green check and a neutral failure count'
+                }
+                else {
+                    Assert-State ($red -and !$green) 'An entirely failed activity still shows an error status'
+                }
+            }
+            finally {
+                $graphics.Dispose()
+                $bitmap.Dispose()
+            }
+        }
+        Complete-Smoke
+        return
+    }
     if ($CheckGitHubContext) {
         (Find-Element 'PanelToggle' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
         (Find-Element 'MemoryTab' -Visible).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
@@ -376,6 +429,17 @@ try {
         $dmEditor = (Find-Element 'Composer' -Visible).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
         Assert-State ($dmEditor.Current.Value -eq 'Unsent individual draft') 'Switching back restores the individual chat draft'
         Select-ChatRow (Find-Element 'GroupChatRow' -Visible)
+        if (!$savedRoom) {
+            $groupEditor.SetValue('')
+            $groupComposer.SetFocus()
+            [System.Windows.Forms.SendKeys]::SendWait('@be')
+            $null = Find-Element 'GroupMentionPicker' -Visible
+            Assert-State ($null -ne (Find-NamedOption 'Beta (@beta)')) 'Typing a partial handle shows the matching group member'
+            [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+            $roomAfterCompletion = @(Get-Content -Raw $store | ConvertFrom-Json)[0]
+            Assert-State ($groupEditor.Current.Value -eq '@beta ' -and $roomAfterCompletion.Requests.Count -eq 0) 'Enter completes the mention without sending a group message'
+            $groupEditor.SetValue('')
+        }
         $marker = if ($GroupFollowUp) { 'GROUP-FOLLOWUP' } else { 'GROUP-OK' }
         $code = if ($GroupFollowUp) { 'Reply with GROUP-FOLLOWUP. Use no tools.' }
                 elseif ($GroupLocalModel) { '@beta Reply with GROUP-OK. Use no tools.' }
@@ -462,12 +526,25 @@ try {
         $task = Find-NamedOption $taskLabel
         Assert-State ($null -ne $task) 'Group Tasks lists the saved request and reply progress'
         $task.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-        if ($GroupLocalModel) {
+        if (!$GroupFollowUp) {
             (Find-NamedOption 'Remember assignment').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
             (Find-Element 'RememberGroupMember-beta' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
             (Find-Element 'MemoryTab' -Visible).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
-            Assert-State ($null -ne (Find-NamedOption 'Assign to Beta (@beta)')) 'A completed task can save an assignment rule'
+            Assert-State ($null -ne (Find-NamedOption 'Assign to Beta (@beta)')) 'A group task can save an assignment rule'
             (Find-Element 'GroupTasksButton' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        }
+        if (!$GroupLocalModel -and !$savedRoom) {
+            $similar = 'Please route this synthetic request again'
+            $groupEditor.SetValue($similar)
+            $groupComposer.SetFocus()
+            for ($attempt = 0; $attempt -lt 20 -and !$groupSend.Current.IsEnabled; $attempt++) { Start-Sleep -Milliseconds 50 }
+            Assert-State ($groupSend.Current.IsEnabled) 'An unaddressed follow-up can be sent'
+            [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+            Assert-State ($null -ne (Find-NamedOption $similar)) 'The unaddressed follow-up appears in the group transcript'
+            $saved = @(Get-Content -Raw $store | ConvertFrom-Json)[0]
+            $assigned = @($saved.Requests)[-1]
+            Assert-State ($assigned.Text -eq $similar -and $assigned.Replies.Count -eq 1 -and
+                $assigned.Replies[0].MemberId -eq $betaId) 'A similar unaddressed request goes to the remembered member'
         }
         Select-ChatRow (Find-NamedOption 'Idle fixture')
         Select-ChatRow (Find-Element 'GroupChatRow' -Visible)

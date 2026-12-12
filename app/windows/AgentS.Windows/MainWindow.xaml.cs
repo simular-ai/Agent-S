@@ -177,6 +177,7 @@ public sealed partial class MainWindow : Window
             e.Handled = true;
             return;
         }
+        if (HandleGroupMentionKey(e)) return;
         // Enter sends; Shift+Enter adds a new line, like the macOS composer.
         if (e.Key != VirtualKey.Enter) return;
         var shift = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
@@ -185,7 +186,13 @@ public sealed partial class MainWindow : Window
         e.Handled = true;
         if (!e.KeyStatus.WasKeyDown && SendButton.IsEnabled) Send(SendButton, new RoutedEventArgs());
     }
-    private void ComposerChanged(object sender, TextChangedEventArgs e) => Controls();
+    private void ComposerChanged(object sender, TextChangedEventArgs e)
+    {
+        Controls();
+        RefreshGroupMentions();
+    }
+
+    private void ComposerFocused(object sender, RoutedEventArgs e) => RefreshGroupMentions();
 
     private void TogglePanel(object sender, RoutedEventArgs e)
     {
