@@ -12,9 +12,9 @@ public sealed partial class MainWindow
     private readonly HashSet<GroupRoom> enabledGroupQueues = [];
     private readonly Dictionary<Conversation, ChatSurface> roomReplySurfaces = [];
     private readonly Dictionary<GroupRequest, FrameworkElement> groupRequestRows = [];
-    private readonly Dictionary<string, string> roomDrafts = [];
+    private readonly Dictionary<GroupRoom, GroupChatRow> groupRows = [];
+    private readonly Dictionary<GroupRoom, (string Text, (string Member, string Text)? Quote)> roomDrafts = [];
     private bool groupStorageReady, groupPumpScheduled;
-    private Window? groupWindow;
     private GroupRoom? shownRoom;
     private StackPanel? groupMessages;
     private ScrollViewer? groupScroll;
@@ -44,7 +44,11 @@ public sealed partial class MainWindow
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or System.Text.Json.JsonException)
         { Show("Couldn't load group chats. Their saved history is still on disk."); }
-        if (!windowClosed) GroupChatsButton.IsEnabled = groupStorageReady;
+        if (!windowClosed)
+        {
+            GroupChatsButton.IsEnabled = groupStorageReady;
+            if (groupRooms.Count > 0) RebuildAgents();
+        }
     }
 
     private async Task<bool> SaveGroupRooms()
@@ -59,21 +63,13 @@ public sealed partial class MainWindow
         }
     }
 
-    private void GroupChatsClick(object sender, RoutedEventArgs e)
+    private GroupChatRow GroupRow(GroupRoom room)
     {
-        var menu = new MenuFlyout();
-        var create = new MenuFlyoutItem { Text = "New group chat…" };
-        create.Click += async (_, _) => await EditGroupRoom(null);
-        menu.Items.Add(create);
-        if (groupRooms.Count > 0) menu.Items.Add(new MenuFlyoutSeparator());
-        foreach (var room in groupRooms)
-        {
-            var item = new MenuFlyoutItem { Text = room.Name };
-            item.Click += (_, _) => OpenGroupRoom(room);
-            menu.Items.Add(item);
-        }
-        menu.ShowAt(GroupChatsButton);
+        if (!groupRows.TryGetValue(room, out var row)) groupRows[room] = row = new GroupChatRow(room);
+        return row;
     }
+
+    private async void GroupChatsClick(object sender, RoutedEventArgs e) => await EditGroupRoom(null);
 
     private async Task EditGroupRoom(GroupRoom? existing)
     {
@@ -102,7 +98,7 @@ public sealed partial class MainWindow
         {
             Title = existing is null ? "New group chat" : "Manage group",
             Content = form, PrimaryButtonText = existing is null ? "Create" : "Save", CloseButtonText = "Cancel",
-            XamlRoot = existing is not null && groupWindow?.Content is FrameworkElement root ? root.XamlRoot : Root.XamlRoot,
+            XamlRoot = Root.XamlRoot,
         };
         void Validate() => dialog.IsPrimaryButtonEnabled = !string.IsNullOrWhiteSpace(title.Text) && boxes.Values.Any(box => box.IsChecked == true);
         title.TextChanged += (_, _) => Validate();
@@ -124,25 +120,34 @@ public sealed partial class MainWindow
             else member.Active = true;
         }
         if (existing is null) groupRooms.Add(room);
-        if (await SaveGroupRooms() && !windowClosed) OpenGroupRoom(room);
+        if (!await SaveGroupRooms())
+        {
+            if (existing is null) groupRooms.Remove(room);
+            return;
+        }
+        if (windowClosed) return;
+        GroupRow(room).Refresh();
+        if (existing is null)
+        {
+            RebuildAgents();
+            Agents.SelectedItem = GroupRow(room);
+        }
+        else if (shownRoom == room)
+        {
+            GroupChatTitle.Text = room.Name;
+            RedrawGroupRoom();
+        }
     }
 
     private void OpenGroupRoom(GroupRoom room)
     {
-        if (shownRoom != room) groupWindow?.Close();
-        if (groupWindow is not null)
-        {
-            groupWindow.Title = room.Name;
-            RedrawGroupRoom();
-            groupWindow.Activate();
-            return;
-        }
-
         shownRoom = room;
-        groupQuote = null;
-        var window = groupWindow = new Window { Title = room.Name };
-        window.AppWindow.Resize(new global::Windows.Graphics.SizeInt32(780, 720));
-        var chrome = new Grid { Padding = new Thickness(20), RowSpacing = 10, Background = Theme("ChatBackground") };
+        var draft = roomDrafts.GetValueOrDefault(room);
+        groupQuote = draft.Quote;
+        GroupChatTitle.Text = room.Name;
+        GroupChatTitle.Visibility = GroupChatPane.Visibility = Visibility.Visible;
+        ModelPill.Visibility = AgentHeaderActions.Visibility = DirectChatPane.Visibility = Visibility.Collapsed;
+        var chrome = new Grid { RowSpacing = 10 };
         chrome.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         chrome.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         chrome.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -170,7 +175,7 @@ public sealed partial class MainWindow
         groupComposer = new TextBox
         {
             AcceptsReturn = true, MaxHeight = 130, TextWrapping = TextWrapping.Wrap,
-            Text = roomDrafts.GetValueOrDefault(room.Id, ""),
+            Text = draft.Text ?? "",
             PlaceholderText = "Message the group or @mention a member",
         };
         AutomationProperties.SetAutomationId(groupComposer, "GroupComposer");
@@ -189,16 +194,21 @@ public sealed partial class MainWindow
         compose.Children.Add(commands);
         Grid.SetRow(compose, 3);
         chrome.Children.Add(compose);
-        window.Content = chrome;
-        window.Closed += (_, _) =>
-        {
-            roomDrafts[room.Id] = composer.Text;
-            roomReplySurfaces.Clear();
-            groupComposer = null; groupMessages = null; groupScroll = null; groupStatus = null; groupResume = null;
-            shownRoom = null; groupWindow = null;
-        };
+        GroupChatPane.Content = chrome;
         RedrawGroupRoom();
-        window.Activate();
+    }
+
+    private void CloseGroupRoom()
+    {
+        if (shownRoom is not { } room) return;
+        roomDrafts[room] = (groupComposer?.Text ?? "", groupQuote);
+        roomReplySurfaces.Clear();
+        groupRequestRows.Clear();
+        groupComposer = null; groupMessages = null; groupScroll = null; groupStatus = null; groupResume = null;
+        groupQuote = null; shownRoom = null;
+        GroupChatPane.Content = null;
+        GroupChatTitle.Visibility = GroupChatPane.Visibility = Visibility.Collapsed;
+        ModelPill.Visibility = AgentHeaderActions.Visibility = DirectChatPane.Visibility = Visibility.Visible;
     }
 
     private async Task SendGroupMessage(GroupRoom room)
@@ -216,6 +226,7 @@ public sealed partial class MainWindow
             return;
         }
         enabledGroupQueues.Add(room);
+        GroupRow(room).Refresh();
         RedrawGroupRoom();
         StartGroupTurns();
     }
@@ -351,6 +362,7 @@ public sealed partial class MainWindow
     private async Task RunGroupReply(GroupRoom room, GroupRequest request, GroupReply reply, Conversation session)
     {
         reply.State = GroupReplyState.Running;
+        GroupRow(room).Refresh();
         session.Entries = reply.Entries;
         if (shownRoom == room) RedrawGroupRoom();
         try
@@ -365,7 +377,11 @@ public sealed partial class MainWindow
             if (reply.State == GroupReplyState.Running) reply.State = GroupReplyState.Interrupted;
             session.Entries = [];
             await SaveGroupRooms();
-            if (!windowClosed && shownRoom == room) RedrawGroupRoom();
+            if (!windowClosed)
+            {
+                GroupRow(room).Refresh();
+                if (shownRoom == room) RedrawGroupRoom();
+            }
             StartGroupTurns();
         }
     }

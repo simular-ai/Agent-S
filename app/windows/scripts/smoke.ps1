@@ -58,6 +58,18 @@ function Find-NamedOption([string]$name) {
     }
     return $null
 }
+function Select-ChatRow($element) {
+    $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+    while ($null -ne $element) {
+        $pattern = $null
+        if ($element.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) {
+            $pattern.Select()
+            return
+        }
+        $element = $walker.GetParent($element)
+    }
+    throw 'Chat row has no selection pattern.'
+}
 function Check-ProviderPicker([string]$target, $harness, $provider) {
     Assert-State (Reveal-Control $harness) "$target has a reachable harness selector"
     Assert-State (Reveal-Control $provider) "$target has a reachable provider selector"
@@ -321,12 +333,11 @@ try {
     if ($CheckGroupChats) {
         $store = Join-Path $env:AGENT_S_DATA_DIR 'groups.json'
         $savedRoom = Test-Path $store
-        (Find-Element 'GroupChatsButton' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
         if ($savedRoom) {
-            (Find-NamedOption 'Routing smoke room').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            Select-ChatRow (Find-Element 'GroupChatRow' -Visible)
         }
         else {
-            (Find-NamedOption ("New group chat" + [char]0x2026)).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            (Find-Element 'GroupChatsButton' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
             (Find-Element 'GroupName' -Visible).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Routing smoke room')
             foreach ($name in 'Alpha', 'Beta') {
                 $nameCondition = New-Object System.Windows.Automation.PropertyCondition(
@@ -340,18 +351,20 @@ try {
             }
             (Find-NamedOption 'Create').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
         }
-        $desktop = [System.Windows.Automation.AutomationElement]::RootElement
-        $roomCondition = New-Object System.Windows.Automation.PropertyCondition(
-            [System.Windows.Automation.AutomationElement]::NameProperty, 'Routing smoke room')
-        $room = $null
-        for ($attempt = 0; $attempt -lt 60; $attempt++) {
-            $room = $desktop.FindFirst([System.Windows.Automation.TreeScope]::Children, $roomCondition)
-            if ($null -ne $room -and $room.Current.ProcessId -eq $process.Id) { break }
-            Start-Sleep -Milliseconds 100
-        }
-        Assert-State ($null -ne $room -and $room.Current.ProcessId -eq $process.Id) 'Group opens in a native Windows chat'
-        $main = $root
-        $root = $room
+        $groupRow = Find-Element 'GroupChatRow' -Visible
+        Assert-State ($groupRow.Current.Name -eq 'Routing smoke room') 'Saved group appears as a sidebar row'
+        $groupEditor = (Find-Element 'GroupComposer' -Visible).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        $groupEditor.SetValue('Unsent group draft')
+        Select-ChatRow (Find-NamedOption 'Idle fixture')
+        $dmEditor = (Find-Element 'Composer' -Visible).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        $dmEditor.SetValue('Unsent individual draft')
+        Select-ChatRow (Find-Element 'GroupChatRow' -Visible)
+        $groupEditor = (Find-Element 'GroupComposer' -Visible).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        Assert-State ($groupEditor.Current.Value -eq 'Unsent group draft') 'Group opens inside the main window and keeps its own draft'
+        Select-ChatRow (Find-NamedOption 'Idle fixture')
+        $dmEditor = (Find-Element 'Composer' -Visible).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        Assert-State ($dmEditor.Current.Value -eq 'Unsent individual draft') 'Switching back restores the individual chat draft'
+        Select-ChatRow (Find-Element 'GroupChatRow' -Visible)
         $marker = if ($GroupFollowUp) { 'GROUP-FOLLOWUP' } else { 'GROUP-OK' }
         $code = if ($GroupFollowUp) { 'Reply with GROUP-FOLLOWUP. Use no tools.' }
                 elseif ($GroupLocalModel) { '@beta Reply with GROUP-OK. Use no tools.' }
@@ -402,8 +415,6 @@ try {
         $task = Find-NamedOption $taskLabel
         Assert-State ($null -ne $task) 'Group Tasks lists the saved request and reply progress'
         $task.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-        $room.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
-        $root = $main
         Complete-Smoke
         return
     }

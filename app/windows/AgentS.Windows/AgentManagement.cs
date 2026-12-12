@@ -80,8 +80,9 @@ public sealed partial class MainWindow
     private void AgentDragStarting(object sender, DragItemsStartingEventArgs e)
     {
         dragged = (e.Items.FirstOrDefault() as AgentRow)?.Conversation;
+        if (dragged is null) { e.Cancel = true; return; }
         e.Data.RequestedOperation = DataPackageOperation.Move;
-        e.Data.SetText(dragged?.Name ?? "");
+        e.Data.SetText(dragged.Name);
     }
 
     /// <summary>Rows move only within their own section.</summary>

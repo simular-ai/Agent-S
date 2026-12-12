@@ -73,7 +73,6 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             windowClosed = true;
-            groupWindow?.Close();
             updateTimer?.Stop();
             foreach (var active in turns.Values) active.Cancellation.Cancel();
             client?.Dispose();
@@ -126,12 +125,14 @@ public sealed partial class MainWindow : Window
             new("This PC", "", "pc", "New agent for this PC…", pc),
             new("Cloud", "", "cloud", "New cloud agent…", cloud),
         };
+        if (groupRooms.Count > 0)
+            groups.Add(new("Group chats", "\uE902", "groups", "", groupRooms.Select(GroupRow)));
         rebuilding = true;
         try
         {
             agentGroups.Source = groups;
             Agents.ItemsSource = agentGroups.View;
-            Agents.SelectedItem = selected is null ? null : Row(selected);
+            Agents.SelectedItem = shownRoom is not null ? GroupRow(shownRoom) : selected is null ? null : Row(selected);
         }
         finally { rebuilding = false; }
         EmptyAgents.Visibility = Visibility.Collapsed;
@@ -175,13 +176,17 @@ public sealed partial class MainWindow : Window
     private void TogglePanel(object sender, RoutedEventArgs e)
     {
         if (!panelOpen) { ShowComputerPanel(); return; }
+        HideComputerPanel();
+        PanelToggle.Focus(FocusState.Programmatic);
+    }
 
+    private void HideComputerPanel()
+    {
         bool following = Chat.Following;
         panelOpen = false;
         ComputerPanel.Visibility = Visibility.Collapsed;
         ComputerColumn.Width = new GridLength(0);
         if (takeOver is not null || takeOverStarting) EndTakeOver();
-        PanelToggle.Focus(FocusState.Programmatic);
         if (following) ScrollChatToEnd(Chat);
     }
 
@@ -1265,13 +1270,24 @@ public sealed partial class MainWindow : Window
     private async void SelectAgent(object sender, SelectionChangedEventArgs e)
     {
         if (rebuilding) return;
+        var room = (Agents.SelectedItem as GroupChatRow)?.Room;
         var next = (Agents.SelectedItem as AgentRow)?.Conversation;
-        if (next is null && selected is not null && conversations.Contains(selected)) { Agents.SelectedItem = Row(selected); return; }
-        // Each agent keeps its own draft, as on macOS.
+        if (room is null && next is null)
+        {
+            if (shownRoom is not null) { Agents.SelectedItem = GroupRow(shownRoom); return; }
+            if (selected is not null && conversations.Contains(selected)) { Agents.SelectedItem = Row(selected); return; }
+        }
+        // Each conversation keeps its own draft as the selection changes.
         if (selected is not null) drafts[selected] = Composer.Text;
         selected = next; usage = null; boxState = null;
         Composer.Text = selected is not null && drafts.TryGetValue(selected, out var draft) ? draft : "";
-        Redraw(Chat);
+        CloseGroupRoom();
+        if (room is not null)
+        {
+            if (panelOpen) HideComputerPanel();
+            OpenGroupRoom(room);
+        }
+        else Redraw(Chat);
         Controls();
         if (!busy && selected?.Target == ConversationTarget.Sai && client is not null && computers.Length == 0)
             await Refresh();
