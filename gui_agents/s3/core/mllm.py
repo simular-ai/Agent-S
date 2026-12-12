@@ -13,6 +13,8 @@ from gui_agents.s3.core.engine import (
     LMMEngineGemini,
 )
 
+AIMLAPI_BASE_URL = "https://api.aimlapi.com/v1"
+
 
 class LMMAgent:
     def __init__(self, engine_params=None, system_prompt=None, engine=None):
@@ -95,6 +97,26 @@ class LMMAgent:
                         if not api_key:
                             raise ValueError(
                                 "Qwen API key must be provided via 'api_key' parameter or 'QWEN_API_KEY' environment variable."
+                            )
+                        engine_params["api_key"] = api_key
+                    self.engine = LMMEngineOpenAI(**engine_params)
+                elif engine_type == "aimlapi":
+                    # AI/ML API is OpenAI-compatible. The endpoint is fixed so that
+                    # AIMLAPI_API_KEY is only ever sent to api.aimlapi.com.
+                    base_url = (engine_params.get("base_url") or "").rstrip("/")
+                    if base_url and base_url != AIMLAPI_BASE_URL:
+                        raise ValueError(
+                            f"AI/ML API only accepts base_url '{AIMLAPI_BASE_URL}'. Use engine_type 'openai' for other OpenAI-compatible endpoints."
+                        )
+                    engine_params["base_url"] = AIMLAPI_BASE_URL
+
+                    if not engine_params.get("api_key"):
+                        import os
+
+                        api_key = os.getenv("AIMLAPI_API_KEY")
+                        if not api_key:
+                            raise ValueError(
+                                "AI/ML API key must be provided via 'api_key' parameter or 'AIMLAPI_API_KEY' environment variable."
                             )
                         engine_params["api_key"] = api_key
                     self.engine = LMMEngineOpenAI(**engine_params)
