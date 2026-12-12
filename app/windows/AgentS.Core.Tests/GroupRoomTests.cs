@@ -25,6 +25,12 @@ internal static class GroupRoomTests
         check(room.Recipients("Ask person@editor-2.example and @unknown", null).Select(member => member.Id).SequenceEqual([a.Id]),
             "An email address or unknown handle leaves the request text intact and uses the default route");
 
+        var suggestions = room.MentionSuggestions("Ask @EDI");
+        check(suggestions is { Start: 4, Query: "EDI" } && suggestions.Value.Members.SequenceEqual([a, b]),
+            "The mention picker finds active members by handle case-insensitively");
+        check(room.MentionSuggestions("person@edi") is null && room.MentionSuggestions("folder/@edi") is null
+            && room.MentionSuggestions("Ask @unknown") is null,
+            "Email addresses, paths and unknown handles stay plain text");
         var earlier = room.AddRequest("Earlier @editor-2");
         earlier.Replies[0].Entries.Add(new ChatEntry { Role = "Agent", Text = "Relevant room reply" });
         earlier.Replies[0].State = GroupReplyState.Completed;
@@ -42,7 +48,21 @@ internal static class GroupRoomTests
             "Remembered assignments match repeated requests and yield to a quoted member");
         var restored = JsonSerializer.Deserialize<GroupRoom>(JsonSerializer.Serialize(room))!;
         check(restored.Recipients("Newer question", null).Single().Id == b.Id, "Group assignment memory survives reload");
+        var example = room.AddRequest("@editor-2 review release notes");
+        room.RememberAssignment(example, b);
+        var similar = room.AddRequest("Please review the release notes before shipping");
+        check(similar.Replies.Single().MemberId == b.Id && room.Recipients("Review the budget", null).Single() == a,
+            "A manually remembered assignment routes similar work and leaves unrelated work alone");
+        check(room.Recipients("@editor review release notes", null).Single() == a &&
+            room.Recipients("Review release notes", a.Id).Single() == a,
+            "An explicit mention or quote takes precedence over a remembered assignment");
+        check(room.Recipients("Review release notes", null, hasAttachments: true).Single() == a,
+            "New assignments only match requests with the same attachment context");
+        var reloadedRules = JsonSerializer.Deserialize<GroupRoom>(JsonSerializer.Serialize(room))!;
+        check(reloadedRules.Recipients("Review updated release notes", null).Single().Id == b.Id,
+            "Similarity routing survives reload of a newly remembered assignment");
         b.Active = false;
+        check(room.MentionSuggestions("@editor-2") is null, "Former members are not suggested");
         check(room.Recipients("Newer question", null).Single() == a, "Saved rules fall back when the assigned member becomes inactive");
         check(restored.Requests[0].Replies[0].Entries[0].Text == "Relevant room reply" &&
               restored.Requests[1].Replies.Count == 2 && restored.Requests[1].Replies.All(reply => reply.State == GroupReplyState.Queued),

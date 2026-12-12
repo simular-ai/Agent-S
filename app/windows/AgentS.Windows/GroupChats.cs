@@ -154,6 +154,7 @@ public sealed partial class MainWindow
         else if (shownRoom == room)
         {
             GroupChatTitle.Text = room.Name;
+            RefreshGroupMentions();
             RedrawGroupRoom();
         }
     }
@@ -183,6 +184,7 @@ public sealed partial class MainWindow
             foreach (var (request, row) in cached.RequestRows) groupRequestRows[request] = row;
             GroupChatPane.Content = cached.Content;
             Composer.Text = draft.Text ?? "";
+            RefreshGroupMentions();
             RefreshGroupStatus();
             if (panelOpen) RenderGroupSidebar();
             return;
@@ -225,6 +227,7 @@ public sealed partial class MainWindow
             Content = chrome, Messages = groupMessages!, Scroll = groupScroll!, Status = groupStatus!,
             ClearQuote = groupClearQuote!, Resume = groupResume!, Revision = room.Revision,
         };
+        RefreshGroupMentions();
         RedrawGroupRoom();
     }
 
@@ -236,6 +239,7 @@ public sealed partial class MainWindow
         groupRequestRows.Clear();
         groupMessages = null; groupScroll = null; groupStatus = null; groupResume = null; groupClearQuote = null;
         groupQuote = null; shownRoom = null;
+        HideGroupMentions();
         GroupChatPane.Content = null;
         GroupChatTitle.Visibility = GroupChatPane.Visibility = GroupHeaderActions.Visibility = Visibility.Collapsed;
         groupComputerImages.Clear();
@@ -251,12 +255,13 @@ public sealed partial class MainWindow
         string text = Composer.Text.Trim();
         var files = DraftFiles(room);
         if (text.Length == 0 && files.Count == 0) return;
+        string requestText = text.Length > 0 ? text : ChatAttachments.Review;
         var quote = groupQuote;
         ChatAttachments? attachments = null;
         var paths = files.ToArray();
         if (paths.Length > 0)
         {
-            long limit = room.Recipients(text, quote?.Member).Min(member => HarnessRules.MaxAttachmentBytes(member.Session.Target));
+            long limit = room.Recipients(requestText, quote?.Member, hasAttachments: true).Min(member => HarnessRules.MaxAttachmentBytes(member.Session.Target));
             if (limit <= 0)
             {
                 Show("One or more recipients can't receive attachments. Choose recipients that support files.");
@@ -269,7 +274,7 @@ public sealed partial class MainWindow
                 return;
             }
         }
-        var request = room.AddRequest(text.Length > 0 ? text : ChatAttachments.Review, quote?.Member, quote?.Text, attachments);
+        var request = room.AddRequest(requestText, quote?.Member, quote?.Text, attachments);
         savingGroupRequests.Add(request);
         files.Clear();
         attachmentError = null;
@@ -353,6 +358,7 @@ public sealed partial class MainWindow
                 Text = request.Text, Attachments = request.AttachmentNames.ToList(),
             });
             requestRow.HorizontalAlignment = HorizontalAlignment.Right;
+            if (GroupAssignmentMenu(room, request) is { } assignmentMenu) requestRow.ContextFlyout = assignmentMenu;
             groupRequestRows[request] = requestRow;
             messages.Children.Add(requestRow);
             foreach (var reply in request.Replies)

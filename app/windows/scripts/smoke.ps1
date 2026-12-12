@@ -376,6 +376,17 @@ try {
         $dmEditor = (Find-Element 'Composer' -Visible).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
         Assert-State ($dmEditor.Current.Value -eq 'Unsent individual draft') 'Switching back restores the individual chat draft'
         Select-ChatRow (Find-Element 'GroupChatRow' -Visible)
+        if (!$savedRoom) {
+            $groupEditor.SetValue('')
+            $groupComposer.SetFocus()
+            [System.Windows.Forms.SendKeys]::SendWait('@be')
+            $null = Find-Element 'GroupMentionPicker' -Visible
+            Assert-State ($null -ne (Find-NamedOption 'Beta (@beta)')) 'Typing a partial handle shows the matching group member'
+            [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+            $roomAfterCompletion = @(Get-Content -Raw $store | ConvertFrom-Json)[0]
+            Assert-State ($groupEditor.Current.Value -eq '@beta ' -and $roomAfterCompletion.Requests.Count -eq 0) 'Enter completes the mention without sending a group message'
+            $groupEditor.SetValue('')
+        }
         $marker = if ($GroupFollowUp) { 'GROUP-FOLLOWUP' } else { 'GROUP-OK' }
         $code = if ($GroupFollowUp) { 'Reply with GROUP-FOLLOWUP. Use no tools.' }
                 elseif ($GroupLocalModel) { '@beta Reply with GROUP-OK. Use no tools.' }
@@ -462,12 +473,25 @@ try {
         $task = Find-NamedOption $taskLabel
         Assert-State ($null -ne $task) 'Group Tasks lists the saved request and reply progress'
         $task.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-        if ($GroupLocalModel) {
+        if (!$GroupFollowUp) {
             (Find-NamedOption 'Remember assignment').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
             (Find-Element 'RememberGroupMember-beta' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
             (Find-Element 'MemoryTab' -Visible).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
-            Assert-State ($null -ne (Find-NamedOption 'Assign to Beta (@beta)')) 'A completed task can save an assignment rule'
+            Assert-State ($null -ne (Find-NamedOption 'Assign to Beta (@beta)')) 'A group task can save an assignment rule'
             (Find-Element 'GroupTasksButton' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        }
+        if (!$GroupLocalModel -and !$savedRoom) {
+            $similar = 'Please route this synthetic request again'
+            $groupEditor.SetValue($similar)
+            $groupComposer.SetFocus()
+            for ($attempt = 0; $attempt -lt 20 -and !$groupSend.Current.IsEnabled; $attempt++) { Start-Sleep -Milliseconds 50 }
+            Assert-State ($groupSend.Current.IsEnabled) 'An unaddressed follow-up can be sent'
+            [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+            Assert-State ($null -ne (Find-NamedOption $similar)) 'The unaddressed follow-up appears in the group transcript'
+            $saved = @(Get-Content -Raw $store | ConvertFrom-Json)[0]
+            $assigned = @($saved.Requests)[-1]
+            Assert-State ($assigned.Text -eq $similar -and $assigned.Replies.Count -eq 1 -and
+                $assigned.Replies[0].MemberId -eq $betaId) 'A similar unaddressed request goes to the remembered member'
         }
         Select-ChatRow (Find-NamedOption 'Idle fixture')
         Select-ChatRow (Find-Element 'GroupChatRow' -Visible)

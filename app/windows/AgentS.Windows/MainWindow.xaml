@@ -280,6 +280,11 @@
             <StackPanel x:Name="AttachmentStrip" Orientation="Horizontal" Spacing="6" />
           </ScrollViewer>
           <TextBlock x:Name="AttachmentNote" FontSize="13" TextWrapping="Wrap" Foreground="{ThemeResource MutedText}" Visibility="Collapsed" />
+          <ListView x:Name="GroupMentionPicker" Visibility="Collapsed" MaxHeight="160"
+                    Background="{ThemeResource CardBackground}" BorderBrush="{ThemeResource CardBorder}"
+                    BorderThickness="1" CornerRadius="12" IsItemClickEnabled="True"
+                    IsTabStop="False" ItemClick="GroupMentionClicked"
+                    AutomationProperties.Name="Mention a group member" AutomationProperties.AutomationId="GroupMentionPicker" />
           <Border x:Name="ComposerBorder" CornerRadius="24" BorderThickness="1" BorderBrush="{ThemeResource CardBorder}"
                   Background="{ThemeResource CardBackground}" Padding="8,6,8,6">
             <Grid ColumnSpacing="8">
@@ -292,7 +297,7 @@
               </Button>
               <TextBox x:Name="Composer" Grid.Column="1" AllowDrop="True" DragOver="ChatDragOver" DragLeave="ChatDragLeave" Drop="ChatDrop" PlaceholderText="Ask this agent to do something…" AcceptsReturn="True" TextWrapping="Wrap"
                        MaxHeight="160" FontSize="16" BorderThickness="0" Background="Transparent" VerticalAlignment="Center" Padding="0,8"
-                       AutomationProperties.Name="Message" AutomationProperties.AutomationId="Composer" PreviewKeyDown="ComposerPreviewKeyDown" TextChanged="ComposerChanged" Paste="ComposerPaste">
+                       AutomationProperties.Name="Message" AutomationProperties.AutomationId="Composer" PreviewKeyDown="ComposerPreviewKeyDown" TextChanged="ComposerChanged" GotFocus="ComposerFocused" Paste="ComposerPaste">
                 <TextBox.Resources>
                   <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent" />
                   <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent" />

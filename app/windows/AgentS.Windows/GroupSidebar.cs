@@ -123,27 +123,44 @@ public sealed partial class MainWindow
                     row.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0 });
             };
             GroupSidebarSections.Children.Add(open);
-            var assignmentRequest = room.AssignmentRequest(request.Text);
-            if (completed == 0 || assignmentRequest.Length == 0) continue;
-            var remember = new DropDownButton { Content = "Remember assignment" };
-            var choices = new MenuFlyout();
-            foreach (var member in room.Members.Where(member => member.Active))
-            {
-                var item = new MenuFlyoutItem { Text = member.Session.Name };
-                AutomationProperties.SetAutomationId(item, "RememberGroupMember-" + member.Handle);
-                item.Click += async (_, _) =>
-                {
-                    await EditGroupAssignments(room, () =>
-                    {
-                        room.Assignments.RemoveAll(rule => GroupRoom.SameRequest(rule.Request, assignmentRequest));
-                        room.Assignments.Add(new(assignmentRequest, member.Id));
-                    });
-                };
-                choices.Items.Add(item);
-            }
-            remember.Flyout = choices;
-            GroupSidebarSections.Children.Add(remember);
+            if (GroupAssignmentChoices(room, request) is not { } choices) continue;
+            var menu = new MenuFlyout();
+            foreach (var choice in choices) menu.Items.Add(choice);
+            GroupSidebarSections.Children.Add(new DropDownButton { Content = "Remember assignment", Flyout = menu });
         }
+    }
+
+    private GroupMember[] GroupAssignmentCandidates(GroupRoom room, GroupRequest request) => room.Members
+        .Where(member => member.Active && conversations.Any(member.MatchesRoute)
+            && (request.AttachmentNames.Length == 0 || HarnessRules.AcceptsAttachments(member.Session.Target)))
+        .ToArray();
+
+    private MenuFlyoutItem[]? GroupAssignmentChoices(GroupRoom room, GroupRequest request)
+    {
+        if (!room.CanRememberAssignment(request)) return null;
+        var candidates = GroupAssignmentCandidates(room, request);
+        if (candidates.Length < 2) return null;
+        return candidates.Select(member =>
+        {
+            var item = new MenuFlyoutItem { Text = $"{member.Session.Name} (@{member.Handle})" };
+            AutomationProperties.SetAutomationId(item, "RememberGroupMember-" + member.Handle);
+            item.Click += async (_, _) =>
+            {
+                if (GroupAssignmentCandidates(room, request).Contains(member))
+                    await EditGroupAssignments(room, () => room.RememberAssignment(request, member));
+            };
+            return item;
+        }).ToArray();
+    }
+
+    private MenuFlyout? GroupAssignmentMenu(GroupRoom room, GroupRequest request)
+    {
+        if (GroupAssignmentChoices(room, request) is not { } choices) return null;
+        var menu = new MenuFlyout();
+        var remember = new MenuFlyoutSubItem { Text = "Remember assignment" };
+        foreach (var choice in choices) remember.Items.Add(choice);
+        menu.Items.Add(remember);
+        return menu;
     }
 
     private bool savingGroupAssignments;
@@ -168,11 +185,11 @@ public sealed partial class MainWindow
     {
         GroupSidebarSections.Children.Add(GroupSidebarTitle("Assignment memory"));
         if (room.Assignments.Count == 0)
-            GroupSidebarSections.Children.Add(Muted("Use Remember assignment on a completed task to reuse its assignment for the same request."));
+            GroupSidebarSections.Children.Add(Muted("Use Remember assignment on a message or task to choose an agent for similar requests."));
         foreach (var rule in room.Assignments.AsEnumerable().Reverse())
         {
             var member = room.Members.FirstOrDefault(candidate => candidate.Active && candidate.Id == rule.MemberId);
-            GroupSidebarSections.Children.Add(GroupSidebarTitle(rule.Request));
+            GroupSidebarSections.Children.Add(GroupSidebarTitle($"If the request is similar to “{rule.Request}”"));
             GroupSidebarSections.Children.Add(Muted(member is null ? "Assigned member unavailable" : $"Assign to {member.Session.Name} (@{member.Handle})"));
             var remove = new Button { Content = "Remove rule" };
             remove.Click += async (_, _) => await EditGroupAssignments(room, () => room.Assignments.Remove(rule));
