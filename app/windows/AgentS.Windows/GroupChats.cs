@@ -18,8 +18,8 @@ public sealed partial class MainWindow
     private GroupRoom? shownRoom;
     private StackPanel? groupMessages;
     private ScrollViewer? groupScroll;
-    private TextBox? groupComposer;
     private TextBlock? groupStatus;
+    private Button? groupClearQuote;
     private Button? groupResume;
     private (string Member, string Text)? groupQuote;
 
@@ -151,7 +151,6 @@ public sealed partial class MainWindow
         chrome.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         chrome.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         chrome.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        chrome.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         var manage = new Button { Content = "Manage members" };
         manage.Click += async (_, _) => await EditGroupRoom(room);
@@ -168,43 +167,29 @@ public sealed partial class MainWindow
         groupScroll = new ScrollViewer { Content = groupMessages, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         Grid.SetRow(groupScroll, 1);
         chrome.Children.Add(groupScroll);
-        groupStatus = new TextBlock { TextWrapping = TextWrapping.Wrap };
-        Grid.SetRow(groupStatus, 2);
-        chrome.Children.Add(groupStatus);
-        var compose = new StackPanel { Spacing = 8 };
-        groupComposer = new TextBox
-        {
-            AcceptsReturn = true, MaxHeight = 130, TextWrapping = TextWrapping.Wrap,
-            Text = draft.Text ?? "",
-            PlaceholderText = "Message the group or @mention a member",
-        };
-        AutomationProperties.SetAutomationId(groupComposer, "GroupComposer");
-        var composer = groupComposer;
-        composer.Paste += async (_, args) => await PasteComposerLinks(composer, args,
-            global::Windows.ApplicationModel.DataTransfer.Clipboard.GetContent(), () => shownRoom == room);
-        compose.Children.Add(composer);
-        var commands = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        var send = new Button { Content = "Send" };
-        AutomationProperties.SetAutomationId(send, "SendGroupMessage");
-        send.Click += async (_, _) => await SendGroupMessage(room);
-        var clearQuote = new Button { Content = "Clear quote" };
-        clearQuote.Click += (_, _) => { groupQuote = null; RefreshGroupStatus(); };
-        commands.Children.Add(send);
-        commands.Children.Add(clearQuote);
-        compose.Children.Add(commands);
-        Grid.SetRow(compose, 3);
-        chrome.Children.Add(compose);
+        var statusRow = new Grid { ColumnSpacing = 8 };
+        statusRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        statusRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        groupStatus = new TextBlock { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+        groupClearQuote = new Button { Content = "Clear quote" };
+        groupClearQuote.Click += (_, _) => { groupQuote = null; RefreshGroupStatus(); };
+        Grid.SetColumn(groupClearQuote, 1);
+        statusRow.Children.Add(groupStatus);
+        statusRow.Children.Add(groupClearQuote);
+        Grid.SetRow(statusRow, 2);
+        chrome.Children.Add(statusRow);
         GroupChatPane.Content = chrome;
+        Composer.Text = draft.Text ?? "";
         RedrawGroupRoom();
     }
 
     private void CloseGroupRoom()
     {
         if (shownRoom is not { } room) return;
-        roomDrafts[room] = (groupComposer?.Text ?? "", groupQuote);
+        roomDrafts[room] = (Composer.Text, groupQuote);
         roomReplySurfaces.Clear();
         groupRequestRows.Clear();
-        groupComposer = null; groupMessages = null; groupScroll = null; groupStatus = null; groupResume = null;
+        groupMessages = null; groupScroll = null; groupStatus = null; groupResume = null; groupClearQuote = null;
         groupQuote = null; shownRoom = null;
         GroupChatPane.Content = null;
         GroupChatTitle.Visibility = GroupChatPane.Visibility = Visibility.Collapsed;
@@ -213,16 +198,23 @@ public sealed partial class MainWindow
 
     private async Task SendGroupMessage(GroupRoom room)
     {
-        if (shownRoom != room || groupComposer is not { } editor || editor.Text.Trim() is not { Length: > 0 } text) return;
+        if (shownRoom != room || Composer.Text.Trim() is not { Length: > 0 } text) return;
         if (!room.Members.Any(member => member.Active)) return;
         var quote = groupQuote;
-        editor.Text = "";
         groupQuote = null;
+        Composer.Text = "";
+        RefreshGroupStatus();
         var request = room.AddRequest(text, quote?.Member, quote?.Text);
         if (!await SaveGroupRooms())
         {
             room.Requests.Remove(request);
-            if (shownRoom == room && editor.Text.Length == 0) editor.Text = text;
+            if (shownRoom == room && Composer.Text.Length == 0)
+            {
+                groupQuote ??= quote;
+                Composer.Text = text;
+            }
+            else if (shownRoom != room && roomDrafts.TryGetValue(room, out var draft) && draft.Text.Length == 0)
+                roomDrafts[room] = (text, quote);
             return;
         }
         enabledGroupQueues.Add(room);
@@ -239,6 +231,8 @@ public sealed partial class MainWindow
         string queued = pending == 0 ? "" : $" · {pending} queued";
         status.Text = (groupQuote is { } quote ? "Replying to: " + (quote.Text.Length > 100 ? quote.Text[..100] + "…" : quote.Text) + "\n" : "") + members + queued;
         groupResume.Visibility = pending != 0 && !enabledGroupQueues.Contains(room) ? Visibility.Visible : Visibility.Collapsed;
+        if (groupClearQuote is not null)
+            groupClearQuote.Visibility = groupQuote is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void OpenGroupTasks(Button button, GroupRoom room)
@@ -302,7 +296,7 @@ public sealed partial class MainWindow
                     {
                         groupQuote = (reply.MemberId, answer);
                         RefreshGroupStatus();
-                        groupComposer?.Focus(FocusState.Programmatic);
+                        Composer.Focus(FocusState.Programmatic);
                     };
                     title.Children.Add(replyButton);
                 }

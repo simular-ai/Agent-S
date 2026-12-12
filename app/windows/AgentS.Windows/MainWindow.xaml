@@ -216,12 +216,11 @@
         </Button>
       </Grid>
       <Grid Grid.Row="1" MaxWidth="760">
-        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
         <InfoBar x:Name="Notice" IsOpen="False" IsClosable="True" />
         <ContentControl x:Name="GroupChatPane" Grid.Row="1" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
                         Visibility="Collapsed" />
-        <Grid x:Name="DirectChatPane" Grid.Row="1" RowSpacing="12" Margin="0,12,0,0">
-        <Grid.RowDefinitions><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+        <Grid x:Name="DirectChatPane" Grid.Row="1" Margin="0,12,0,0">
         <ScrollViewer x:Name="Transcript" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
                       HorizontalContentAlignment="Stretch">
           <StackPanel Padding="0,8">
@@ -246,7 +245,8 @@
                 ToolTipService.ToolTip="Jump to latest message" AutomationProperties.Name="Jump to latest message">
           <FontIcon Glyph="&#xE74B;" FontSize="14" />
         </Button>
-        <StackPanel Grid.Row="1" Spacing="8">
+        </Grid>
+        <StackPanel Grid.Row="2" Spacing="8" Margin="0,12,0,0">
           <!-- Follow-ups sent while a turn runs (FollowUps.cs). -->
           <StackPanel x:Name="QueueStrip" Spacing="6" Visibility="Collapsed" />
           <!-- Status above the composer, as on macOS: the computer is off, needs setup, or a model is missing. -->
@@ -298,7 +298,6 @@
             </Grid>
           </Border>
         </StackPanel>
-        </Grid>
       </Grid>
     </Grid>
 

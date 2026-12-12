@@ -355,13 +355,20 @@ try {
         Assert-State ($groupRow.Current.Name -eq 'Routing smoke room') 'Saved group appears as a sidebar row'
         $firstDm = Find-NamedOption "Idle fixture"
         Assert-State ($null -ne $firstDm -and $groupRow.Current.BoundingRectangle.Bottom -lt $firstDm.Current.BoundingRectangle.Top) "Group chats appear above individual chats in the sidebar"
-        $groupEditor = (Find-Element 'GroupComposer' -Visible).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        $groupComposer = Find-Element 'Composer' -Visible
+        $groupSend = Find-Element 'SendButton' -Visible
+        Assert-State (-not $groupSend.Current.IsEnabled) 'The group Send button stays disabled for an empty draft'
+        if ($CheckClipboard) { Check-ComposerClipboard $groupComposer }
+        $groupEditor = $groupComposer.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
         $groupEditor.SetValue('Unsent group draft')
         Select-ChatRow (Find-NamedOption 'Idle fixture')
-        $dmEditor = (Find-Element 'Composer' -Visible).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        $dmComposer = Find-Element 'Composer' -Visible
+        $dmSend = Find-Element 'SendButton' -Visible
+        Assert-State ((($groupComposer.GetRuntimeId() -join ',') -eq ($dmComposer.GetRuntimeId() -join ',')) -and
+                      (($groupSend.GetRuntimeId() -join ',') -eq ($dmSend.GetRuntimeId() -join ','))) 'Group chats and DMs share the same composer and Send button'
+        $dmEditor = $dmComposer.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
         $dmEditor.SetValue('Unsent individual draft')
         Select-ChatRow (Find-Element 'GroupChatRow' -Visible)
-        $groupEditor = (Find-Element 'GroupComposer' -Visible).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
         Assert-State ($groupEditor.Current.Value -eq 'Unsent group draft') 'Group opens inside the main window and keeps its own draft'
         Select-ChatRow (Find-NamedOption 'Idle fixture')
         $dmEditor = (Find-Element 'Composer' -Visible).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
@@ -382,8 +389,14 @@ try {
             (Find-NamedOption 'Reply').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
         }
         if (!$savedRoom -or $GroupFollowUp) {
-            (Find-Element 'GroupComposer' -Visible).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($code)
-            (Find-Element 'SendGroupMessage' -Visible).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            $groupEditor.SetValue($code)
+            $groupComposer.SetFocus()
+            Assert-State $groupComposer.Current.HasKeyboardFocus 'The group composer has keyboard focus before sending'
+            [System.Windows.Forms.SendKeys]::SendWait('+{ENTER}')
+            for ($attempt = 0; $attempt -lt 20 -and $groupEditor.Current.Value -notmatch "[`r`n]"; $attempt++) { Start-Sleep -Milliseconds 50 }
+            Assert-State ($groupEditor.Current.Value -match "[`r`n]") 'Shift+Enter inserts a new line in the group composer'
+            $groupEditor.SetValue($code)
+            [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
         }
         Assert-State ($null -ne (Find-NamedOption $code)) 'Group transcript shows the request'
         if ($GroupLocalModel) {

@@ -87,6 +87,11 @@ public sealed partial class MainWindow
     /// <summary>Pasting copied files, or an image, attaches it; text pastes as usual.</summary>
     private async void ComposerPaste(object sender, TextControlPasteEventArgs e)
     {
+        if (shownRoom is { } room)
+        {
+            await PasteComposerLinks(Composer, e, Clipboard.GetContent(), () => shownRoom == room);
+            return;
+        }
         if (selected is not { } owner) return;
         var content = Clipboard.GetContent();
         if (CanAttach(owner) && content.Contains(StandardDataFormats.StorageItems))

@@ -347,7 +347,7 @@ public sealed partial class MainWindow : Window
         bool computerBusy = waitFor is not null;
         Agents.IsEnabled = AccountsButton.IsEnabled = !busy;
         NewAgentButton.IsEnabled = !busy && storageReady;
-        Composer.IsEnabled = !busy && selected is not null;
+        Composer.IsEnabled = !busy && (selected is not null || shownRoom is not null);
         bool hasDraft = HasDraft;
         // One button: Stop while this agent works and the draft is empty, otherwise Send (a follow-up while running).
         bool showStop = mine && !hasDraft;
@@ -373,7 +373,8 @@ public sealed partial class MainWindow : Window
         var modelAction = mine ? "Switch after this answer" : "Switch the harness or the model";
         ToolTipService.SetToolTip(ModelPill, selected is null ? modelAction : $"{ModelPillText.Text}\n{modelAction}");
         UpdateApproval();
-        Composer.PlaceholderText = selected is null ? "Create an agent to start…"
+        Composer.PlaceholderText = shownRoom is not null ? "Message the group or @mention a member…"
+            : selected is null ? "Create an agent to start…"
             : mine && TurnOf(selected)?.StopRequested == true ? "Stopping the current turn…"
             : mine ? "Queue a follow-up…"
             : waitFor is { Owner: var other } ? $"Queue a message for when {other.Name} finishes…"
@@ -1279,15 +1280,18 @@ public sealed partial class MainWindow : Window
         }
         // Each conversation keeps its own draft as the selection changes.
         if (selected is not null) drafts[selected] = Composer.Text;
-        selected = next; usage = null; boxState = null;
-        Composer.Text = selected is not null && drafts.TryGetValue(selected, out var draft) ? draft : "";
         CloseGroupRoom();
+        selected = next; usage = null; boxState = null;
         if (room is not null)
         {
             if (panelOpen) HideComputerPanel();
             OpenGroupRoom(room);
         }
-        else Redraw(Chat);
+        else
+        {
+            Composer.Text = selected is not null ? drafts.GetValueOrDefault(selected, "") : "";
+            Redraw(Chat);
+        }
         Controls();
         if (!busy && selected?.Target == ConversationTarget.Sai && client is not null && computers.Length == 0)
             await Refresh();
@@ -1556,8 +1560,9 @@ public sealed partial class MainWindow : Window
 
     private void Send(object sender, RoutedEventArgs e)
     {
-        if (busy || selected is null) return;
-        var owner = selected;
+        if (busy) return;
+        if (shownRoom is { } room) { _ = SendGroupMessage(room); return; }
+        if (selected is not { } owner) return;
         var files = DraftFiles(owner);
         if (string.IsNullOrWhiteSpace(Composer.Text) && files.Count == 0) return;
         var message = Composer.Text.Trim();
