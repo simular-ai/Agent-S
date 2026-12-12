@@ -21,6 +21,24 @@ internal static class ThisPcTests
             "This PC target and provider are saved by name");
         check(!JsonSerializer.Serialize(new ChatEntry { Text = "x", LocalAnswer = _ => { } }).Contains("LocalAnswer"), "Pending approvals are never saved to history");
 
+        var sourceAgent = new Conversation
+        {
+            Name = "Editor", Target = ConversationTarget.Box, ComputerId = "computer", ModelId = "gemma4",
+            Harness = PrivateHarness.Codex, Provider = ModelProvider.OpenRouter, AutoApprove = true,
+            BoxName = "work", Color = "Blue", SessionId = "session",
+            Entries = [new ChatEntry { Role = "You", Text = "old" }],
+        };
+        sourceAgent.HarnessSessions[PrivateHarness.Codex] = "codex-session";
+        sourceAgent.AccountSessions[ModelProvider.OpenRouter] = "account-session";
+        sourceAgent.PrivateAttachmentPaths.Add("C:/copy.txt");
+        var clone = sourceAgent.Clone("Editor copy");
+        check(clone.Id != sourceAgent.Id && clone.Name == "Editor copy" && clone.Target == ConversationTarget.Box &&
+              clone.ComputerId == "computer" && clone.ModelId == "gemma4" && clone.Harness == PrivateHarness.Codex &&
+              clone.Provider == ModelProvider.OpenRouter && clone.AutoApprove == true && clone.BoxName == "work" &&
+              clone.Color == "Blue" && clone.SessionId is null && clone.Entries.Count == 0 &&
+              clone.HarnessSessions.Count == 0 && clone.AccountSessions.Count == 0 && clone.PrivateAttachmentPaths.Count == 0,
+            "A cloned agent keeps its route and settings but starts a fresh conversation");
+
         check(restored.ThisPcHarness == PrivateHarness.ClaudeCode, "Older This PC agents keep Claude Code");
         foreach (var harness in new[] { PrivateHarness.Codex, PrivateHarness.DeepSeek })
         {

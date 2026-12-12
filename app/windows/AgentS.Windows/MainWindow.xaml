@@ -95,6 +95,7 @@
                     <MenuFlyoutItem Text="Use default color" Click="ColorFromMenu" Tag="{x:Bind}" />
                   </MenuFlyoutSubItem>
                   <MenuFlyoutItem Text="New conversation" Click="NewConversationFromMenu" Tag="{x:Bind}"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8BD;" /></MenuFlyoutItem.Icon></MenuFlyoutItem>
+                  <MenuFlyoutItem Text="Clone agent" Click="CloneFromMenu" Tag="{x:Bind}"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8C8;" /></MenuFlyoutItem.Icon></MenuFlyoutItem>
                   <MenuFlyoutSeparator />
                   <MenuFlyoutItem Text="Move up" Click="MoveFromMenu" Tag="{x:Bind}"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE74A;" /></MenuFlyoutItem.Icon></MenuFlyoutItem>
                   <MenuFlyoutItem Text="Move down" Click="MoveFromMenu" Tag="{x:Bind}"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE74B;" /></MenuFlyoutItem.Icon></MenuFlyoutItem>
