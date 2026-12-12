@@ -17,7 +17,21 @@ internal static class BoxTests
         var blocked = args[args.IndexOf("--disallowedTools") + 1];
         check(new[] { "box_delete", "box_upgrade", "billing", "box_create", "box_restore_paths" }.All(t => blocked.Contains("mcp__box__" + t)),
             "Tools that change the account or boxes are blocked");
+        var accountArgs = Box.ClaudeArguments("open example.com", null, "C:/p/box-mcp.json", "work", usesAccount: true);
+        check(accountArgs.Contains("--no-chrome") && accountArgs[accountArgs.IndexOf("--allowedTools") + 1] == Box.AccountToolRule
+              && accountArgs[accountArgs.IndexOf("--permission-mode") + 1] == "dontAsk"
+              && accountArgs[^2] == "--" && accountArgs[^1] == "open example.com",
+            "A Box account turn allows only Box tools, denies the rest and keeps Chrome out");
+        check(accountArgs.Contains("--settings")
+              && accountArgs.Any(a => a.Contains("disableClaudeAiConnectors", StringComparison.Ordinal)),
+            "A Box turn on a Claude Code account keeps the account's connectors and plugins out");
+        check(!args.Contains("--no-chrome") && args[args.IndexOf("--permission-mode") + 1] == "bypassPermissions",
+            "A Box proxy turn keeps the Box sandbox's bypass mode");
         check(Box.Instructions("work").Contains("the box named \"work\"") && Box.Instructions(null).Contains("default Simular Box"), "Instructions name the chosen box");
+        check(Box.InstructionsFor(PrivateHarness.ClaudeCode, "work").Contains("mcp__box__")
+              && !Box.InstructionsFor(PrivateHarness.Codex, "work").Contains("mcp__box__")
+              && Box.InstructionsFor(PrivateHarness.DeepSeek, "work").Contains("Box tools provided by Agent S"),
+            "Box shows and sends the instructions the selected harness receives");
         check(Box.McpConfig.Contains("${BOX_TOKEN}") && Box.McpConfig.Contains(Box.McpUrl), "The MCP config names the key's variable, never the key");
         check(Box.ToolLabel("mcp__box__browser_navigate") == "browser_navigate" && Box.IsAsleep("Hibernated") && !Box.IsAsleep("running") && !Box.IsAsleep(null),
             "Tool labels and sleep states");
@@ -47,6 +61,24 @@ internal static class BoxTests
         catch (BoxException error) { check(error.Message.Contains("no such box"), "A Box tool error is reported"); }
         check(server.Methods.Skip(beforeWake).SequenceEqual(["tools/call"]), "An ordinary wake error does not replay the tool call");
         server.ToolError = false;
+
+        var current = "first-key";
+        using (var renewed = new BoxClient(_ => Task.FromResult(current), server))
+        {
+            int start = server.Methods.Count;
+            await renewed.Status(null);
+            check(server.Methods.Skip(start).SequenceEqual(["initialize", "notifications/initialized", "tools/call"])
+                  && server.Auth.Skip(start).All(a => a == "Bearer first-key"), "A Box client starts a session with the current token");
+            start = server.Methods.Count;
+            await renewed.Status(null);
+            check(server.Methods.Skip(start).SequenceEqual(["tools/call"]) && server.Auth[^1] == "Bearer first-key",
+                "An unchanged token keeps the MCP session");
+            current = "renewed-key";
+            start = server.Methods.Count;
+            await renewed.Status(null);
+            check(server.Methods.Skip(start).SequenceEqual(["initialize", "notifications/initialized", "tools/call"])
+                  && server.Auth.Skip(start).All(a => a == "Bearer renewed-key"), "A renewed token starts a new MCP session with it");
+        }
         server.Status = HttpStatusCode.Unauthorized;
         try { await new BoxClient("revoked", server).Status(null); check(false, "A rejected key is reported"); }
         catch (BoxException error) { check(error.Message.Contains("rejected"), "A rejected key is reported"); }

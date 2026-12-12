@@ -16,6 +16,8 @@ public sealed partial class MainWindow
         public string Id { get; } = Guid.NewGuid().ToString("N");
         public bool StopRequested, Stopped, SendingSteering;
         public Func<string, CancellationToken, Task<bool>>? Steer;
+        /// <summary>Why an outside event stopped the turn (for example, the Box connection changed).</summary>
+        public string? StopReason;
         /// <summary>This PC: approve the rest of this turn's actions without asking.</summary>
         public bool ApproveRest;
         /// <summary>Sai: the session ID, once it arrives.</summary>

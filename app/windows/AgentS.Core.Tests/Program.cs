@@ -114,6 +114,7 @@ await ThisPcTests.Run(Check);
 await WorkspaceCardTests.Run(Check);
 MarkdownTests.Run(Check);
 await BoxTests.Run(Check);
+await BoxOAuthTests.Run(Check);
 await BoxAgentToolsTests.Run(Check);
 await HostToolsTests.Run(Check);
 await SaiRuntimeTests.Run(Check);

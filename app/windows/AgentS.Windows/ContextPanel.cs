@@ -392,7 +392,7 @@ public sealed partial class MainWindow
         {
             ConversationTarget.Sai => null,
             ConversationTarget.Private => owner.Harness ?? PrivateHarness.AgentS,
-            ConversationTarget.ThisPc => owner.ThisPcHarness,
+            ConversationTarget.ThisPc or ConversationTarget.Box => owner.ThisPcHarness,
             _ => PrivateHarness.ClaudeCode,
         };
         Pair("Harness", harness is null ? "Sai" : harness.Value == PrivateHarness.AgentS ? "Agent S (built-in)" : harness.Value.DisplayName());
@@ -433,7 +433,7 @@ public sealed partial class MainWindow
     /// <summary>What the harness is told, as macOS shows it: the system prompt, AGENTS.md, or Box's tools.</summary>
     private static (string Label, string? Text) Instructions(Conversation owner, PrivateHarness? harness) => owner.Target switch
     {
-        ConversationTarget.Box => ("Simular Box tools", Box.Instructions(owner.BoxName)),
+        ConversationTarget.Box => ("Simular Box tools", Box.InstructionsFor(owner.ThisPcHarness, owner.BoxName)),
         ConversationTarget.ThisPc => ("Agent S tools and approvals",
             harness == PrivateHarness.ClaudeCode ? ThisPcAgent.Instructions(ThisPcRunner.PcToolPath) : ThisPcCommand.Instructions),
         ConversationTarget.Private when harness is PrivateHarness.Codex or PrivateHarness.DeepSeek => ("AGENTS.md, written before each turn", AgentInstructions.Text(harness.Value)),

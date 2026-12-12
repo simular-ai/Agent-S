@@ -37,12 +37,13 @@ public sealed partial class MainWindow : Window
     private bool IsBox => selected?.Target == ConversationTarget.Box;
     /// <summary>The selected Box's state as shown ("Running", "Asleep"), or null before it's known.</summary>
     private string? boxState;
+    private int boxConnectionRevision;
     /// <summary>The key the panel's image needs for the selected agent; a different agent's screen is never shown.</summary>
     private string? ScreenKindFor(Conversation? owner) => owner?.Target switch
     {
         ConversationTarget.Private => "private",
         ConversationTarget.ThisPc => "pc",
-        ConversationTarget.Box => "box:" + (owner.BoxName ?? ""),
+        ConversationTarget.Box => $"box:{boxConnectionRevision}:{owner.BoxName}",
         _ => null,
     };
     private Uri? liveViewUri;
@@ -71,10 +72,13 @@ public sealed partial class MainWindow : Window
         InitializeComputerView();
         InitializeChatExtras();
         ModelBrowser.Agents = () => conversations;
+        void BoxAccountChanged() => DispatcherQueue.TryEnqueue(BoxConnectionChanged);
+        BoxAccount.Changed += BoxAccountChanged;
         Closed += (_, _) =>
         {
             windowClosed = true;
             updateTimer?.Stop();
+            BoxAccount.Changed -= BoxAccountChanged;
             foreach (var active in turns.Values) active.Cancellation.Cancel();
             client?.Dispose();
             liveView?.Close();
@@ -270,7 +274,7 @@ public sealed partial class MainWindow : Window
             if (Secrets.ReadOpenRouter() is not null) foreach (var id in openRouterChoices) AddChoice(ModelProvider.OpenRouter, id);
             if (owner.Target is ConversationTarget.ThisPc or ConversationTarget.Box)
             {
-                if (owner.Target == ConversationTarget.ThisPc) AddAccountChoice(owner.ThisPcHarness);
+                AddAccountChoice(owner.ThisPcHarness);
                 var harnessMenu = new MenuFlyoutSubItem { Text = "Harness", IsEnabled = !IsWorking(owner) };
                 foreach (var harness in HarnessRules.Runnable(owner.Target))
                 {
@@ -430,13 +434,13 @@ public sealed partial class MainWindow : Window
         if (IsBox && selected is not null)
         {
             // ⋯ menu: open the live view, wake the box, refresh the screen.
-            bool hasBox = Secrets.ReadBox() is not null;
+            bool hasBox = BoxAccount.Connected;
             ScreenButton.IsEnabled = !busy && hasBox;
             ToolTipService.SetToolTip(ScreenButton, "Open the live view in your browser");
             WakeButton.Text = "Wake box"; WakeButton.IsEnabled = !busy && hasBox;
             RefreshButton.Text = "Refresh screen"; RefreshButton.IsEnabled = !busy && hasBox;
             ComputerName.Text = selected.BoxName ?? "Simular Box";
-            ComputerState.Text = !hasBox ? "Add your Box key in Accounts" : computerBusy ? "Working…" : boxState ?? "Simular Box";
+            ComputerState.Text = !hasBox ? "Connect Simular Box in Accounts" : computerBusy ? "Working…" : boxState ?? "Simular Box";
             StatusDot.Fill = new Microsoft.UI.Xaml.Media.SolidColorBrush(computerBusy || boxState is "Running"
                 ? global::Windows.UI.Color.FromArgb(255, 52, 199, 89) : global::Windows.UI.Color.FromArgb(255, 154, 154, 154));
         }
@@ -451,7 +455,7 @@ public sealed partial class MainWindow : Window
     {
         var image = IsPrivate ? privateScreenImage
             : otherScreen is { } screen && screen.Kind == ScreenKindFor(selected)
-                && (!IsBox || (boxState == "Running" && Secrets.ReadBox() is not null)) ? screen.Image : null;
+                && (!IsBox || (boxState == "Running" && BoxAccount.Connected)) ? screen.Image : null;
         if (PrivateScreen.Source != image) PrivateScreen.Source = image;
         bool showImage = image is not null;
         bool showLive = !IsPrivate && !IsThisPc && !IsBox && liveViewUri is not null && CurrentComputer?.Online == true;
@@ -465,8 +469,8 @@ public sealed partial class MainWindow : Window
         { PlaceholderTitle.Text = "This PC"; PlaceholderText.Text = "The agent works on this desktop. Screenshots it takes appear here."; return; }
         if (IsBox)
         {
-            if (Secrets.ReadBox() is null)
-            { PlaceholderTitle.Text = "Connect Simular Box"; PlaceholderText.Text = "Add your Box key to see this computer."; PlaceholderAction.Content = "Accounts"; }
+            if (!BoxAccount.Connected)
+            { PlaceholderTitle.Text = "Connect Simular Box"; PlaceholderText.Text = "Sign in or add a Box key to see this computer."; PlaceholderAction.Content = "Accounts"; }
             else if (boxState is "Asleep")
             { PlaceholderTitle.Text = "Your Box is asleep"; PlaceholderText.Text = "It wakes with the next task, or wake it now."; PlaceholderAction.Content = "Wake box"; }
             else
@@ -515,13 +519,14 @@ public sealed partial class MainWindow : Window
     private async Task RefreshBoxScreen()
     {
         if (selected is not { Target: ConversationTarget.Box } owner || !panelOpen || BoxRunner.Client() is not { } box) { Controls(); return; }
+        var kind = ScreenKindFor(owner)!;
         try
         {
             var (state, _) = await box.Status(owner.BoxName);
-            if (selected != owner) return;
+            if (selected != owner || ScreenKindFor(owner) != kind) return;
             boxState = Box.IsAsleep(state) ? "Asleep" : "Running";
             if (boxState == "Running" && await box.Screenshot(owner.BoxName) is { } png && selected == owner)
-                await ShowPrivateScreen(png, ScreenKindFor(owner)!);
+                await ShowPrivateScreen(png, kind);
         }
         catch (Exception error) when (error is BoxException or TaskCanceledException or HttpRequestException)
         {
@@ -863,7 +868,7 @@ public sealed partial class MainWindow : Window
             Header = "Model provider", HorizontalAlignment = HorizontalAlignment.Stretch,
         };
         Id(pcProvider, "PcProvider");
-        SetProviderChoices(pcProvider, target.SelectedIndex == PcMode ? SelectedPcHarness() : null, ModelProvider.Ollama);
+        SetProviderChoices(pcProvider, target.SelectedIndex is PcMode or BoxMode ? SelectedPcHarness() : null, ModelProvider.Ollama);
         var pcAccount = new HarnessAccountPanel();
         var pcModel = new ComboBox { Header = "Model", HorizontalAlignment = HorizontalAlignment.Stretch, IsEditable = true };
         Id(pcModel, "PcModel");
@@ -910,6 +915,7 @@ public sealed partial class MainWindow : Window
         boxKeyPanel.Children.Add(boxKey); boxKeyPanel.Children.Add(boxKeyActions);
         var boxName = new TextBox { Header = "Box", PlaceholderText = "Your default box", Description = "Leave empty for the account's default box, or type a box's name." };
         Id(boxName, "BoxName");
+        using var boxSignIn = new CancellationTokenSource();
         var boxPanel = new StackPanel { Spacing = 12 };
         boxPanel.Children.Add(boxKeyPanel); boxPanel.Children.Add(boxName);
 
@@ -943,8 +949,8 @@ public sealed partial class MainWindow : Window
             };
             pcNotice.ActionButton = missing is null || missing.StartsWith("Install Git", StringComparison.Ordinal) ? null : pcInstall;
             boxPanel.Visibility = mode == BoxMode ? Visibility.Visible : Visibility.Collapsed;
-            bool hasBoxKey = Secrets.ReadBox() is not null;
-            boxKeyPanel.Visibility = hasBoxKey ? Visibility.Collapsed : Visibility.Visible;
+            bool hasBoxConnection = BoxAccount.Connected;
+            boxKeyPanel.Visibility = hasBoxConnection ? Visibility.Collapsed : Visibility.Visible;
             cloud.Visibility = useCloud ? Visibility.Visible : Visibility.Collapsed;
             keyPanel.Visibility = client is null ? Visibility.Visible : Visibility.Collapsed;
             choices.Visibility = client is not null && computers.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -952,7 +958,7 @@ public sealed partial class MainWindow : Window
             bool hasOpenRouterKey = Secrets.ReadOpenRouter() is not null;
             openRouterPanel.Visibility = UseOpenRouter() && !hasOpenRouterKey ? Visibility.Visible : Visibility.Collapsed;
             pcModelField.Visibility = UseAccount() ? Visibility.Collapsed : Visibility.Visible;
-            pcAccount.ShowProvider(mode == PcMode ? SelectedProvider(pcProvider) : ModelProvider.Ollama);
+            pcAccount.ShowProvider(mode is PcMode or BoxMode ? SelectedProvider(pcProvider) : ModelProvider.Ollama);
             privateAccount.ShowProvider(mode == PrivateMode ? SelectedProvider(privateProvider) : ModelProvider.Ollama);
             string? blocker = name.Text.Trim().Length == 0 ? "Give the agent a name." : mode switch
             {
@@ -960,7 +966,7 @@ public sealed partial class MainWindow : Window
                     : loadingCloud ? "Loading your computers…"
                     : computer.SelectedItem is not Computer ? "Choose a computer to continue." : null,
                 PcMode or BoxMode => missing is not null ? missing
-                    : mode == BoxMode && !hasBoxKey ? "Add your Simular Box key to continue."
+                    : mode == BoxMode && !hasBoxConnection ? "Sign in to Simular Box or add a key to continue."
                     : UseAccount() ? null
                     : UseOpenRouter() && !hasOpenRouterKey ? "Add your OpenRouter key to continue."
                     : !UseOpenRouter() && !checkedPc ? "Checking Ollama…"
@@ -1153,7 +1159,7 @@ public sealed partial class MainWindow : Window
 
         target.SelectionChanged += async (_, _) =>
         {
-            SetProviderChoices(pcProvider, Mode() == PcMode ? SelectedPcHarness() : null, SelectedProvider(pcProvider));
+            SetProviderChoices(pcProvider, Mode() is PcMode or BoxMode ? SelectedPcHarness() : null, SelectedProvider(pcProvider));
             if (name.Text.Trim() is "" or "Private agent" or "PC agent" or "Cloud agent" or "Box agent") name.Text = Suggested(Mode());
             if (Mode() is PcMode or BoxMode) ShowPcModels();
             SetMode();
@@ -1165,7 +1171,7 @@ public sealed partial class MainWindow : Window
         name.TextChanged += (_, _) => SetMode();
         pcHarness.SelectionChanged += (_, _) =>
         {
-            SetProviderChoices(pcProvider, Mode() == PcMode ? SelectedPcHarness() : null, SelectedProvider(pcProvider));
+            SetProviderChoices(pcProvider, Mode() is PcMode or BoxMode ? SelectedPcHarness() : null, SelectedProvider(pcProvider));
             SetMode();
         };
         pcProvider.SelectionChanged += async (_, _) =>
@@ -1201,7 +1207,7 @@ public sealed partial class MainWindow : Window
         {
             var value = boxKey.Password.Trim();
             if (value.Length == 0) return;
-            try { Secrets.SaveBox(value); } catch (Exception failure) { Error(failure); }
+            try { Secrets.SaveBox(value); BoxConnectionChanged(); } catch (Exception failure) { Error(failure); }
             boxKey.Password = ""; SetMode();
         };
         saveOpenRouter.Click += (_, _) =>
@@ -1223,6 +1229,12 @@ public sealed partial class MainWindow : Window
             try { await LoadCloud(() => UseSaiKey(value)); }
             finally { key.Password = ""; connect.IsEnabled = true; }
         }
+
+        boxPanel.Children.Insert(0, BoxSignInPanel(boxSignIn.Token, () =>
+        {
+            BoxConnectionChanged();
+            SetMode();
+        }, allowDisconnect: false));
 
         SetCloudChoices(null);
         // Opened again while setup runs in the background (from an earlier New agent): say so, and refresh when it ends.
@@ -1248,7 +1260,10 @@ public sealed partial class MainWindow : Window
         }
         if (startCloud && computers.Length == 0) _ = LoadCloud(Refresh);
 
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        ContentDialogResult result;
+        try { result = await dialog.ShowAsync(); }
+        finally { boxSignIn.Cancel(); }
+        if (result != ContentDialogResult.Primary) return;
         var conversation = new Conversation { Name = name.Text.Trim() };
         if (Mode() is PcMode or BoxMode)
         {
@@ -1256,7 +1271,7 @@ public sealed partial class MainWindow : Window
             if (pcChoice == "") return;
             conversation.Target = Mode() == BoxMode ? ConversationTarget.Box : ConversationTarget.ThisPc;
             if (Mode() == BoxMode && boxName.Text.Trim() is { Length: > 0 } chosenBox) conversation.BoxName = chosenBox;
-            conversation.Harness = SelectedPcHarness();
+            conversation.Harness = UseAccount() ? SelectedProvider(pcProvider).AccountHarness() : SelectedPcHarness();
             conversation.Provider = SelectedProvider(pcProvider);
             conversation.ModelId = pcChoice;
         }
@@ -1627,6 +1642,8 @@ public sealed partial class MainWindow : Window
         if (!local && !pc && !onBox && (owner.Target != ConversationTarget.Sai || client is null)) { Show("Connect your Sai account in Settings first."); return false; }
         if (!local && !pc && !onBox && computers.All(c => c.Id != owner.ComputerId)) { Show("The saved computer is not available on this account. Refresh computers or create a new agent."); return false; }
         if (pc && ThisPcRunner.Missing(owner.ThisPcHarness) is { } missing) { Show(missing); return false; }
+        if (onBox && !BoxAccount.Connected) { Show("Connect Simular Box in Settings first."); return false; }
+        if (onBox && BoxRunner.Missing(owner.ThisPcHarness) is { } boxMissing) { Show(boxMissing); return false; }
         if (local && !PrivateComputer.IsConfigured) { Show("This PC's Private computer isn't set up yet. Choose New agent › Private › Set up this PC."); return false; }
         return GetChatAccountState(owner) is not { SignedIn: false };
     }
@@ -1730,7 +1747,13 @@ public sealed partial class MainWindow : Window
             succeeded = !current.Stopped && !current.StopRequested;
         }
         catch (OperationCanceledException) when (current.Stopped)
-        { Show(local ? "Private turn stopped." : pc ? "Stopped. Nothing else runs on this PC." : onBox ? "Stopped. The harness was closed; a Box action already sent may still finish." : "Sai confirmed the stop request.", false); }
+        {
+            Show(current.StopReason is { } reason ? $"Stopped: {reason}."
+                : local ? "Private turn stopped."
+                : pc ? "Stopped. Nothing else runs on this PC."
+                : onBox ? "Stopped. The harness was closed; a Box action already sent may still finish."
+                : "Sai confirmed the stop request.", false);
+        }
         catch (Exception error)
         {
             if (IsGroupMember(owner)) Add(owner, new ChatEntry { Role = "Error", Text = Describe(error) });
@@ -1741,7 +1764,9 @@ public sealed partial class MainWindow : Window
             // A This PC step still waiting when the turn ends is denied, never left to run later.
             foreach (var entry in owner.Entries.Where(entry => entry.LocalAnswer is not null && !entry.Answered))
             {
-                entry.Answered = true; entry.LocalAnswer!(false); entry.Text += "\nNot run: the turn ended."; Change(entry);
+                entry.Answered = true; entry.LocalAnswer!(false);
+                entry.Text += current.StopReason is { } reason ? $"\nNot run: {reason}." : "\nNot run: the turn ended.";
+                Change(entry);
             }
             foreach (var entry in owner.Entries.Where(entry => entry.ApprovalId is not null && !entry.Answered))
             {
@@ -1831,8 +1856,16 @@ public sealed partial class MainWindow : Window
     {
         var timing = new TurnTiming();
         var harness = owner.ThisPcHarness;
+        var provider = owner.Provider;
+        if (provider.UsesAccount())
+        {
+            if (BoxRunner.Missing(harness) is { } missing) throw new PrivateComputerException(missing);
+            await RequireChatAccount(owner, token);
+        }
         var model = owner.ModelId ?? "gemma4";
-        Add(owner, new ChatEntry { Role = "Activity", Text = $"{harness.DisplayName()} · {(owner.Provider == ModelProvider.OpenRouter ? "OpenRouter · " : "")}{model} · {owner.BoxName ?? "Simular Box"}" });
+        Add(owner, new ChatEntry { Role = "Activity", Text = provider.UsesAccount()
+            ? $"{harness.DisplayName()} · Account · {owner.BoxName ?? "Simular Box"}"
+            : $"{harness.DisplayName()} · {(provider == ModelProvider.OpenRouter ? "OpenRouter · " : "")}{model} · {owner.BoxName ?? "Simular Box"}" });
         using var screens = CancellationTokenSource.CreateLinkedTokenSource(token);
         var watching = WatchBoxScreen(owner, screens.Token);
         var calls = new Dictionary<string, ChatEntry>();
@@ -2159,6 +2192,7 @@ public sealed partial class MainWindow : Window
         stream.Seek(0);
         var image = new BitmapImage();
         await image.SetSourceAsync(stream);
+        if (kind.StartsWith("box:", StringComparison.Ordinal) && ScreenKindFor(selected) != kind) return;
         if (windowClosed) return;
         if (group)
         {

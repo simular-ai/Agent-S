@@ -138,9 +138,9 @@ Chat history contains the text you send and the agent's responses. It is ordinar
 
 ## Simular Box
 
-Choose **Cloud · Simular Box** in **New agent**. Install the Claude Code CLI on Windows and add a [Simular Box key](https://box.simular.ai/access) in **Settings**. Leave the box name blank to use your account's default box, or enter a name. Choose a local Ollama model or an OpenRouter model.
+Choose **Cloud · Simular Box** in **New agent** and select **Sign in to Simular Box**. Finish sign-in in your browser and return to Agent S. You can also sign in, reconnect, or disconnect in **Settings › Accounts**. The app encrypts the browser session for your Windows user and renews it when it expires. A [Simular Box key](https://box.simular.ai/access) is available as an alternative and is stored in Credential Locker. If both are saved, Agent S uses browser sign-in. Disconnect it to switch back to the saved key.
 
-Claude Code runs on Windows with only the Box MCP tools. Browser, desktop, shell, and file actions run on the selected Box. The app saves the Box key in Windows Credential Locker and passes it to the CLI through its environment. With OpenRouter, prompts and Box tool results can be sent to the hosted model provider.
+Choose Claude Code, Codex, or DeepSeek and an Ollama or OpenRouter model, or the harness's own **Claude Code** or **Codex** account. For an account, sign in from **Agent Settings** or the chat banner, as on This PC; the CLI runs on Windows with the same signed-in profile. Install the harness on Windows if needed. Leave the Box name blank to use your account’s default Box, or enter a name. The harness runs on Windows and uses browser, desktop, shell, and file tools on the selected Box. With OpenRouter, prompts and Box tool results can be sent to the hosted model provider.
 
 The computer panel shows screenshots and offers **Open computer**, **Wake box**, and **Refresh screen**. **Stop** ends the local Claude Code process. A Box action already sent may still finish.
 
@@ -176,7 +176,7 @@ The core contract checks also run on Linux/macOS with the .NET 10 SDK. They use 
 | Composer | Follow-up queue with Stop & send | Live steering of a running DeepSeek turn; several agents working at once |
 | This Mac → This PC | Claude Code, Codex and DeepSeek with Ollama or OpenRouter, Claude Code and Codex account sign-in, per-action approvals, `pc` UI Automation tool | Verify both account providers with live sign-in and turns |
 | Claude Code / Codex / DeepSeek on the Private computer | Implemented for the WSL computer with local Ollama, using the macOS commands, stream contracts and `web`/`ui` tools | Verify on a clean Windows host; Hyper-V VMs keep the built-in loop |
-| Simular Box | Claude Code with Ollama or OpenRouter, screenshot and live view | Verify a live Box turn, session resume, wake and stop; Codex, DeepSeek and account sign-in remain follow-ups |
+| Simular Box | Browser sign-in or Box key, Claude Code/Codex/DeepSeek with Ollama or OpenRouter, Claude Code and Codex account sign-in, screenshot and live view | Verify browser sign-in and renewal, a live turn with each harness and account provider, session resume, wake and stop. |
 | Private Linux VM + Ollama | Hyper-V prototype with local Ollama, guest screen, stop and reset | Verify offline tasks on a clean Windows host, measure memory and disk, and evaluate Windows Home support |
 | Model downloads and catalogs | Full Ollama library and OpenRouter list with sizes, ZDR and per-agent labels; downloads with progress | — |
 | 1Password, guest file sharing | Not included | Platform-specific integrations and explicit data/consent handling |

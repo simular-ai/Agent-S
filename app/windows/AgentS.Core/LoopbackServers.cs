@@ -49,10 +49,10 @@ public sealed record LoopbackRequest(string Method, string Path, IReadOnlyList<(
     private static int IndexOf(MemoryStream stream, ReadOnlySpan<byte> pattern) =>
         stream.GetBuffer().AsSpan(0, (int)stream.Length).IndexOf(pattern);
 
-    public static async Task Respond(Stream stream, int status, string body, string type = "text/plain", CancellationToken cancellation = default)
+    public static async Task Respond(Stream stream, int status, string body, string type = "text/plain", CancellationToken cancellation = default, string extraHeaders = "")
     {
         var bytes = Encoding.UTF8.GetBytes(body);
-        var head = $"HTTP/1.1 {status} {(HttpStatusCode)status}\r\nContent-Type: {type}\r\nContent-Length: {bytes.Length}\r\nConnection: close\r\n\r\n";
+        var head = $"HTTP/1.1 {status} {(HttpStatusCode)status}\r\nContent-Type: {type}\r\nContent-Length: {bytes.Length}\r\nConnection: close\r\n{extraHeaders}\r\n";
         await stream.WriteAsync(Encoding.ASCII.GetBytes(head), cancellation);
         await stream.WriteAsync(bytes, cancellation);
         await stream.FlushAsync(cancellation);
@@ -60,9 +60,9 @@ public sealed record LoopbackRequest(string Method, string Path, IReadOnlyList<(
 }
 
 /// <summary>A loopback TCP listener on a free port that serves each connection with <see cref="Serve"/>.</summary>
-public abstract class LoopbackServer : IDisposable
+public abstract class LoopbackServer(int requestedPort = 0) : IDisposable
 {
-    private readonly TcpListener listener = new(IPAddress.Loopback, 0);
+    private readonly TcpListener listener = new(IPAddress.Loopback, requestedPort) { ExclusiveAddressUse = true };
     private readonly CancellationTokenSource stop = new();
 
     /// <summary>Required on every request, so other programs on the PC (or web pages calling localhost) can't use it.</summary>
