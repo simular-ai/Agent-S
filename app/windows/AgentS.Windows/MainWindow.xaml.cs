@@ -1521,7 +1521,9 @@ public sealed partial class MainWindow : Window
         owner.Entries.Add(entry);
         if (roomReplySurfaces.TryGetValue(owner, out var view))
         {
-            Draw(entry, view);
+            // The request row above already shows the person's message; drawing the reply's
+            // history copy here would put a duplicate under the member's reply title.
+            if (GroupRoom.ShowsInReply(entry)) Draw(entry, view);
             if (entry.Role == "Needs you" && ShowingGroupActions) RenderGroupSidebar();
         }
         Row(owner).Refresh();

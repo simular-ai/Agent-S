@@ -34,6 +34,9 @@ public sealed class GroupRoom
     public static bool SameRequest(string first, string second) =>
         string.Equals(first.Trim(), second.Trim(), StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>The group request row already shows the person's message; a reply draws only its own entries.</summary>
+    public static bool ShowsInReply(ChatEntry entry) => entry.Role != "You";
+
     public string AssignmentRequest(string message) => Regex.Replace(
         Mention.Replace(message, match => Members.Any(member =>
             string.Equals(member.Handle, match.Groups[1].Value, StringComparison.OrdinalIgnoreCase)) ? "" : match.Value),
