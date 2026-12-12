@@ -126,7 +126,7 @@ public sealed partial class MainWindow : Window
             new("Cloud", "", "cloud", "New cloud agent…", cloud),
         };
         if (groupRooms.Count > 0)
-            groups.Add(new("Group chats", "\uE902", "groups", "", groupRooms.Select(GroupRow)));
+            groups.Insert(0, new("Group chats", "\uE902", "groups", "", groupRooms.Select(GroupRow)));
         rebuilding = true;
         try
         {

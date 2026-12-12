@@ -353,6 +353,8 @@ try {
         }
         $groupRow = Find-Element 'GroupChatRow' -Visible
         Assert-State ($groupRow.Current.Name -eq 'Routing smoke room') 'Saved group appears as a sidebar row'
+        $firstDm = Find-NamedOption "Idle fixture"
+        Assert-State ($null -ne $firstDm -and $groupRow.Current.BoundingRectangle.Bottom -lt $firstDm.Current.BoundingRectangle.Top) "Group chats appear above individual chats in the sidebar"
         $groupEditor = (Find-Element 'GroupComposer' -Visible).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
         $groupEditor.SetValue('Unsent group draft')
         Select-ChatRow (Find-NamedOption 'Idle fixture')
