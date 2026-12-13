@@ -10,6 +10,9 @@ create the token with that organization as its owner rather than your own accoun
 `404` for those repositories. The Windows connector's **Organization (optional)** field does that:
 typing an organization opens the token form with `target_name=<organization>` so the token is created
 for it, keeps the name for next time, and suggests `organization/repository` when adding repositories.
+Connecting then needs no paste: while the dialog asks for a token it reads a copied `github_pat_…`
+from the clipboard, and it lists the repositories the token can read, so adding one is picking from the list
+rather than typing `owner/name` and finding out from a `404` that the token belonged to the wrong owner.
 
 This Mac agents can use `github_context` to list added repositories, read recent issues and
 pull requests, or open one by repository and number. In Codex, the tool is registered when a
