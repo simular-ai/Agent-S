@@ -792,13 +792,14 @@ private struct TaskChatComposer: View {
     }
 
     private func replyBanner(_ target: TaskChatMessage) -> some View {
-        let quote = TaskChatQuoteCard(message: target, mentionFormatting: room.mentionFormatting,
+        let preview = TaskChatReply.quotePreview(of: target)
+        let quote = TaskChatQuoteCard(message: target, preview: preview, mentionFormatting: room.mentionFormatting,
                                       inComposer: true, isClipped: .constant(false))
         return HStack(spacing: 4) {
             quote
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text("Replying to \(quote.speaker): \(TaskChatReply.preview(of: target))"))
+                .accessibilityLabel(Text("Replying to \(quote.speaker): \(preview.accessibilityText)"))
             Button {
                 replyTo = nil
                 replyChoice = nil
@@ -1108,6 +1109,7 @@ struct TaskChatMessageRow: View {
 /// container with a left accent bar, several lines of rich text, and tap to expand in place.
 private struct TaskChatQuoteCard: View {
     let message: TaskChatMessage
+    let preview: TaskChatReply.QuotePreview
     var mentionFormatting: ChatMentionFormatting? = nil
     var onBlack = false
     var inComposer = false
@@ -1126,17 +1128,20 @@ private struct TaskChatQuoteCard: View {
         }
     }
 
-    var bodyText: String { TaskChatReply.quoteBody(of: message) }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             header
-            text
-                .lineLimit(lineLimit)
-                .fixedSize(horizontal: false, vertical: true)
-                .background {
-                    if !inComposer && !isExpanded { clippingProbe }
+            HStack(alignment: .top, spacing: 6) {
+                if preview.imageCount > 0 {
+                    imageHint
                 }
+                text
+                    .lineLimit(lineLimit)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .background {
+                        if !inComposer && !isExpanded { clippingProbe }
+                    }
+            }
         }
         .font(.callout)
         .multilineTextAlignment(.leading)
@@ -1152,6 +1157,34 @@ private struct TaskChatQuoteCard: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
+    }
+
+    private var imageHint: some View {
+        HStack(spacing: 4) {
+            Group {
+                if let data = preview.thumbnail, let image = NSImage(data: data) {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    Image(systemName: "photo")
+                        .font(.caption)
+                }
+            }
+            .frame(width: 24, height: 24)
+            .background(accentFill.opacity(0.25))
+            .clipShape(RoundedRectangle(cornerRadius: 4))
+            if preview.imageCount > 1 {
+                Text("+\(preview.imageCount - 1)")
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 2)
+                    .background(accentFill.opacity(0.25), in: Capsule())
+            }
+        }
+        .foregroundStyle(captionFill)
+        .fixedSize()
+        .accessibilityHidden(true)
     }
 
     private var lineLimit: Int? {
@@ -1191,7 +1224,7 @@ private struct TaskChatQuoteCard: View {
     /// Links, emphasis and mentions as styled runs, so a quote keeps its rich content while the
     /// card stays line-clamped.
     private var text: Text {
-        Text(ChatMarkdown.inlineAttributed(bodyText, mentionFormatting: mentionFormatting))
+        Text(ChatMarkdown.inlineAttributed(preview.text, mentionFormatting: mentionFormatting))
             .foregroundStyle(bodyFill)
     }
 
@@ -1233,14 +1266,13 @@ private struct TaskChatReplyQuote: View {
     private var isExpandable: Bool { isClipped || isExpanded }
 
     var body: some View {
-        let quote = TaskChatQuoteCard(message: message, mentionFormatting: mentionFormatting,
-                                      onBlack: onBlack, isClipped: .constant(false))
+        let preview = TaskChatReply.quotePreview(of: message)
+        let quote = TaskChatQuoteCard(message: message, preview: preview, mentionFormatting: mentionFormatting,
+                                     onBlack: onBlack, isExpanded: isExpanded, isClipped: $isClipped)
         Button {
             if isExpandable { isExpanded.toggle() } else { revealOriginal(message.id) }
         } label: {
-            TaskChatQuoteCard(message: message, mentionFormatting: mentionFormatting, onBlack: onBlack,
-                              isExpanded: isExpanded, isClipped: $isClipped)
-                .contentShape(RoundedRectangle(cornerRadius: 8))
+            quote.contentShape(RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain)
         .contextMenu {
@@ -1250,7 +1282,7 @@ private struct TaskChatReplyQuote: View {
             isExpanded = false
             isClipped = false
         }
-        .accessibilityLabel(Text("In reply to \(quote.speaker): \(TaskChatReply.preview(of: message))"))
+        .accessibilityLabel(Text("In reply to \(quote.speaker): \(preview.accessibilityText)"))
         .accessibilityHint(isExpandable
             ? Text(isExpanded ? "Collapse the quoted message" : "Expand the quoted message")
             : Text("Jump to the original message"))
