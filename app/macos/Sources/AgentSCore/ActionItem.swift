@@ -13,7 +13,8 @@ public struct ActionItem: Codable, Equatable, Identifiable, Sendable {
                   (host == "mail.google.com"
                    && URLComponents(url: url, resolvingAgainstBaseURL: false)?.path.hasPrefix("/mail/") == true
                    && !(url.fragment ?? "").isEmpty)
-                  || ((host == "app.slack.com" || host.hasSuffix(".slack.com")) && url.path.hasPrefix("/archives/")),
+                  || ((host == "app.slack.com" || host.hasSuffix(".slack.com")) && url.path.hasPrefix("/archives/"))
+                  || Self.githubRepository(for: url) != nil,
                   !author.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   !quote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
             self.author = author
@@ -22,7 +23,25 @@ public struct ActionItem: Codable, Equatable, Identifiable, Sendable {
             self.receivedAt = receivedAt
         }
 
-        public var service: String { url.host == "mail.google.com" ? "Gmail" : "Slack" }
+        public var service: String {
+            switch url.host {
+            case "mail.google.com": return "Gmail"
+            case "github.com": return "GitHub"
+            default: return "Slack"
+            }
+        }
+
+        public var githubRepository: GitHubRepository? { Self.githubRepository(for: url) }
+
+        private static func githubRepository(for url: URL) -> GitHubRepository? {
+            let path = url.pathComponents
+            guard url.host == "github.com", url.query == nil, url.fragment == nil,
+                  path.count == 5, path[3] == "issues" || path[3] == "pull",
+                  let repository = GitHubRepository("\(path[1])/\(path[2])"),
+                  let number = Int(path[4]), number > 0,
+                  url.absoluteString == "\(repository.url.absoluteString)/\(path[3])/\(number)" else { return nil }
+            return repository
+        }
 
         /// Slack permalinks encode the quoted message's Unix timestamp in microseconds.
         /// This also works for saved sources and thread replies.
@@ -72,6 +91,16 @@ public struct ActionItem: Codable, Equatable, Identifiable, Sendable {
         case dismissed
     }
 
+    public struct GitHubRequest: Codable, Equatable, Sendable {
+        public enum Kind: String, Codable, Hashable, Sendable {
+            case assignment, review
+        }
+
+        public let account: String
+        public let kind: Kind
+        public var addressed = false
+    }
+
     public let id: UUID
     public var title: String
     public var proposedAction: String
@@ -81,6 +110,9 @@ public struct ActionItem: Codable, Equatable, Identifiable, Sendable {
     public let slackThread: SlackThread?
     public var state: State = .pending
     public var slackAddressed: Bool?
+    public var githubRequest: GitHubRequest?
+
+    public var isSourceAddressed: Bool { slackAddressed == true || githubRequest?.addressed == true }
 
     public init(title: String, proposedAction: String, due: String? = nil,
                 sources: [Source], slackThread: SlackThread? = nil, replyDraft: String? = nil) {

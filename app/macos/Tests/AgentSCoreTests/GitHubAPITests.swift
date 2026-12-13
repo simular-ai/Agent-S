@@ -52,6 +52,38 @@ struct GitHubAPITests {
         }
     }
 
+    @Test func actionItemSearchRejectsIncompleteResults() async throws {
+        let repository = try #require(GitHubRepository("owner/repo"))
+        let client = GitHubClient(token: "example") { request in
+            let url = try #require(request.url)
+            #expect(url.path == "/search/issues")
+            let data = Data(#"{"total_count":0,"incomplete_results":true,"items":[]}"#.utf8)
+            return (data, try Self.response(url, status: 200))
+        }
+        do {
+            _ = try await client.actionItems(in: repository, for: "reviewer")
+            Issue.record("Expected the incomplete search to fail")
+        } catch GitHubClient.Failure.incompleteSearch {
+        }
+    }
+
+    @Test func actionItemSearchHonorsGitHubRateLimit() async throws {
+        let repository = try #require(GitHubRepository("owner/repo"))
+        let earliestRetry = Date.now.addingTimeInterval(120)
+        let client = GitHubClient(token: "example") { request in
+            let url = try #require(request.url)
+            let response = try #require(HTTPURLResponse(url: url, statusCode: 403, httpVersion: nil,
+                                                        headerFields: ["Retry-After": "120"]))
+            return (Data(), response)
+        }
+        do {
+            _ = try await client.actionItems(in: repository, for: "reviewer")
+            Issue.record("Expected GitHub to throttle the search")
+        } catch GitHubClient.Failure.rateLimited(let until) {
+            #expect(until >= earliestRetry)
+        }
+    }
+
     private static func response(_ url: URL, status: Int) throws -> HTTPURLResponse {
         try #require(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil))
     }

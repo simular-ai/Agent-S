@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 
 @main
 struct AgentSApp: App {
@@ -22,6 +23,7 @@ struct AgentSApp: App {
                     model.resumeSavedSandboxOnLaunch()
                     Task { await model.slack.start() }
                     model.gmailContext.start()
+                    model.githubContext.start()
                     updater.start()
                 }
                 .onChange(of: model.selectedAgentID) { _, _ in
@@ -44,20 +46,26 @@ struct AgentSApp: App {
 
 /// Lets Agent S finish saving the sandbox before macOS terminates the app.
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     weak var model: AppModel? {
         didSet {
             guard model !== oldValue else { return }
             dockApprovalBadge = model.map(DockApprovalBadge.init)
+            if let model, pendingGitHubNotification {
+                pendingGitHubNotification = false
+                model.githubNotificationOpened = UUID()
+            }
         }
     }
     weak var updater: AppUpdater?
     private var dockApprovalBadge: DockApprovalBadge?
     private var terminationPending = false
+    private var pendingGitHubNotification = false
 
     /// Two copies of the app must not share one computer: if the earlier "Saige" build is
     /// running, ask the user to quit it first.
     func applicationDidFinishLaunching(_ notification: Notification) {
+        UNUserNotificationCenter.current().delegate = self
         guard GuestFiles.legacyAppRunning else { return }
         let alert = NSAlert()
         alert.messageText = "Quit Saige first"
@@ -65,6 +73,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.addButton(withTitle: "Quit Agent S")
         alert.runModal()
         NSApp.terminate(nil)
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                            willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .list, .sound]
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                            didReceive response: UNNotificationResponse) async {
+        let category = response.notification.request.content.categoryIdentifier
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+        await MainActor.run {
+            guard category == GitHubContext.notificationCategory else { return }
+            guard let model else {
+                pendingGitHubNotification = true
+                return
+            }
+            if NSApp.mainWindow == nil { model.openMainWindow?() }
+            model.githubNotificationOpened = UUID()
+        }
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {

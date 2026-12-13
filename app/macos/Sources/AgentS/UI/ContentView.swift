@@ -57,6 +57,7 @@ private struct ConversationWorkspace: View {
     @EnvironmentObject private var taskChats: TaskChats
     @ObservedObject var actionItems: ActionItems
     @State private var computerActionItemsRevision = 0
+    @State private var githubSelection: UUID?
     @Binding var agentSidebars: ChatSidebarPreferences
     @Binding var groupSidebars: ChatSidebarPreferences
     @State private var selectedGroupTask: UUID?
@@ -118,6 +119,7 @@ private struct ConversationWorkspace: View {
             maximized = false
             takeOverSandbox = false
         }
+        if tab != .actionItems { githubSelection = nil }
     }
 
     private func selectGroupTab(_ tab: ChatSidebarTab?) {
@@ -127,6 +129,7 @@ private struct ConversationWorkspace: View {
             model.releaseGroupComputerControl(in: id)
             expandedTaskComputer = nil
         }
+        if tab != .actionItems { githubSelection = nil }
     }
 
     private var actionItemAgents: [AgentSession] {
@@ -208,6 +211,12 @@ private struct ConversationWorkspace: View {
         }
         .onDisappear {
             if let roomID = taskChats.selectedID { model.releaseGroupComputerControl(in: roomID) }
+        }
+        .onChange(of: model.githubNotificationOpened, initial: true) { _, opened in
+            guard opened != nil else { return }
+            model.githubNotificationOpened = nil
+            model.closeBoxAgentSetup()
+            openGitHubActionItems()
         }
         .onChange(of: model.sandboxSignInRequest) {
             if showsAgentChat { selectAgentTab(.computer) }
@@ -295,11 +304,13 @@ private struct ConversationWorkspace: View {
                                              showActionItems: {
                                                  if showsTask { selectGroupTab(.actionItems) }
                                                  else { selectAgentTab(.actionItems) }
-                                             })
+                                             },
+                                             showGitHubActionItems: openGitHubActionItems)
                             } else if selection == .actionItems {
                                 ActionItemsView(queue: actionItems, slack: model.slack,
                                                 ask: attachAction, discover: discoverActions,
-                                                list: actionList, roomID: groupRoom?.id)
+                                                list: actionList, roomID: groupRoom?.id,
+                                                githubSelection: githubSelection)
                                     .id(groupRoom?.id ?? model.selectedAgentID)
                             } else if let room = groupRoom, selection == .memory {
                                 TaskChatAssignmentMemory(roomID: room.id)
@@ -343,6 +354,12 @@ private struct ConversationWorkspace: View {
                 .ignoresSafeArea(.container, edges: .top)
             }
         }
+    }
+
+    private func openGitHubActionItems() {
+        githubSelection = UUID()
+        if showsTask { selectGroupTab(.actionItems) }
+        else { selectAgentTab(.actionItems) }
     }
 
     private func rightSidebar<Content: View>(

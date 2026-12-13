@@ -15,7 +15,7 @@ struct ComputerActionItems: Identifiable {
 
 struct ActionItemsList {
     enum Filter: Hashable {
-        case all, slack, gmail, computer(TaskComputerID)
+        case all, slack, gmail, github, computer(TaskComputerID)
     }
 
     let items: [ActionItem]
@@ -31,6 +31,7 @@ struct ActionItemsList {
         case .all: items
         case .slack: items.filter { $0.sources.contains { $0.service == "Slack" } }
         case .gmail: items.filter { $0.sources.contains { $0.service == "Gmail" } }
+        case .github: items.filter { $0.sources.contains { $0.service == "GitHub" } }
         case .computer: []
         }
     }
@@ -39,7 +40,7 @@ struct ActionItemsList {
     func computers(matching filter: Filter) -> [ComputerActionItems] {
         switch filter {
         case .all: computers.filter { $0.count > 0 }
-        case .slack, .gmail: []
+        case .slack, .gmail, .github: []
         case let .computer(id): computers.filter { $0.computer == id && $0.count > 0 }
         }
     }
@@ -47,7 +48,7 @@ struct ActionItemsList {
     static func isAddressed(_ item: ActionItem) -> Bool {
         switch item.state {
         case .dismissed, .sent: return true
-        default: return item.slackAddressed == true && item.state != .inProgress
+        default: return item.isSourceAddressed && item.state != .inProgress
         }
     }
 }
@@ -61,6 +62,7 @@ struct ActionItemsView: View {
     let discover: () -> Void
     let list: ActionItemsList
     let roomID: UUID?
+    var githubSelection: UUID?
     @State private var filter: ActionItemsList.Filter = .all
     @State private var adding = false
     @State private var review: ActionItem?
@@ -77,6 +79,7 @@ struct ActionItemsView: View {
                     Text("All sources").tag(ActionItemsList.Filter.all)
                     Text("Slack").tag(ActionItemsList.Filter.slack)
                     Text("Gmail").tag(ActionItemsList.Filter.gmail)
+                    Text("GitHub").tag(ActionItemsList.Filter.github)
                     ForEach(computerSources(list.computers)) { source in
                         Text(verbatim: source.computerName).tag(ActionItemsList.Filter.computer(source.computer))
                     }
@@ -125,6 +128,9 @@ struct ActionItemsView: View {
                 }
             }
             .padding(16)
+        }
+        .onChange(of: githubSelection, initial: true) { _, selected in
+            if selected != nil { filter = .github }
         }
         .onChange(of: availableFilter) { _, current in filter = current }
         .sheet(isPresented: $adding) { GmailActionItemSheet(queue: queue) }
@@ -202,7 +208,9 @@ struct ActionItemsView: View {
     @ViewBuilder
     private func pendingButtons(_ item: ActionItem) -> some View {
         Button("Ask about this") { ask(item) }.fixedSize()
-        Button("Review action") { review = item }.buttonStyle(.borderedProminent).fixedSize()
+        if item.githubRequest == nil {
+            Button("Review action") { review = item }.buttonStyle(.borderedProminent).fixedSize()
+        }
         Button("Dismiss") { setState(.dismissed, for: item) }.fixedSize()
     }
 
