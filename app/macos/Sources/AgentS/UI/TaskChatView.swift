@@ -49,25 +49,7 @@ struct TaskChatSidebarSection: View {
             }
         }
         .sheet(item: $editing) { $0.content }
-        .alert("Delete group chat?", isPresented: Binding(
-            get: { roomToDelete != nil }, set: { if !$0 { roomToDelete = nil } }
-        ), presenting: roomToDelete) { room in
-            Button("Delete", role: .destructive) {
-                if !taskChats.deleteRoom(room.id) {
-                    deletionError = taskChats.error ?? "The group chat could not be deleted."
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: { room in
-            Text("“\(room.title)” and its task history will be permanently deleted. Any replies in progress will stop.")
-        }
-        .alert("Couldn’t delete group chat", isPresented: Binding(
-            get: { deletionError != nil }, set: { if !$0 { deletionError = nil } }
-        )) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(deletionError ?? "")
-        }
+        .modifier(GroupChatDeletionPrompt(room: $roomToDelete, failure: $deletionError))
     }
 
     private func computerPlatforms(for room: TaskChatRoom) -> [AgentComputerPlatform] {
@@ -144,6 +126,8 @@ struct TaskChatView: View {
     @State private var isTitleHovered = false
     @State private var sendRevision = 0
     @State private var createdTask: UUID?
+    @State private var roomToDelete: TaskChatRoom?
+    @State private var deletionError: String?
 
     @FocusState private var composerFocused: Bool
 
@@ -185,6 +169,7 @@ struct TaskChatView: View {
             }
         }
         .sheet(item: $editing) { $0.content }
+        .modifier(GroupChatDeletionPrompt(room: $roomToDelete, failure: $deletionError))
         .sheet(item: $newTask, onDismiss: {
             if let createdTask {
                 openTask(createdTask)
@@ -311,7 +296,23 @@ struct TaskChatView: View {
             .accessibilityLabel("Group members")
             .accessibilityValue(memberCount == 1 ? "1 member" : "\(memberCount) members")
             .help("Manage group members")
-
+            Menu {
+                Button("Rename", systemImage: "pencil") { editing = .rename(room) }
+                Button("Manage members", systemImage: "person.2") { editing = .members(room) }
+                Divider()
+                Button(role: .destructive) { roomToDelete = room } label: {
+                    Label("Delete group chat", systemImage: "trash")
+                }
+            } label: {
+                headerControl("ellipsis")
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .modifier(ChatButtonHover())
+            .fixedSize()
+            .accessibilityLabel("Group chat actions")
+            .help("Rename, manage members, or delete this group chat")
         }
         .fixedSize()
     }
@@ -1997,5 +1998,36 @@ private struct TaskChatMemberLine: View {
                 Text(verbatim: detail).font(.caption).foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+/// Confirmation for deleting a group chat, shared by the sidebar row and the open chat's header so
+/// both routes ask the same question, state the same consequence, and report the same failure.
+private struct GroupChatDeletionPrompt: ViewModifier {
+    @EnvironmentObject private var taskChats: TaskChats
+    @Binding var room: TaskChatRoom?
+    @Binding var failure: String?
+
+    func body(content: Content) -> some View {
+        content
+            .alert("Delete group chat?", isPresented: Binding(
+                get: { room != nil }, set: { if !$0 { room = nil } }
+            ), presenting: room) { room in
+                Button("Delete", role: .destructive) {
+                    if !taskChats.deleteRoom(room.id) {
+                        failure = taskChats.error ?? "The group chat could not be deleted."
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { room in
+                Text("“\(room.title)” and its task history will be permanently deleted. Any replies in progress will stop.")
+            }
+            .alert("Couldn’t delete group chat", isPresented: Binding(
+                get: { failure != nil }, set: { if !$0 { failure = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(failure ?? "")
+            }
     }
 }
