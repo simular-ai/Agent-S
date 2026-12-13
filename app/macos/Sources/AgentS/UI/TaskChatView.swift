@@ -335,7 +335,7 @@ struct TaskChatView: View {
                   message.wasStopped != true else { return false }
             return ChatEmailDraft(reply: message.text) != nil
         }?.id
-        let busyOffers = taskChats.busyOffers(in: room.id)
+        let busyOffers = taskChats.busyOffers(in: room.id, agents: model.agents)
         let steeringStatuses = taskChats.steeringStatuses(in: room.id)
         let queue = taskChats.replyQueue(in: room.id, excluding: Set(busyOffers.map(\.id)))
         let showsQueue = queue.count > 0
@@ -410,7 +410,7 @@ struct TaskChatView: View {
                 }
                 ForEach(busyOffers) { offer in
                     TaskChatBusyCard(offer: offer, session: offer.run.session) { choice in
-                        taskChats.resolveBusyOffer(offer.id, for: offer.run.session.id, choice: choice)
+                        taskChats.resolveBusyOffer(offer.id, for: offer.run.session.id, choice: choice, agents: model.agents)
                     }
                 }
                 ForEach(steeringStatuses) { status in

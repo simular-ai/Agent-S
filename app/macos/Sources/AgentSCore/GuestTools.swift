@@ -429,7 +429,13 @@ if [[ ${1:-} == --visible && ${AGENT_S_BROWSER_VISIBLE:-} != 1 ]]; then
 fi
 service='\#(browserServiceName)'
 port_file=
-if [[ -n ${AGENT_S_BROWSER_AGENT:-} ]]; then
+temporary_profile=
+if [[ ${AGENT_S_BROWSER_VISIBLE:-} != 1 && ${AGENT_S_BROWSER_FOREGROUND:-} != 1 &&
+      -n ${AGENT_S_DESKTOP_TURN:-} &&
+      ${RUNTIME_DIRECTORY:-} == "/run/agent-s-browser-$AGENT_S_DESKTOP_TURN" ]]; then
+  temporary_profile="$RUNTIME_DIRECTORY/profile"
+  port_file="$temporary_profile/DevToolsActivePort"
+elif [[ -n ${AGENT_S_BROWSER_AGENT:-} ]]; then
   if [[ ! $AGENT_S_BROWSER_AGENT =~ ^[a-f0-9-]{36}$ ]]; then
     echo "Invalid sandbox browser agent." >&2
     exit 1
@@ -467,7 +473,22 @@ wait_for_browser() {
 
 if ! browser_ready; then
   export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-  if [ "${1:-}" = open ]; then
+  if [[ -n $temporary_profile ]]; then
+    if [[ ${1:-} == open ]]; then
+      # Start Chromium in the clone's cgroup so stopping the clone also stops its browser.
+      (
+        flock -w 10 9 || exit 1
+        if browser_ready; then exit 0; fi
+        nohup /usr/bin/chromium --headless --no-first-run --user-data-dir="$temporary_profile" \
+          --remote-debugging-port=0 --remote-debugging-address=127.0.0.1 about:blank \
+          </dev/null >/dev/null 2>&1 9>&- &
+        wait_for_browser
+      ) 9>"$RUNTIME_DIRECTORY/browser.lock" || { echo "Couldn't start the clone's browser." >&2; exit 1; }
+    else
+      echo "The browser is not open. Run web open <url> first (for example: web open https://example.com)." >&2
+      exit 1
+    fi
+  elif [ "${1:-}" = open ]; then
     if ! systemctl --user start "$service"; then
       echo "Couldn't start the browser on the computer." >&2
       exit 1
