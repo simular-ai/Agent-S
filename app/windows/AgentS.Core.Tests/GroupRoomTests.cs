@@ -78,5 +78,30 @@ internal static class GroupRoomTests
         check(!GroupRoom.ShowsInReply(new ChatEntry { Role = "You", Text = "Once" }) &&
               GroupRoom.ShowsInReply(new ChatEntry { Role = "Agent", Text = "Reply" }),
             "A group reply never draws a second copy of the person's message");
+
+        var sandbox = new Conversation { Name = "Sandbox", Target = ConversationTarget.Private };
+        var cloud = new Conversation { Name = "Cloud", Target = ConversationTarget.Box };
+        var mixed = new GroupRoom { Name = "Mixed" };
+        mixed.Members.Add(GroupMember.From(sandbox, mixed.Members));
+        mixed.Members.Add(GroupMember.From(cloud, mixed.Members));
+        check(mixed.ApprovalSelection is null && mixed.AutoApprovesFor(sandbox) && !mixed.AutoApprovesFor(cloud),
+            "A mixed room starts the sandbox without asking and asks other computers, so its button claims neither");
+        mixed.AutoApproveActions = true;
+        mixed.AskBeforeSandboxRuns = false;
+        check(mixed.ApprovalSelection == true && mixed.AutoApprovesFor(sandbox) && mixed.AutoApprovesFor(cloud),
+            "Auto approve in a room covers every member's run, sandbox or other computer");
+        mixed.AutoApproveActions = false;
+        mixed.AskBeforeSandboxRuns = true;
+        check(mixed.ApprovalSelection == false && !mixed.AutoApprovesFor(sandbox) && !mixed.AutoApprovesFor(cloud),
+            "Ask for approval in a room covers every member's run, sandbox or other computer");
+        var reloadedApproval = JsonSerializer.Deserialize<GroupRoom>(JsonSerializer.Serialize(mixed))!;
+        check(reloadedApproval.ApprovalSelection == false && !reloadedApproval.AutoApprovesFor(cloud),
+            "The room's approval choice survives reload");
+        var sandboxOnly = new GroupRoom { Name = "Sandbox only" };
+        sandboxOnly.Members.Add(GroupMember.From(sandbox, sandboxOnly.Members));
+        check(sandboxOnly.ApprovalSelection == true, "A sandbox-only room shows the automatic sandbox default");
+        var cloudOnly = new GroupRoom { Name = "Other computers" };
+        cloudOnly.Members.Add(GroupMember.From(cloud, cloudOnly.Members));
+        check(cloudOnly.ApprovalSelection == false, "Other computers keep asking until the room says otherwise");
     }
 }

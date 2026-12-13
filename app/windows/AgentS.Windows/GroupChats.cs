@@ -154,6 +154,7 @@ public sealed partial class MainWindow
         else if (shownRoom == room)
         {
             GroupChatTitle.Text = room.Name;
+            UpdateGroupApproval();
             RefreshGroupMentions();
             RedrawGroupRoom();
         }
@@ -169,6 +170,7 @@ public sealed partial class MainWindow
         GroupChatTitle.Text = room.Name;
         GroupChatTitle.Visibility = GroupChatPane.Visibility = GroupHeaderActions.Visibility = Visibility.Visible;
         ModelPill.Visibility = AgentHeaderActions.Visibility = DirectChatPane.Visibility = Visibility.Collapsed;
+        UpdateGroupApproval();
         // Switching back to an unchanged room should not rebuild its whole transcript. A running
         // reply is live, so it always takes the fresh path below.
         if (groupPanes.TryGetValue(room, out var cached) && cached.Revision == room.Revision

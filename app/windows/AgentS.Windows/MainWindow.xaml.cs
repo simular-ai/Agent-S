@@ -397,6 +397,7 @@ public sealed partial class MainWindow : Window
         var modelAction = mine ? "Switch after this answer" : "Switch the harness or the model";
         ToolTipService.SetToolTip(ModelPill, selected is null ? modelAction : $"{ModelPillText.Text}\n{modelAction}");
         UpdateApproval();
+        UpdateGroupApproval();
         Composer.PlaceholderText = shownRoom is not null ? "Message the group or @mention a member…"
             : selected is null ? "Create an agent to start…"
             : mine && TurnOf(selected)?.StopRequested == true ? "Stopping the current turn…"

@@ -11,6 +11,43 @@ public sealed class GroupRoom
     public List<GroupRequest> Requests { get; init; } = [];
     public List<GroupAssignment> Assignments { get; init; } = [];
 
+    /// <summary>
+    /// "Auto approve" for every agent run in this room, as macOS's group header sets it. Null keeps the
+    /// defaults: sandbox runs start automatically and other computers ask for approval.
+    /// </summary>
+    public bool? AutoApproveActions { get; set; }
+
+    /// <summary>The same choice for members on the Private computer, which run the sandbox.</summary>
+    public bool? AskBeforeSandboxRuns { get; set; }
+
+    /// <summary>
+    /// What the room's approval button shows: a room of sandbox members reports the sandbox default, a
+    /// room of other computers reports <see cref="AutoApproveActions"/>, and a mixed room is null when
+    /// they disagree, so the menu claims neither.
+    /// </summary>
+    [JsonIgnore]
+    public bool? ApprovalSelection
+    {
+        get
+        {
+            bool sandboxAutoApproves = AskBeforeSandboxRuns != true;
+            bool otherComputersAutoApprove = AutoApproveActions == true;
+            var sessions = Members.Select(member => member.Session).ToArray();
+            if (sessions.All(UsesLocalComputer)) return sandboxAutoApproves;
+            if (!sessions.Any(UsesLocalComputer)) return otherComputersAutoApprove;
+            return sandboxAutoApproves == otherComputersAutoApprove ? sandboxAutoApproves : null;
+        }
+    }
+
+    /// <summary>Whether one member's run in this room approves its actions instead of asking.</summary>
+    public bool AutoApprovesFor(Conversation session) => UsesLocalComputer(session)
+        ? AskBeforeSandboxRuns != true
+        : AutoApproveActions == true;
+
+    /// <summary>Only the Private computer is the sandbox, as macOS's local computer is its Linux VM.</summary>
+    private static bool UsesLocalComputer(Conversation session) => session.Target == ConversationTarget.Private;
+
+
     /// <summary>Changes when the room's transcript changes; lets the sidebar reuse a rendered room.</summary>
     [JsonIgnore] public long Revision { get; private set; }
 

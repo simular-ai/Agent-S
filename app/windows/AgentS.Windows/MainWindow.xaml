@@ -207,6 +207,14 @@
           </Button>
         </StackPanel>
         <StackPanel x:Name="GroupHeaderActions" Grid.Column="1" Orientation="Horizontal" Spacing="6" Visibility="Collapsed">
+          <!-- As on macOS: "Ask for approval" or "Auto approve" for the whole group. -->
+          <Button x:Name="GroupApprovalButton" CornerRadius="16" Padding="12,6" Background="{ThemeResource CardBackground}" BorderBrush="{ThemeResource CardBorder}"
+                  Click="OpenGroupApprovalMenu" AutomationProperties.Name="Approvals" AutomationProperties.AutomationId="GroupApprovalButton">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <FontIcon x:Name="GroupApprovalIcon" Glyph="&#xEA18;" FontSize="14" />
+              <TextBlock x:Name="GroupApprovalText" Text="Approvals" />
+            </StackPanel>
+          </Button>
           <Button x:Name="GroupPanelToggle" Style="{StaticResource CircleButton}" Click="TogglePanel"
                   ToolTipService.ToolTip="Group computers" AutomationProperties.Name="Group computers"
                   AutomationProperties.AutomationId="GroupPanelToggle">
