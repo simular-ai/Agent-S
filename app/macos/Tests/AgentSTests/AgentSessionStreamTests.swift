@@ -18,7 +18,8 @@ struct AgentSessionStreamTests {
         }
         #expect(updates == 0)
 
-        let deadline = ContinuousClock.now + .seconds(2)
+        // The main actor also services UI tests in a parallel run.
+        let deadline = ContinuousClock.now + .seconds(15)
         while updates < sessions.count, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
