@@ -1144,6 +1144,7 @@ struct ChatApprovalMenu: View {
     let selection: Bool?
     let scope: String
     let compact: Bool
+    var filesystemNote: String? = nil
     let onSelect: (Bool) -> Void
 
     var body: some View {
@@ -1152,6 +1153,10 @@ struct ChatApprovalMenu: View {
         Menu {
             approvalOption("Ask for approval", autoApprove: false)
             approvalOption("Auto approve", autoApprove: true)
+            if let filesystemNote {
+                Divider()
+                Text(filesystemNote)
+            }
         } label: {
             ChatHeaderMenuLabel(title: compact ? nil : (mode ?? "Approvals"),
                                 icon: autoApproves ? "checkmark.shield" : "shield", active: autoApproves, compact: compact)
@@ -1162,7 +1167,7 @@ struct ChatApprovalMenu: View {
         .modifier(ChatButtonHover())
         .accessibilityLabel("Approvals")
         .accessibilityValue(mode ?? "Settings vary by computer")
-        .help(mode.map { "\($0)\n\(scope)" } ?? scope)
+        .help([mode, scope, filesystemNote].compactMap { $0 }.joined(separator: "\n"))
     }
 
     private func approvalOption(_ title: String, autoApprove: Bool) -> some View {
@@ -1838,6 +1843,10 @@ struct ApprovalCard: View {
         VStack(alignment: .leading, spacing: 10) {
             if isFilesystemApproval {
                 Label("Codex requests filesystem access", systemImage: "folder.badge.questionmark").font(.callout.bold())
+                if answer == nil {
+                    Text("Codex needs your approval to expand its sandbox access.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Text(verbatim: text).font(.callout).textSelection(.enabled)
             } else {
                 Label(text, systemImage: "hand.raised").font(.callout)

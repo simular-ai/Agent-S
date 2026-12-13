@@ -282,9 +282,11 @@ struct TaskChatView: View {
         let memberCount = room.members.count
         let selection = room.approvalSelection
         let scope = selection == nil ? "Sandbox runs start automatically. Other computers ask for approval."
-            : "Applies to new agent runs in this group."
+            : "Applies to routine actions and task starts in this group."
+        let filesystemNote = room.members.contains { room.approvedCodexSandboxMode(for: $0.id) == .sandbox }
+            ? "Codex asks before expanding filesystem access." : nil
         return HStack(spacing: 8) {
-            ChatApprovalMenu(selection: selection, scope: scope, compact: compact) {
+            ChatApprovalMenu(selection: selection, scope: scope, compact: compact, filesystemNote: filesystemNote) {
                 taskChats.setAutoApproveActions($0, for: room.id)
             }
             Button { editing = .members(room) } label: {

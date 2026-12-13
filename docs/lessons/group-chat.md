@@ -270,3 +270,15 @@ and desktop actions on the existing shared desktop lease.
 DeepSeek. `SandboxCodexTurnTests.claudeCloneHasItsOwnServiceDesktopLeaseAndTemporaryBrowser` checks
 the guest launch and stop commands. In Agent S Dev, mention a busy sandbox Claude Code member,
 choose **Run a clone**, and verify that each reply can finish independently.
+
+## 2026-12-12 — Auto approve gave the wrong impression about filesystem access
+
+**Symptom.** With Auto approve enabled in a group, a Codex clone still asked to read a file outside its workspace.
+
+**Cause.** `TaskChatView.headerActions` described when approvals apply without explaining that a Codex sandbox permission request requires its own decision. `ApprovalCard` listed the requested paths without explaining the sandbox boundary.
+
+**Cost.** The confirmation looked like a failure to apply the group setting to the clone.
+
+**Rule.** Explain filesystem permissions in the approvals menu for groups with a sandboxed This Mac Codex member. Explain the extra access on the shared filesystem approval card.
+
+**Check.** Open the approvals menu in a group with a sandboxed This Mac Codex member. Enable Auto approve and ask a clone to read a synthetic file outside its workspace. Verify the menu and card explain the request and the clone waits for a decision.
