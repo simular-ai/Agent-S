@@ -30,6 +30,19 @@ struct ChatAttachmentLayoutTests {
         }
     }
 
+    @Test func aQuotedImageRendersInsideTheGroupReply() throws {
+        let quote = TaskChatMessage(author: .user, text: "Compare this screenshot.",
+                                    attachmentNames: ["Screenshot.png"], attachmentPreviews: [try preview(.red)])
+        let reply = TaskChatMessage(author: .user, text: "Use this one.")
+        let renderer = ImageRenderer(content: TaskChatMessageRow(
+            message: reply, mentionFormatting: nil, quote: quote, revealOriginal: { _ in })
+            .frame(width: 330))
+        let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+        let (thumbnail, _) = previewBounds(in: bitmap)
+        #expect((18...24).contains(thumbnail.width))
+        #expect((18...24).contains(thumbnail.height))
+    }
+
     private func preview(_ color: NSColor) throws -> Data {
         let context = try #require(CGContext(data: nil, width: 200, height: 150, bitsPerComponent: 8,
                                              bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
