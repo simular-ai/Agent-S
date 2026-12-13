@@ -240,6 +240,9 @@ final class AgentSession: ObservableObject, Identifiable {
     private let isTaskRun: Bool
     private let modelCredentialOwner: UUID?
     var modelCredentialID: UUID { modelCredentialOwner ?? config.id }
+    // A clone has its own runner and model tunnel while retaining its member's credentials.
+    private let isTaskClone: Bool
+    var sandboxRunID: UUID { isTaskClone ? id : modelCredentialID }
     var supportsCodexSessionGrants: Bool { !isTaskRun }
     /// Called when something worth saving changed (the definition, or a finished turn).
     var onChange: (() -> Void)?
@@ -253,12 +256,13 @@ final class AgentSession: ObservableObject, Identifiable {
     nonisolated var id: UUID { MainActor.assumeIsolated { config.id } }
 
     init(config: AgentConfig, items: [ChatItem] = [], sessions: [Harness: String] = [:], isTaskRun: Bool = false,
-         modelCredentialOwner: UUID? = nil) {
+         modelCredentialOwner: UUID? = nil, isTaskClone: Bool = false) {
         self.config = config
         self.items = items
         self.sessions = sessions
         self.isTaskRun = isTaskRun
         self.modelCredentialOwner = modelCredentialOwner
+        self.isTaskClone = isTaskClone
     }
 
     convenience init(saved: SavedAgent) {
@@ -1189,14 +1193,15 @@ final class AgentSession: ObservableObject, Identifiable {
         let command = harness.remoteShell(prompt: prompt, resume: resume, model: model, ollamaURL: ollamaURL,
                                           provider: provider, apiKey: apiKey, allowsSteering: steering != nil,
                                           modelLimits: modelLimits, acceptsImages: acceptsImages, guestImages: guestImages,
-                                          agentID: modelCredentialID)
+                                          agentID: sandboxRunID)
         guard !command.isEmpty else {
             notice("This harness and provider combination is unavailable in the sandbox.", isError: true)
             finishMemoryTurn(success: false)
             completeTurn(success: false)
             return
         }
-        let launch = guestTurn.launchCommand(command, browserAgentID: modelCredentialID)
+        let launch = guestTurn.launchCommand(command, browserAgentID: modelCredentialID,
+                                             usesTemporaryBrowser: isTaskClone)
         let stopGuestTurn: () async -> Bool = {
             (try? await shell.run(guestTurn.stopCommand, on: ip, timeout: 35)) != nil
         }

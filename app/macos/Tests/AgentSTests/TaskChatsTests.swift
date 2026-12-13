@@ -700,6 +700,56 @@ struct TaskChatsTests {
         #expect(throws: (any Error).self) { try batch.reusingInPlace() }
     }
 
+    @Test(arguments: [Harness.deepSeek, .claudeCode])
+    func busySandboxMemberStartsAnExplicitCloneInParallel(harness: Harness) throws {
+        let roomID = UUID()
+        let otherRoomID = UUID()
+        let config = AgentConfig(name: "Test agent", privacy: .localVM, harness: harness,
+                                 provider: .openRouter, ollamaModel: "", openRouterModel: "test-model")
+        let files = try makeFixture([roomID, otherRoomID], primary: config)
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+        let agents = [AgentSession(config: config)]
+        let shell = GuestShell(files: files, mac: "", forwardedSSHPort: nil)
+
+        try #require(chats.send("@test-agent Review the notes", to: roomID))
+        chats.advance(agents: agents) { prompt, session, _ in
+            // This test runs on the main actor without suspending. Stop before async guest I/O.
+            session.send(prompt, harness: harness, shell: shell, ip: "127.0.0.1", model: "test-model",
+                         ollamaURL: "http://127.0.0.1:20000", provider: .openRouter, apiKey: nil, tunnel: nil) { nil }
+            return .started
+        }
+        let original = try #require(chats.activeRuns(for: roomID).first?.session)
+        defer { original.stop() }
+        try #require(chats.send("@test-agent Review the build", to: roomID))
+        let offer = try #require(chats.busyOffers(in: roomID, agents: agents).first)
+        #expect(offer.canSteer == (harness == .deepSeek))
+        try #require(offer.canClone)
+        chats.advance(agents: agents) { _, _, _ in
+            Issue.record("The second reply started before the user chose to clone.")
+            return .started
+        }
+
+        chats.resolveBusyOffer(offer.id, for: original.id, choice: .clone, agents: agents)
+        chats.advance(agents: agents) { _, session, _ in
+            #expect(chats.blockingRun(for: session) == nil)
+            return .started
+        }
+        let clone = try #require(chats.activeRuns(for: roomID).first { $0.cloneNumber == 1 }?.session)
+        #expect(original.isRunning)
+        #expect(clone.modelCredentialID == original.modelCredentialID)
+        #expect(original.sandboxRunID == config.id)
+        #expect(clone.sandboxRunID == clone.id)
+        #expect(clone.sandboxRunID != original.sandboxRunID)
+
+        try #require(chats.send("@test-agent Review the logs", to: otherRoomID))
+        chats.advance(agents: agents) { _, session, _ in
+            #expect(chats.blockingRun(for: session)?.session === original)
+            return .wait("Busy")
+        }
+        #expect(chats.activeRuns(for: otherRoomID).isEmpty)
+    }
+
     @Test func twoMembersOnTheSameComputerStageTheFilesOnce() throws {
         let roomID = UUID()
         let first = AgentConfig(name: "First agent", privacy: .localVM, harness: .deepSeek,

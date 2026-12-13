@@ -34,6 +34,10 @@ struct TaskComputer: Identifiable {
 }
 
 extension AgentConfig {
+    var supportsTaskClone: Bool {
+        privacy == .thisMac || (usesLocalComputer && (harness == .deepSeek || harness == .claudeCode))
+    }
+
     var taskComputerID: TaskComputerID {
         switch privacy.location {
         case .linuxVM: return .sandbox
@@ -1008,10 +1012,10 @@ final class TaskChats: ObservableObject {
                         wasStopped: wasStopped, sandboxWasOff: sandboxWasOff, sentAt: Date())
     }
 
-    func busyOffers(in roomID: UUID) -> [TaskChatBusyOffer] {
+    func busyOffers(in roomID: UUID, agents: [AgentSession]) -> [TaskChatBusyOffer] {
         guard let room = rooms.first(where: { $0.id == roomID }) else { return [] }
         return queue.compactMap { request in
-            guard request.taskID == roomID, let run = busyRun(for: request, in: room),
+            guard request.taskID == roomID, let run = busyRun(for: request, in: room, agents: agents),
                   let message = room.messages.first(where: { $0.id == request.rootID }) else { return nil }
             // Steering sends plain text. A direct quoted reply needs its quote, while a handoff supplies its own text.
             let quotesAgent = TaskChatReply.quotedMessage(for: message, in: room.messages)?.agentAuthorID != nil
@@ -1019,15 +1023,15 @@ final class TaskChats: ObservableObject {
                                      senderName: request.handoff?.senderName,
                                      canSteer: !request.includesAttachments && (request.handoff != nil || !quotesAgent)
                                          && run.session.supportsSteering,
-                                     canClone: run.session.config.privacy == .thisMac)
+                                     canClone: run.session.config.supportsTaskClone)
         }
     }
 
-    private func busyRun(for request: Request, in room: TaskChatRoom) -> TaskChatRun? {
+    private func busyRun(for request: Request, in room: TaskChatRoom, agents: [AgentSession]) -> TaskChatRun? {
         guard request.isUserRequest || request.handoff?.needsReply == true,
               !request.choseToWait, request.steering == nil, request.cloneNumber == nil,
               let botID = request.botID, let route = rounds[request.rootID]?.routes[botID],
-              let bot = model?.agents.first(where: { $0.id == botID }),
+              let bot = agents.first(where: { $0.id == botID }),
               route == room.routes[botID], route == Self.routingConfig(bot.config) else { return nil }
         return running.first {
             !$0.stopRequested && $0.run.taskID == room.id && $0.run.member.id == botID
@@ -1036,10 +1040,11 @@ final class TaskChats: ObservableObject {
         }?.run
     }
 
-    func resolveBusyOffer(_ requestID: UUID, for sessionID: UUID, choice: TaskChatBusyChoice) {
+    func resolveBusyOffer(_ requestID: UUID, for sessionID: UUID, choice: TaskChatBusyChoice,
+                          agents: [AgentSession]) {
         guard let index = queue.firstIndex(where: { $0.id == requestID }) else { return }
         let request = queue[index]
-        guard let offer = busyOffers(in: request.taskID).first(where: { $0.id == requestID }),
+        guard let offer = busyOffers(in: request.taskID, agents: agents).first(where: { $0.id == requestID }),
               offer.run.session.id == sessionID else { return }
         switch choice {
         case .wait:
@@ -1185,7 +1190,8 @@ final class TaskChats: ObservableObject {
         return running.first { other in
             if let current, current.taskID == other.run.taskID, current.member.id == other.run.member.id,
                current.cloneNumber != nil || other.run.cloneNumber != nil,
-               session.config.privacy == .thisMac, other.run.session.config.privacy == .thisMac {
+               session.config.privacy == other.run.session.config.privacy,
+               session.config.supportsTaskClone, other.run.session.config.supportsTaskClone {
                 return false
             }
             return session.conflictsWithGroupRun(other.run.session)
@@ -1363,7 +1369,7 @@ final class TaskChats: ObservableObject {
                     waitingMembers[room.id, default: []].insert(member.id)
                     continue
                 }
-            } else if bot.config.privacy != .thisMac {
+            } else if !bot.config.supportsTaskClone {
                 skip(request, note: "\(member.name) can’t run a parallel reply on this computer.")
                 continue
             }
@@ -1377,7 +1383,8 @@ final class TaskChats: ObservableObject {
             if let cloneNumber = request.cloneNumber { config.name = "\(member.name) · Clone \(cloneNumber)" }
             config.autoApproveActions = room.autoApproveActions
             config.askBeforeSandboxRuns = room.askBeforeSandboxRuns
-            let session = AgentSession(config: config, isTaskRun: true, modelCredentialOwner: bot.id)
+            let session = AgentSession(config: config, isTaskRun: true, modelCredentialOwner: bot.id,
+                                       isTaskClone: request.cloneNumber != nil)
             // A reply gets a fresh session every time, so the room carries the files forward. The
             // files belong to the attachment message this reply is about, not to the newest one.
             let destination = config.attachmentDestination

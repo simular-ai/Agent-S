@@ -229,3 +229,44 @@ visible so the person can submit the draft as typed.
 
 **Check.** `TaskChatsTests.nonAgentMentionsSendAndPreserveTheirText` checks the transcript and
 dispatch for an unknown handle alone and alongside an agent mention.
+
+## 2026-12-12 — DeepSeek clones were unavailable in the sandbox
+
+**Symptom.** Mentioning a busy DeepSeek Harness member in a macOS group chat offered waiting or
+steering, with no option to run a clone on that member's sandbox.
+
+**Cause.** `TaskChats.busyOffers` and the queue required This Mac for cloning. The sandbox turn
+registry and DeepSeek's guest model configuration also used the member's credential owner as their
+key, which would have made simultaneous runs share one reservation and generated configuration.
+
+**Cost.** A second request could not run alongside the member's current reply.
+
+**Rule.** Make cloning available for sandbox DeepSeek in the same room after an explicit choice.
+Give the clone its own sandbox reservation, tunnel and guest model configuration while keeping
+the member's model credentials.
+
+**Check.** `TaskChatsTests.busySandboxMemberStartsAnExplicitCloneInParallel` sends a second
+request to a busy member, selects Clone through the busy card's handler and checks the parallel
+reply and the conflict in another room. For the native check, send a long-running request to a
+sandbox DeepSeek member, mention it again while the first reply runs, choose **Run a clone**, and
+verify that both replies stay active and stopping either leaves the other running.
+
+## 2026-12-12 — Claude Code was missing from sandbox cloning
+
+**Symptom.** A busy sandbox Claude Code member offered **Wait** in group chat but did not offer
+**Run a clone**.
+
+**Cause.** The sandbox clone capability covered DeepSeek only. Enabling Claude Code also exposed
+the per-member background browser to concurrent replies.
+
+**Cost.** Claude Code could only answer one request at a time, and parallel replies would have
+shared the same background tabs and browser references.
+
+**Rule.** Allow explicit same-room Claude Code clones with separate guest turns and model tunnels.
+Give sandbox clones a temporary background browser within their own service. Keep visible browser
+and desktop actions on the existing shared desktop lease.
+
+**Check.** `TaskChatsTests.busySandboxMemberStartsAnExplicitCloneInParallel` covers Claude Code and
+DeepSeek. `SandboxCodexTurnTests.claudeCloneHasItsOwnServiceDesktopLeaseAndTemporaryBrowser` checks
+the guest launch and stop commands. In Agent S Dev, mention a busy sandbox Claude Code member,
+choose **Run a clone**, and verify that each reply can finish independently.

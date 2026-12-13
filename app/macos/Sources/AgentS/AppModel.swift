@@ -66,6 +66,7 @@ final class AppModel: ObservableObject {
 
     private struct SandboxTurn {
         let id = UUID()
+        let credentialOwner: UUID
         let guestPort: UInt16?
         var cleanupUnconfirmed = false
         var verifyingCleanup = false
@@ -1803,7 +1804,7 @@ final class AppModel: ObservableObject {
         case .preparing, .booting, .stopping: return "Waiting for the sandbox…"
         case .failed where vm.state == .running: return "Finish sandbox setup to chat"
         case .ready:
-            if sandboxTurns[session.modelCredentialID]?.cleanupUnconfirmed == true {
+            if sandboxCleanupPending(for: session) != nil {
                 return "Finishing this agent’s previous sandbox turn. If it stays busy, turn the sandbox off and back on."
             }
             return nil
@@ -2348,7 +2349,7 @@ final class AppModel: ObservableObject {
         let config = session.config
         guard automatic, config == config.enforcingPrivacy, followUp.route == memoryRoute(for: session) else { return false }
         return groupControlsComputer(config.taskComputerID)
-            || (config.usesLocalComputer && phase == .ready && !isSavingSandbox && sandboxTurns[session.modelCredentialID] != nil)
+            || (config.usesLocalComputer && phase == .ready && !isSavingSandbox && sandboxTurnBlocking(session) != nil)
     }
 
     func sendQueuedFollowUp(for session: AgentSession, forcedID: UUID? = nil, automatic: Bool = false) {
@@ -2521,7 +2522,7 @@ final class AppModel: ObservableObject {
     private func handoffIsWaiting(for session: AgentSession) -> Bool {
         if session.isRunning || session.isSendingSteering { return true }
         guard session.config.usesLocalComputer else { return false }
-        if isSavingSandbox || sandboxTurns[session.modelCredentialID] != nil { return true }
+        if isSavingSandbox || sandboxTurnBlocking(session) != nil { return true }
         switch phase {
         case .preparing, .booting, .stopping: return true
         default: return false
@@ -2896,7 +2897,7 @@ final class AppModel: ObservableObject {
             return .wait(blocker.id == session.modelCredentialID
                 ? "\(config.name) is working in its own chat." : "Another agent is using \(config.taskComputerName).")
         }
-        if config.usesLocalComputer, let turn = sandboxTurns[session.modelCredentialID],
+        if config.usesLocalComputer, let turn = sandboxTurnBlocking(session),
            !turn.cleanupUnconfirmed || turn.verifyingCleanup {
             return .wait("Waiting for this agent’s previous sandbox turn to finish.")
         }
@@ -2993,8 +2994,8 @@ final class AppModel: ObservableObject {
         if config.privacy == .thisMac {
             return sendToMac(prompt, to: session, memoryRoute: route, verifyRoute: verifyRoute)
         }
-        let agentID = session.modelCredentialID
-        guard config.usesLocalComputer, sandboxTurns[agentID] == nil,
+        let runID = session.sandboxRunID
+        guard config.usesLocalComputer, sandboxTurnBlocking(session) == nil,
               let ip = guestIP, let endpoint = localModelEndpoint(for: session) else { return false }
         let shell = shell
         let provider = config.provider
@@ -3017,8 +3018,8 @@ final class AppModel: ObservableObject {
         } else {
             tunnel = nil
         }
-        let turn = SandboxTurn(guestPort: tunnel?.guestPort)
-        sandboxTurns[agentID] = turn
+        let turn = SandboxTurn(credentialOwner: session.modelCredentialID, guestPort: tunnel?.guestPort)
+        sandboxTurns[runID] = turn
         // Keep every batch a chat can still point at, so the sweep on the guest never removes one.
         session.guestAttachmentBatchesInUse = liveAttachmentBatches()
         session.send(prompt, harness: harness, shell: shell, ip: ip, model: activeModel(for: config),
@@ -3027,7 +3028,7 @@ final class AppModel: ObservableObject {
                      resolveModelLimits: modelLimitResolver(for: session, proxyToken: endpoint.key),
                      resolveImageInput: deepSeekImageResolver(for: session),
                      sandboxTurnEnded: { [weak self, weak session] result in
-            self?.sandboxTurnEnded(result, agentID: agentID, turnID: turn.id, session: session)
+            self?.sandboxTurnEnded(result, runID: runID, turnID: turn.id, session: session)
         }) {
             if !includesScreenContext { return nil }
             return await Self.screenNow(shell: shell, ip: ip)
@@ -3044,27 +3045,35 @@ final class AppModel: ObservableObject {
         return Array(ids)
     }
 
+    private func sandboxCleanupPending(for session: AgentSession) -> SandboxTurn? {
+        sandboxTurns.values.first { $0.credentialOwner == session.modelCredentialID && $0.cleanupUnconfirmed }
+    }
+
+    private func sandboxTurnBlocking(_ session: AgentSession) -> SandboxTurn? {
+        sandboxTurns[session.sandboxRunID] ?? sandboxCleanupPending(for: session)
+    }
+
     /// Keep a runner and its model port reserved until its guest service has stopped.
-    private func sandboxTurnEnded(_ result: AgentSession.SandboxTurnEnd, agentID: UUID, turnID: UUID, session: AgentSession?) {
-        guard sandboxTurns[agentID]?.id == turnID else { return }
+    private func sandboxTurnEnded(_ result: AgentSession.SandboxTurnEnd, runID: UUID, turnID: UUID, session: AgentSession?) {
+        guard sandboxTurns[runID]?.id == turnID else { return }
         switch result {
         case .finished:
-            sandboxTurns[agentID] = nil
+            sandboxTurns[runID] = nil
             scheduleTaskChatAdvance()
         case .requiresVerification(let confirm):
-            sandboxTurns[agentID]?.cleanupUnconfirmed = true
-            sandboxTurns[agentID]?.verifyingCleanup = true
+            sandboxTurns[runID]?.cleanupUnconfirmed = true
+            sandboxTurns[runID]?.verifyingCleanup = true
             Task { @MainActor [weak self, weak session] in
                 guard let self else { return }
                 defer {
-                    if self.sandboxTurns[agentID]?.id == turnID { self.sandboxTurns[agentID]?.verifyingCleanup = false }
+                    if self.sandboxTurns[runID]?.id == turnID { self.sandboxTurns[runID]?.verifyingCleanup = false }
                     self.scheduleTaskChatAdvance()
                 }
                 for _ in 0..<3 {
-                    guard self.sandboxTurns[agentID]?.id == turnID, self.vm.state == .running else { return }
+                    guard self.sandboxTurns[runID]?.id == turnID, self.vm.state == .running else { return }
                     if await confirm() {
-                        guard self.sandboxTurns[agentID]?.id == turnID else { return }
-                        self.sandboxTurns[agentID] = nil
+                        guard self.sandboxTurns[runID]?.id == turnID else { return }
+                        self.sandboxTurns[runID] = nil
                         if let completed = session ?? self.agents.first {
                             self.sendReadyQueuedFollowUps(preferring: completed)
                         }
