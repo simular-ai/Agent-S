@@ -5,6 +5,12 @@ personal access token for the repositories you want to use, with read-only **Iss
 **Pull requests** permissions. Paste the token into Agent S, then add each repository as
 `owner/repository`. Agent S stores the token in Keychain.
 
+A fine-grained token belongs to one resource owner. To read an organization's private repositories,
+create the token with that organization as its owner rather than your own account, or GitHub answers
+`404` for those repositories. The Windows connector's **Organization (optional)** field does that:
+typing an organization opens the token form with `target_name=<organization>` so the token is created
+for it, keeps the name for next time, and suggests `organization/repository` when adding repositories.
+
 This Mac agents can use `github_context` to list added repositories, read recent issues and
 pull requests, or open one by repository and number. In Codex, the tool is registered when a
 new conversation starts.

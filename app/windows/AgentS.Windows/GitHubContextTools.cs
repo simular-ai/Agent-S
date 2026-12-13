@@ -30,6 +30,15 @@ internal sealed class GitHubContextTools(HostTools inner) : HostTools
         AppSettings.Current.Save();
     }
 
+    /// <summary>The organization whose token page was used last, so a token for it is easy to create again.</summary>
+    public static string? Organization() => AppSettings.Current.GitHubOrganization is { Length: > 0 } name ? name : null;
+
+    public static void SaveOrganization(string? name)
+    {
+        AppSettings.Current.GitHubOrganization = string.IsNullOrWhiteSpace(name) ? null : name.Trim().ToLowerInvariant();
+        AppSettings.Current.Save();
+    }
+
     public static string Error(Exception error) => error is GitHubContextException
         ? error.Message : "Couldn't read GitHub. Check your connection and try again.";
 

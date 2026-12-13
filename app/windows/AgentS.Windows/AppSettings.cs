@@ -19,6 +19,9 @@ internal sealed class AppSettings
 
     public string[] GitHubRepositories { get; set; } = [];
 
+    /// <summary>The organization named when the GitHub token was created, so the dialog opens on its page next time.</summary>
+    public string? GitHubOrganization { get; set; }
+
     private static AppSettings? current;
     public static AppSettings Current => current ??= Load();
 
