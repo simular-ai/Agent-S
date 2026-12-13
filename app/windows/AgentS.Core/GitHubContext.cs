@@ -49,8 +49,17 @@ public sealed class GitHubContextClient(string token, HttpClient? transport = nu
         (await Get("/user", cancellation)).String("login") is { Length: > 0 } login
             ? login : throw new GitHubContextException("GitHub did not return a login.");
 
-    public async Task Check(GitHubRepository repository, CancellationToken cancellation)
+    /// <summary>The repositories this token can read, newest push first, so adding one needs no typing.</summary>
+    public async Task<GitHubRepository[]> Repositories(CancellationToken cancellation)
     {
+        var result = await Get("/user/repos?per_page=100&sort=pushed", cancellation);
+        if (result.ValueKind != JsonValueKind.Array) throw new GitHubContextException("GitHub returned an unexpected response.");
+        return result.EnumerateArray().Select(entry => GitHubRepository.Parse(entry.String("full_name") ?? ""))
+            .OfType<GitHubRepository>().Distinct().Take(100).ToArray();
+    }
+
+
+    public async Task Check(GitHubRepository repository, CancellationToken cancellation)    {
         var found = await Get("/repos/" + repository.Name, cancellation);
         if (GitHubRepository.Parse(found.String("full_name") ?? "") != repository)
             throw new GitHubContextException("The repository may have moved. Add it under its current owner and name.");

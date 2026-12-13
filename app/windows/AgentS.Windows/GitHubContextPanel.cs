@@ -1,6 +1,7 @@
 using AgentS.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Windows.ApplicationModel.DataTransfer;
 
 namespace AgentS.Windows;
 
@@ -21,14 +22,18 @@ public sealed partial class MainWindow
         var tokenLink = new HyperlinkButton { Content = "Create a fine-grained token" };
         var connect = new Button { Content = "Connect" };
         var disconnect = new Button { Content = "Disconnect and remove repositories" };
-        var repository = new TextBox { Header = "Repository", PlaceholderText = "owner/name" };
+        var repository = new ComboBox
+        {
+            Header = "Repository", PlaceholderText = "owner/name", IsEditable = true, IsTextSearchEnabled = true,
+        };
+        var repositoryHelp = Muted("");
         var add = new Button { Content = "Add repository" };
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var progress = new ProgressRing { Width = 18, Height = 18, IsActive = false };
         bool connected = Secrets.ReadGitHub() is not null;
         body.Children.Add(Muted("Start a new Codex or DeepSeek chat on This PC or Simular Box after connecting. When the agent reads GitHub, issue and pull request text is sent to its model provider."));
         var help = Muted("Grant read-only access to Issues and Pull requests. Windows Credential Locker stores the token.");
-        foreach (var item in new UIElement[] { organization, organizationHelp, help, tokenLink, token, connect, repositories, repository, add, disconnect, status, progress })
+        foreach (var item in new UIElement[] { organization, organizationHelp, help, tokenLink, token, connect, repositories, repository, repositoryHelp, add, disconnect, status, progress })
             body.Children.Add(item);
 
         var dialog = new ContentDialog
@@ -59,13 +64,56 @@ public sealed partial class MainWindow
         }
         organization.TextChanged += (_, _) => UpdateTokenPage();
 
+        // GitHub shows a new token once, beside a copy button, so whoever copied it should not have to
+        // paste it by hand: the dialog watches the clipboard while it is the one asking for a token.
+        var clipboard = dialog.DispatcherQueue.CreateTimer();
+        clipboard.Interval = TimeSpan.FromMilliseconds(700);
+        clipboard.IsRepeating = true;
+        clipboard.Tick += async (_, _) =>
+        {
+            if (connected || token.Password.Length > 0) { clipboard.Stop(); return; }
+            string copied;
+            try { copied = (await Clipboard.GetContent().GetTextAsync()).Trim(); }
+            catch (Exception error) when (error is System.Runtime.InteropServices.COMException or UnauthorizedAccessException) { return; }
+            if (!GitHubContextClient.IsFineGrainedToken(copied)) return;
+            clipboard.Stop();
+            token.Password = copied;
+            status.Text = "Found a fine-grained token on your clipboard. Connect to use it.";
+            connect.Focus(FocusState.Programmatic);
+        };
+        dialog.Opened += (_, _) => clipboard.Start();
+        dialog.Closed += (_, _) => clipboard.Stop();
+
+        // The token knows which repositories it can read, so adding one is picking from a list instead of
+        // typing owner/name and learning from a 404 that the token belonged to the wrong owner.
+        async Task LoadRepositories(CancellationToken cancellation)
+        {
+            if (Secrets.ReadGitHub() is not { } key) return;
+            GitHubRepository[] found;
+            try { found = await new GitHubContextClient(key).Repositories(cancellation); }
+            catch (Exception error) when (error is GitHubContextException or HttpRequestException or OperationCanceledException
+                or System.Text.Json.JsonException or System.Runtime.InteropServices.COMException) { return; }
+            if (cancellation.IsCancellationRequested) return;
+            string owner = GitHubTokenPage.IsOrganization(organization.Text.Trim()) ? organization.Text.Trim().ToLowerInvariant() : "";
+            string[] names = found.Select(repo => repo.Name)
+                .Where(name => owner.Length == 0 || name.StartsWith(owner + "/", StringComparison.Ordinal))
+                .Distinct().Order().ToArray();
+            repository.ItemsSource = names.Length == 0 ? null : names;
+            repositoryHelp.Text = names.Length == 0
+                ? "The token can't read any repository yet. Create the token with the repositories you need, or type owner/name."
+                : names.Length == 1
+                    ? "The token reads one repository. Pick it, or type another as owner/name."
+                    : $"The token reads {names.Length} repositories. Pick one, or type another as owner/name.";
+        }
+
         void Refresh()
         {
             var connectState = connected ? Visibility.Collapsed : Visibility.Visible;
             var addState = connected ? Visibility.Visible : Visibility.Collapsed;
             token.Visibility = tokenLink.Visibility = connect.Visibility = help.Visibility
                 = organization.Visibility = organizationHelp.Visibility = connectState;
-            disconnect.Visibility = repository.Visibility = add.Visibility = repositories.Visibility = addState;
+            disconnect.Visibility = repository.Visibility = repositoryHelp.Visibility = add.Visibility
+                = repositories.Visibility = addState;
             repositories.Children.Clear();
             foreach (var configured in GitHubContextTools.Repositories())
             {
@@ -126,6 +174,7 @@ public sealed partial class MainWindow
             GitHubContextTools.Save([]);
             connected = true;
             status.Text = createdFor.Length > 0 ? $"Connected as @{login}, with a token for {createdFor}" : "Connected as @" + login;
+            await LoadRepositories(cancellation);
         });
 
         add.Click += async (_, _) => await Update(async cancellation =>
@@ -152,6 +201,7 @@ public sealed partial class MainWindow
 
         UpdateTokenPage();
         Refresh();
+        if (connected) _ = LoadRepositories(lifetime.Token);
         await dialog.ShowAsync();
     }
 }
