@@ -991,11 +991,11 @@ struct TaskChatMessageRow: View {
         switch message.author {
         case .user:
             userRow
-        case let .bot(id, name, avatarColor, avatarImage):
-            let platform = model.agents.first { $0.id == id }.map { model.computerPlatform(for: $0.config) }
+        case let .bot(id, name, avatarColor, avatarImage, harness):
+            let config = model.agents.first { $0.id == id }?.config
             let avatar = AgentAvatar(name: name, avatarImage: avatarImage, avatarColor: avatarColor,
-                                    size: TaskChatMessageLayout.avatarSize)
-            agentRow(name: name, avatar: avatar, platform: platform)
+                                    harness: harness ?? config?.harness, size: TaskChatMessageLayout.avatarSize)
+            agentRow(name: name, avatar: avatar, platform: config.map { model.computerPlatform(for: $0) })
         case .notice:
             VStack(alignment: .leading, spacing: 6) {
                 Text(verbatim: message.text).font(.callout).foregroundStyle(.secondary)
@@ -1123,7 +1123,7 @@ private struct TaskChatQuoteCard: View {
     var speaker: String {
         switch message.author {
         case .user: Self.accountName.isEmpty ? String(localized: "You") : Self.accountName
-        case let .bot(_, name, _, _): name
+        case let .bot(_, name, _, _, _): name
         case .notice: "Notice"
         }
     }

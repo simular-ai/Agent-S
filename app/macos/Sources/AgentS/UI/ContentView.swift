@@ -827,21 +827,24 @@ struct SideHeader: View {
     }
 }
 
-/// An agent's headshot: its chosen picture, or the Sai mark on its own color.
+/// An agent's chosen picture, harness logo, or initial.
 struct AgentAvatar: View {
     private let name: String
     private let avatarImage: String?
     private let avatarColor: Int?
+    private let harness: Harness?
     var size: CGFloat
 
     init(config: AgentConfig, size: CGFloat) {
-        self.init(name: config.name, avatarImage: config.avatarImage, avatarColor: config.avatarColor, size: size)
+        self.init(name: config.name, avatarImage: config.avatarImage, avatarColor: config.avatarColor,
+                  harness: config.harness, size: size)
     }
 
-    init(name: String, avatarImage: String?, avatarColor: Int?, size: CGFloat) {
+    init(name: String, avatarImage: String?, avatarColor: Int?, harness: Harness? = nil, size: CGFloat) {
         self.name = name
         self.avatarImage = avatarImage
         self.avatarColor = avatarColor
+        self.harness = harness
         self.size = size
     }
 
@@ -852,21 +855,53 @@ struct AgentAvatar: View {
     ]
     static let paletteNames = ["Black", "Blue", "Green", "Orange", "Purple", "Red", "Teal"]
 
+    private var background: Color {
+        Self.palette[(avatarColor ?? 0) % Self.palette.count]
+    }
+
+    private var codexLogoColor: Color {
+        let color = background.resolve(in: EnvironmentValues())
+        let luminance = 0.2126 * color.linearRed + 0.7152 * color.linearGreen + 0.0722 * color.linearBlue
+        // Black and white have equal contrast at a relative luminance of about 0.179.
+        return luminance > 0.179 ? .black : .white
+    }
+
     var body: some View {
         Group {
             if let image {
                 Image(nsImage: image).resizable().scaledToFill()
             } else {
-                Self.palette[(avatarColor ?? 0) % Self.palette.count]
+                background
                     .overlay {
-                        Text(initial)
-                            .font(.system(size: size * 0.46, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.white)
+                        if let logo {
+                            Image(nsImage: logo)
+                                .renderingMode(harness == .codex ? .template : .original)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: size * 0.64, height: size * 0.64)
+                                .foregroundStyle(harness == .codex ? codexLogoColor : .primary)
+                        } else {
+                            Text(initial)
+                                .font(.system(size: size * 0.46, weight: .semibold, design: .rounded))
+                                .foregroundStyle(.white)
+                        }
                     }
             }
         }
         .frame(width: size, height: size)
         .clipShape(Circle())
+    }
+
+    private static let logos: [Harness: NSImage] = {
+        let filenames: [Harness: String] = [.codex: "codex", .claudeCode: "claude"]
+        return filenames.compactMapValues { filename in
+            Bundle.module.url(forResource: filename, withExtension: "svg", subdirectory: "AvatarLogos")
+                .flatMap { NSImage(contentsOf: $0) }
+        }
+    }()
+
+    private var logo: NSImage? {
+        harness.flatMap { Self.logos[$0] }
     }
 
     /// The first letter of the agent's name ("S" for Sai), or "?" before it has one.

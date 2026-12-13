@@ -530,6 +530,8 @@ struct TaskChatTests {
             TaskChatMessage(author: .user, text: "Please compare the reports.", sentAt: sentAt),
             TaskChatMessage(author: .bot(id: analyst, name: "Data Analyst", avatarColor: 1, avatarImage: "avatar.png"),
                             text: "The totals agree.", sentAt: sentAt.addingTimeInterval(60)),
+            TaskChatMessage(author: .bot(id: lead, name: "Lead", avatarColor: nil, avatarImage: nil, harness: .codex),
+                            text: "The reports are ready.", sentAt: sentAt.addingTimeInterval(90)),
             TaskChatMessage(author: .notice, text: "The task paused."),
         ]
         let saved = try JSONEncoder().encode(messages)

@@ -12,7 +12,7 @@ struct IndividualTaskTranscript {
     @MainActor init(_ agent: AgentSession) {
         let config = agent.config
         let author = TaskChatMessage.Author.bot(id: agent.id, name: config.name,
-            avatarColor: config.avatarColor, avatarImage: config.avatarImage)
+            avatarColor: config.avatarColor, avatarImage: config.avatarImage, harness: config.harness)
         var messages: [TaskChatMessage] = []
         var sourceIDs: [UUID: String] = [:]
         var locations: [UUID: AgentLocation] = [:]

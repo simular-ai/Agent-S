@@ -295,7 +295,7 @@ struct ChatTasksView: View {
         let activeAgents = Set(activeWorkers(taskID).map(\.name)).sorted()
         var seenNames = Set(activeAgents)
         let agents = activeAgents + recentMessages.compactMap { message -> String? in
-            guard case let .bot(_, name, _, _) = message.author, seenNames.insert(name).inserted else { return nil }
+            guard case let .bot(_, name, _, _, _) = message.author, seenNames.insert(name).inserted else { return nil }
             return name
         }
         if latestOutput != nil || !agents.isEmpty {

@@ -88,7 +88,7 @@ struct AgentConfig: Codable, Identifiable, Equatable {
     var saiMachine: String = ""
     var saiModel: String = "auto"
     /// The headshot: a picture the user chose (a file in the data folder's `avatars`), or else
-    /// the first letter of its name on one of the palette's colors. Optional so older saved agents still load.
+    /// its harness logo or initial on one of the palette's colors. Optional for older saved agents.
     var avatarImage: String?
     var avatarColor: Int?
     /// Cloud agents: a Sai computer or box, and which box (empty: the default one).
@@ -127,11 +127,13 @@ struct HandoffSender: Codable, Equatable {
     let name: String
     let avatarColor: Int?
     let avatarImage: String?
+    let harness: Harness?
 
     init(_ config: AgentConfig) {
         name = config.name
         avatarColor = config.avatarColor
         avatarImage = config.avatarImage
+        harness = config.harness
     }
 }
 

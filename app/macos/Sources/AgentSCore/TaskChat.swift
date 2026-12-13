@@ -22,7 +22,7 @@ public struct TaskChatMember: Identifiable, Equatable, Codable, Sendable {
 public struct TaskChatMessage: Identifiable, Equatable, Codable, Sendable {
     public enum Author: Equatable, Codable, Sendable {
         case user
-        case bot(id: UUID, name: String, avatarColor: Int?, avatarImage: String?)
+        case bot(id: UUID, name: String, avatarColor: Int?, avatarImage: String?, harness: Harness? = nil)
         case notice
     }
 
@@ -55,7 +55,7 @@ public struct TaskChatMessage: Identifiable, Equatable, Codable, Sendable {
     public var orderInTranscript: Int { transcriptOrder ?? 0 }
 
     public var agentAuthorID: UUID? {
-        guard case let .bot(id, _, _, _) = author else { return nil }
+        guard case let .bot(id, _, _, _, _) = author else { return nil }
         return id
     }
 
@@ -129,7 +129,7 @@ public enum TaskChatReply {
     public static func speaker(of message: TaskChatMessage) -> String? {
         switch message.author {
         case .user: return "User"
-        case let .bot(_, name, _, _):
+        case let .bot(_, name, _, _, _):
             let speaker = String(reflecting: name)
             return message.isPartialReply == true ? "\(speaker) (partial reply)" : speaker
         case .notice: return nil
