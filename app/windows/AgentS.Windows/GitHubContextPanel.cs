@@ -10,12 +10,15 @@ public sealed partial class MainWindow
     {
         var body = new StackPanel { Spacing = 8, MinWidth = 320 };
         var repositories = new StackPanel { Spacing = 4 };
-        var token = new PasswordBox { Header = "Fine-grained personal access token" };
-        var tokenLink = new HyperlinkButton
+        var organization = new TextBox
         {
-            Content = "Create a fine-grained token",
-            NavigateUri = new Uri("https://github.com/settings/personal-access-tokens/new"),
+            Header = "Organization (optional)",
+            PlaceholderText = "e.g. simular-ai; blank for your own repositories",
+            Text = GitHubContextTools.Organization() ?? "",
         };
+        var organizationHelp = Muted("");
+        var token = new PasswordBox { Header = "Fine-grained personal access token" };
+        var tokenLink = new HyperlinkButton { Content = "Create a fine-grained token" };
         var connect = new Button { Content = "Connect" };
         var disconnect = new Button { Content = "Disconnect and remove repositories" };
         var repository = new TextBox { Header = "Repository", PlaceholderText = "owner/name" };
@@ -25,7 +28,7 @@ public sealed partial class MainWindow
         bool connected = Secrets.ReadGitHub() is not null;
         body.Children.Add(Muted("Start a new Codex or DeepSeek chat on This PC or Simular Box after connecting. When the agent reads GitHub, issue and pull request text is sent to its model provider."));
         var help = Muted("Grant read-only access to Issues and Pull requests. Windows Credential Locker stores the token.");
-        foreach (var item in new UIElement[] { help, tokenLink, token, connect, repositories, repository, add, disconnect, status, progress })
+        foreach (var item in new UIElement[] { organization, organizationHelp, help, tokenLink, token, connect, repositories, repository, add, disconnect, status, progress })
             body.Children.Add(item);
 
         var dialog = new ContentDialog
@@ -36,11 +39,32 @@ public sealed partial class MainWindow
         using var lifetime = new CancellationTokenSource();
         dialog.Closed += (_, _) => { token.Password = ""; lifetime.Cancel(); };
 
+        // A fine-grained token reads only what its own owner can see, so an organization's private
+        // repositories need a token that organization owns, not the person's own account.
+        void UpdateTokenPage()
+        {
+            string named = organization.Text.Trim();
+            bool valid = named.Length == 0 || GitHubTokenPage.IsOrganization(named);
+            tokenLink.NavigateUri = GitHubTokenPage.Create(valid ? named : null);
+            tokenLink.Content = valid && named.Length > 0
+                ? "Create a fine-grained token for " + named.ToLowerInvariant()
+                : "Create a fine-grained token";
+            tokenLink.IsEnabled = valid;
+            organizationHelp.Text = !valid
+                ? "Organization logins use letters, numbers and hyphens, so check the name."
+                : named.Length > 0
+                    ? $"The token's resource owner is {named.ToLowerInvariant()}, so it can read that organization's repositories. Select only the repositories you want, with read-only Issues and pull requests."
+                    : "Name an organization to create its token: an organization's private repositories need a token the organization owns, not your own account. Blank creates a personal token.";
+            repository.PlaceholderText = valid && named.Length > 0 ? named.ToLowerInvariant() + "/name" : "owner/name";
+        }
+        organization.TextChanged += (_, _) => UpdateTokenPage();
+
         void Refresh()
         {
             var connectState = connected ? Visibility.Collapsed : Visibility.Visible;
             var addState = connected ? Visibility.Visible : Visibility.Collapsed;
-            token.Visibility = tokenLink.Visibility = connect.Visibility = help.Visibility = connectState;
+            token.Visibility = tokenLink.Visibility = connect.Visibility = help.Visibility
+                = organization.Visibility = organizationHelp.Visibility = connectState;
             disconnect.Visibility = repository.Visibility = add.Visibility = repositories.Visibility = addState;
             repositories.Children.Clear();
             foreach (var configured in GitHubContextTools.Repositories())
@@ -93,12 +117,15 @@ public sealed partial class MainWindow
             token.Password = "";
             if (!GitHubContextClient.IsFineGrainedToken(key))
                 throw new GitHubContextException("Enter a fine-grained GitHub token beginning with github_pat_.");
+            string createdFor = GitHubTokenPage.IsOrganization(organization.Text.Trim())
+                ? organization.Text.Trim().ToLowerInvariant() : "";
             string login = await new GitHubContextClient(key).Login(cancellation);
             cancellation.ThrowIfCancellationRequested();
             Secrets.SaveGitHub(key);
+            GitHubContextTools.SaveOrganization(createdFor);
             GitHubContextTools.Save([]);
             connected = true;
-            status.Text = "Connected as @" + login;
+            status.Text = createdFor.Length > 0 ? $"Connected as @{login}, with a token for {createdFor}" : "Connected as @" + login;
         });
 
         add.Click += async (_, _) => await Update(async cancellation =>
@@ -123,6 +150,7 @@ public sealed partial class MainWindow
             return Task.CompletedTask;
         });
 
+        UpdateTokenPage();
         Refresh();
         await dialog.ShowAsync();
     }

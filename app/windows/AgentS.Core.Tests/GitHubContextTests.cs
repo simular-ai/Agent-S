@@ -11,6 +11,19 @@ internal static class GitHubContextTests
         check(GitHubContextClient.IsFineGrainedToken("github_pat_fixture") && !GitHubContextClient.IsFineGrainedToken("ghp_fixture"),
             "GitHub connects with fine-grained tokens");
 
+        check(GitHubTokenPage.IsOrganization("simular-ai") && GitHubTokenPage.IsOrganization("a1")
+            && !new[] { "simular ai", "-simular", "simular-", "two--hyphens", "owner/repo", "", new string((char)97, 40) }
+                .Any(login => GitHubTokenPage.IsOrganization(login)),
+            "GitHub organization logins use letters, numbers and single inner hyphens");
+        var organizationPage = GitHubTokenPage.Create("Simular-AI");
+        check(organizationPage.Host == "github.com" && organizationPage.AbsolutePath == "/settings/personal-access-tokens/new"
+            && organizationPage.Query.Contains("target_name=simular-ai")
+            && organizationPage.Query.Contains("issues=read") && organizationPage.Query.Contains("pull_requests=read"),
+            "An organization token is created with that organization as its resource owner and read-only issues and pull requests");
+        check(new string?[] { null, "  ", "not a login" }.All(owner => !GitHubTokenPage.Create(owner).Query.Contains("target_name")
+                && GitHubTokenPage.Create(owner).Query.Contains("issues=read")),
+            "Without a valid organization the token is created for the person's own account");
+
         var repo = GitHubRepository.Parse("owner/repo")!;
         var requestUris = new List<string>();
         using var transport = new HttpClient(new Reply(request =>

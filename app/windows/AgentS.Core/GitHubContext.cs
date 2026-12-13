@@ -18,6 +18,27 @@ public sealed record GitHubRepository
     }
 }
 
+/// <summary>
+/// The fine-grained token form, prefilled the way GitHub documents. A fine-grained token belongs to one
+/// resource owner, so a token that reads an organization's private repositories must be created with that
+/// organization as its owner, not the person's own account. The form asks for Agent S's read-only access.
+/// </summary>
+public static class GitHubTokenPage
+{
+    /// <summary>Names the token and asks for read-only issues and pull requests, so the form opens ready.</summary>
+    private const string Prefill =
+        "name=Agent%20S&description=Read%20issues%20and%20pull%20requests&metadata=read&issues=read&pull_requests=read";
+
+    /// <summary>A GitHub organization or person login: letters, digits and inner hyphens, at most 39 long.</summary>
+    public static bool IsOrganization(string? value) =>
+        value is { Length: >= 1 and <= 39 } && Regex.IsMatch(value, @"\A[a-zA-Z0-9](?:[a-zA-Z0-9]|-(?=[a-zA-Z0-9]))*\z");
+
+    /// <summary>The token form with the organization as its resource owner, or with the person's own account.</summary>
+    public static Uri Create(string? organization) => new("https://github.com/settings/personal-access-tokens/new?"
+        + (IsOrganization(organization) ? "target_name=" + organization!.ToLowerInvariant() + "&" : "")
+        + Prefill);
+}
+
 /// <summary>Reads issues and pull requests through read-only GitHub REST endpoints.</summary>
 public sealed class GitHubContextClient(string token, HttpClient? transport = null)
 {
@@ -81,7 +102,7 @@ public sealed class GitHubContextClient(string token, HttpClient? transport = nu
                 >= 300 and < 400 => "The repository may have moved. Add it under its current owner and name.",
                 401 => "The GitHub token has expired or is invalid. Reconnect in Context.",
                 403 or 429 => "Check the token permissions and GitHub rate limits.",
-                404 => "GitHub could not find this resource. Check its name and the token's repository access.",
+                404 => "GitHub could not find this resource. Check its name, and whether the token was created for the repository's owner: an organization's repositories need a token created for that organization.",
                 var status => $"GitHub returned HTTP {status}.",
             });
         await response.Content.LoadIntoBufferAsync(2_000_000, timeout.Token);
