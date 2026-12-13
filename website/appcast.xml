@@ -6,6 +6,21 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Agent S</title>
         <item>
+            <title>0.3.20</title>
+            <pubDate>Sun, 13 Dec 2026 15:17:30 -0800</pubDate>
+            <sparkle:version>18</sparkle:version>
+            <sparkle:shortVersionString>0.3.20</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[## Agent S 0.3.20
+
+- Connect GitHub in the macOS sidebar to see assigned issues, assigned pull requests, and review requests in Action Items. Enable macOS notifications for new items.
+- View image previews in quoted group replies and see attached images wrap within the conversation.
+- Delete a group chat from its header, get clearer Codex approval prompts, and route standalone lookups through the group.
+]]></description>
+            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.20/Agent-S-macOS-0.3.20-arm64.dmg" length="192167250" type="application/octet-stream" sparkle:edSignature="xo8PKODbqoFsJzIeOfA5M54LUdogQqnND5u0832YCmhNIju+8Fbq/wDYAemOU3gCy/6udgMBp3fvtY9BxUBtBA=="/>
+        </item>
+        <item>
             <title>0.3.19</title>
             <pubDate>Sat, 12 Dec 2026 01:59:28 -0800</pubDate>
             <sparkle:version>17</sparkle:version>
@@ -168,6 +183,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: d89nHkdASfg0HjNHJ+Ef0LVfLqwHWlD5u8HLtQlC/8eRAxY5HR2+zP3EJf3UJJp2kT2SIr0dwMNDLwft8I82Cw==
-length: 14077
+edSignature: CZ7o3tMtqVH33NUxg7IWfhf48Qdt+DWYNsWCTHnLDIw56kSi61LQbxDbwVFMMBLRL4ascjD07XVMgfa+9YhUDw==
+length: 15261
 -->
