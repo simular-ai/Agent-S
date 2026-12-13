@@ -1144,6 +1144,7 @@ struct ChatApprovalMenu: View {
     let selection: Bool?
     let scope: String
     let compact: Bool
+    var filesystemNote: String? = nil
     let onSelect: (Bool) -> Void
 
     var body: some View {
@@ -1152,6 +1153,10 @@ struct ChatApprovalMenu: View {
         Menu {
             approvalOption("Ask for approval", autoApprove: false)
             approvalOption("Auto approve", autoApprove: true)
+            if let filesystemNote {
+                Divider()
+                Text(filesystemNote)
+            }
         } label: {
             ChatHeaderMenuLabel(title: compact ? nil : (mode ?? "Approvals"),
                                 icon: autoApproves ? "checkmark.shield" : "shield", active: autoApproves, compact: compact)
@@ -1162,7 +1167,7 @@ struct ChatApprovalMenu: View {
         .modifier(ChatButtonHover())
         .accessibilityLabel("Approvals")
         .accessibilityValue(mode ?? "Settings vary by computer")
-        .help(mode.map { "\($0)\n\(scope)" } ?? scope)
+        .help([mode, scope, filesystemNote].compactMap { $0 }.joined(separator: "\n"))
     }
 
     private func approvalOption(_ title: String, autoApprove: Bool) -> some View {
@@ -1371,7 +1376,7 @@ private final class TemporaryComposerImage: Sendable {
 struct ChatAttachmentPreview: View {
     private let name: String
     private let file: ComposerFile?
-    private let preview: Data?
+    private let preview: NSImage?
     private let remove: (() -> Void)?
     @State private var draftPreview: Data?
 
@@ -1382,7 +1387,7 @@ struct ChatAttachmentPreview: View {
         self.remove = remove
     }
 
-    init(name: String, preview: Data?) {
+    init(name: String, preview: NSImage?) {
         self.name = name
         file = nil
         self.preview = preview
@@ -1390,10 +1395,19 @@ struct ChatAttachmentPreview: View {
     }
 
     var body: some View {
-        VStack(alignment: file == nil ? .trailing : .leading, spacing: 4) {
-            if let data = preview ?? draftPreview, let image = NSImage(data: data) {
-                let scale = min((file == nil ? 200 : 88) / image.size.width,
-                                (file == nil ? 150 : 64) / image.size.height)
+        VStack(alignment: file == nil ? .center : .leading, spacing: 4) {
+            if let preview {
+                Color.clear
+                    .frame(height: 150)
+                    .frame(idealWidth: 200, maxWidth: 200)
+                    .background(Theme.bubble)
+                    .overlay {
+                        Image(nsImage: preview).resizable().scaledToFit()
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .accessibilityHidden(true)
+            } else if let draftPreview, let image = NSImage(data: draftPreview) {
+                let scale = min(88 / image.size.width, 64 / image.size.height)
                 Image(nsImage: image)
                     .resizable()
                     .frame(width: image.size.width * scale, height: image.size.height * scale)
@@ -1401,6 +1415,7 @@ struct ChatAttachmentPreview: View {
                     .accessibilityHidden(true)
             }
             ChatAttachmentChip(name: name, remove: remove)
+                .frame(maxWidth: preview == nil ? nil : 200)
         }
         .task(id: file?.id) {
             guard let file else { return }
@@ -1418,21 +1433,89 @@ struct ChatMessageAttachments: View {
     var attachmentURL: ((Int) -> URL?)? = nil
 
     var body: some View {
-        ForEach(Array(names.enumerated()), id: \.offset) { index, name in
-            let preview = previews.flatMap { $0.indices.contains(index) ? $0[index] : nil }
-            let card = ChatAttachmentPreview(name: name, preview: preview)
-                .fixedSize(horizontal: true, vertical: false)
-            if let url = attachmentURL?(index) {
-                Button { NSWorkspace.shared.open(url) } label: { card }
-                    .buttonStyle(.plain)
-                    .contextMenu {
-                        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+        if !names.isEmpty {
+            ChatAttachmentLayout {
+                ForEach(Array(names.enumerated()), id: \.offset) { index, name in
+                    let data = previews.flatMap { $0.indices.contains(index) ? $0[index] : nil }
+                    let preview = data.flatMap(NSImage.init(data:))
+                    let card = ChatAttachmentPreview(name: name, preview: preview)
+                    Group {
+                        if let url = attachmentURL?(index) {
+                            Button { NSWorkspace.shared.open(url) } label: { card }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                                }
+                                .accessibilityLabel("Open \(name)")
+                        } else {
+                            card
+                        }
                     }
-                    .accessibilityLabel("Open \(name)")
-            } else {
-                card
+                    .layoutValue(key: ChatAttachmentLayout.HasPreview.self, value: preview != nil)
+                }
             }
         }
+    }
+}
+
+private struct ChatAttachmentLayout: Layout {
+    struct HasPreview: LayoutValueKey {
+        static let defaultValue = false
+    }
+
+    private struct Row {
+        var sizes: [CGSize] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    private let columnSpacing: CGFloat = 8
+    private let rowSpacing: CGFloat = 4
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rows = rows(fitting: proposal.width ?? .infinity, subviews: subviews)
+        let height = rows.reduce(CGFloat.zero) { $0 + $1.height }
+        return CGSize(width: rows.map(\.width).max() ?? 0,
+                      height: height + CGFloat(max(0, rows.count - 1)) * rowSpacing)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        var index = subviews.startIndex
+        for row in rows(fitting: proposal.width ?? .infinity, subviews: subviews) {
+            var x = bounds.maxX - row.width
+            for size in row.sizes {
+                subviews[index].place(at: CGPoint(x: x, y: y), anchor: .topLeading, proposal: ProposedViewSize(size))
+                index = subviews.index(after: index)
+                x += size.width + columnSpacing
+            }
+            y += row.height + rowSpacing
+        }
+    }
+
+    private func rows(fitting width: CGFloat, subviews: Subviews) -> [Row] {
+        var rows: [Row] = []
+        var row = Row()
+        for subview in subviews {
+            let ideal = subview.sizeThatFits(.unspecified)
+            let size = ideal.width <= width ? ideal
+                : subview.sizeThatFits(ProposedViewSize(width: width, height: nil))
+            let hasPreview = subview[HasPreview.self]
+            if !row.sizes.isEmpty && (!hasPreview || row.width + columnSpacing + size.width > width) {
+                rows.append(row)
+                row = Row()
+            }
+            if !row.sizes.isEmpty { row.width += columnSpacing }
+            row.sizes.append(size)
+            row.width += size.width
+            row.height = max(row.height, size.height)
+            if !hasPreview {
+                rows.append(row)
+                row = Row()
+            }
+        }
+        if !row.sizes.isEmpty { rows.append(row) }
+        return rows
     }
 }
 
@@ -1625,7 +1708,8 @@ struct ChatRow: View {
 
     private func incomingHandoff(from sender: HandoffSender) -> some View {
         HStack(alignment: .top, spacing: 8) {
-            AgentAvatar(name: sender.name, avatarImage: sender.avatarImage, avatarColor: sender.avatarColor, size: 24)
+            AgentAvatar(name: sender.name, avatarImage: sender.avatarImage, avatarColor: sender.avatarColor,
+                        harness: sender.harness, size: 24)
                 .accessibilityHidden(true)
             UserPromptBubble(prompt: item.text, senderName: sender.name)
                 .multilineTextAlignment(.leading)
@@ -1650,7 +1734,7 @@ private struct HandoffShareCard: View {
             HStack(alignment: .top, spacing: 8) {
                 let participant = share.replyFrom ?? share.destination
                 AgentAvatar(name: participant.name, avatarImage: participant.avatarImage,
-                            avatarColor: participant.avatarColor, size: 24)
+                            avatarColor: participant.avatarColor, harness: participant.harness, size: 24)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: title).font(.callout.weight(.semibold))
@@ -1759,6 +1843,10 @@ struct ApprovalCard: View {
         VStack(alignment: .leading, spacing: 10) {
             if isFilesystemApproval {
                 Label("Codex requests filesystem access", systemImage: "folder.badge.questionmark").font(.callout.bold())
+                if answer == nil {
+                    Text("Codex needs your approval to expand its sandbox access.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Text(verbatim: text).font(.callout).textSelection(.enabled)
             } else {
                 Label(text, systemImage: "hand.raised").font(.callout)

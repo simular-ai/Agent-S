@@ -39,9 +39,13 @@ extension TaskChatResponder {
         return result
     }
 
-    public static func route(_ context: Context, interpretation: Interpretation? = nil) -> RoutingOutcome {
+    public static func route(_ context: Context, interpretation proposed: Interpretation? = nil) -> RoutingOutcome {
+        let explicitFreshPass = requestsFreshPass(context.text, quote: context.quotedMessage)
+        // A mistaken fresh pass can filter out the member who could answer the lookup.
+        let interpretation = proposed?.intent == .fresh && !explicitFreshPass && isStandaloneLookup(context)
+            ? nil : proposed
         if interpretation?.intent == .clarify { return .clarify }
-        let independent = interpretation?.intent == .fresh || requestsFreshPass(context.text, quote: context.quotedMessage)
+        let independent = interpretation?.intent == .fresh || explicitFreshPass
         let linkedUpdate = interpretation == nil && !context.artifactReplies.isEmpty
             && context.text.range(of: #"(?i)^\s*(?:please\s+)?(?:fix|address|update|revise|rebase)\b"#,
                                   options: .regularExpression) != nil
@@ -120,6 +124,18 @@ extension TaskChatResponder {
             }
         }
         return contributors
+    }
+
+    private static func isStandaloneLookup(_ context: Context) -> Bool {
+        guard context.quotedMessage == nil, !context.hasAttachments, pullRequests(in: context.text).isEmpty else {
+            return false
+        }
+        let pattern = #"""
+        (?ix) ^ \s*
+        (?: what(?:['’]s|\s+is) | where\s+(?:is|can\s+i\s+find) | (?:please\s+)?(?:find|look\s+up) )
+        \s+ [^?\r\n]* \b(?:urls?|endpoints?|hostnames?|links?|ports?|addresses?)\b [^?\r\n]* \?? \s* $
+        """#
+        return context.text.range(of: pattern, options: .regularExpression) != nil
     }
 
     public static func requestsFreshPass(_ text: String, quote: TaskChatMessage? = nil) -> Bool {

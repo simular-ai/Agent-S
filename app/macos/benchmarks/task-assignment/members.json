@@ -1,0 +1,64 @@
+[
+  {
+    "handle": "mac",
+    "name": "Codex Full",
+    "capabilities": ["Codex", "This Mac", "code", "repository", "debugging", "terminal"],
+    "canDo": "Edit files and run shell commands",
+    "goodAt": "Swift, macOS apps, Git, repositories",
+    "canAccess": "This Mac, local files and desktop, no access to private cloud boxes or the Linux VM"
+  },
+  {
+    "handle": "sandbox",
+    "name": "Codex Sandbox",
+    "capabilities": ["Codex", "Sandbox on This Mac", "code", "repository", "debugging", "terminal"],
+    "canDo": "Edit files and run shell commands",
+    "goodAt": "Linux, repositories, unit tests",
+    "canAccess": "Isolated Debian ARM64 VM and its files, cannot read the Mac home directory or staging box"
+  },
+  {
+    "handle": "box",
+    "name": "Staging Box",
+    "capabilities": ["Codex", "Simular Box", "code", "repository", "debugging", "terminal"],
+    "canDo": "Edit files, use desktop browser, run terminal commands",
+    "goodAt": "Staging deploys, Linux, debugging",
+    "canAccess": "Private staging cloud computer, staging service, cannot see files on This Mac or its Linux VM"
+  },
+  {
+    "handle": "release",
+    "name": "Release Engineer",
+    "capabilities": ["Codex", "This Mac", "code", "repository", "debugging", "terminal"],
+    "canDo": "Ship builds, edit release notes, edit code",
+    "goodAt": "macOS packaging, Git, customer announcements",
+    "canAccess": "This Mac, app repo, signing certificate, release dashboard",
+    "groupRole": "Owns release engineering and publication"
+  },
+  {
+    "handle": "triage",
+    "name": "Support Triage",
+    "capabilities": ["Codex", "This Mac", "code", "repository", "debugging", "terminal"],
+    "canDo": "Triage tickets, draft public replies, inspect repo",
+    "goodAt": "Support incidents, user reports, crash investigation",
+    "canAccess": "This Mac, app repo, support inbox, no signing certificate",
+    "groupRole": "Owns incoming support and incident triage"
+  },
+  {
+    "handle": "qa",
+    "name": "QA",
+    "capabilities": ["Codex", "This Mac", "code", "repository", "debugging", "terminal"],
+    "canDo": "Run smoke tests, inspect diffs, edit tests",
+    "goodAt": "Regression tests, product validation, Swift",
+    "canAccess": "This Mac, app repo, local test builds",
+    "groupRole": "Owns pre-release validation and regression testing",
+    "benchmarks": "98% on Swift test repair in the app repo on macOS"
+  },
+  {
+    "handle": "docs",
+    "name": "Docs Editor",
+    "capabilities": ["Codex", "This Mac", "code", "repository", "debugging", "terminal"],
+    "canDo": "Edit docs, draft public replies, edit code",
+    "goodAt": "User guides, onboarding, app copy",
+    "canAccess": "This Mac, app repo, documentation site",
+    "groupRole": "Owns documentation and onboarding copy",
+    "benchmarks": "99% on Python syntax repair in an isolated dataset"
+  }
+]

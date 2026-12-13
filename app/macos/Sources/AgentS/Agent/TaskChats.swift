@@ -173,7 +173,7 @@ struct TaskChatRoom: Identifiable, Codable {
                   messages.contains(where: { $0.id == saved.originalUserMessageID && $0.author == .user }) else { return nil }
             let requests = saved.triggerIDs.compactMap { id -> (UUID, String)? in
                 guard let trigger = messages.first(where: { $0.id == id }),
-                      case let .bot(senderID, _, _, _) = trigger.author,
+                      case let .bot(senderID, _, _, _, _) = trigger.author,
                       senderID != member.id, members.contains(where: { $0.id == senderID }),
                       let work = TaskChatRouting.botRequest(in: trigger.text, to: member) else { return nil }
                 return (id, work)
@@ -1508,7 +1508,7 @@ final class TaskChats: ObservableObject {
         }
         let history = Array((Array(room.messages[..<index].suffix(8)) + repliesWhileQueued.suffix(8)).suffix(8))
         let lastResponder = history.reversed().compactMap { message -> UUID? in
-            if case let .bot(id, _, _, _) = message.author { return id }
+            if case let .bot(id, _, _, _, _) = message.author { return id }
             return nil
         }.first
         let message = room.messages[index]
@@ -1636,7 +1636,8 @@ final class TaskChats: ObservableObject {
                 updated[index].stagedAttachments = staged
             }
             let author = TaskChatMessage.Author.bot(id: active.member.id, name: session.config.name,
-                avatarColor: session.config.avatarColor, avatarImage: session.config.avatarImage)
+                avatarColor: session.config.avatarColor, avatarImage: session.config.avatarImage,
+                harness: session.config.harness)
             func record(for message: TaskChatMessage, failure: ChatItem? = nil) -> TaskChatRunRecord {
                 TaskChatRunRecord(messageID: message.id, memberID: active.member.id, handle: active.member.handle,
                     originalUserMessageID: active.originalUserMessageID, requestMessageID: request.rootID,

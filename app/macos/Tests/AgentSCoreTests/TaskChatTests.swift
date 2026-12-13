@@ -172,28 +172,55 @@ struct TaskChatTests {
         let text = "Ang · @deepseek-zdr I don't know who's who?\n\nAlso the link is not clickable."
         let message = TaskChatMessage(author: .user, text: text)
 
-        #expect(TaskChatReply.quoteBody(of: message) == text)
-        // The one-line banner preview still flattens the same text.
-        #expect(!TaskChatReply.preview(of: message).contains("\n"))
+        let quote = TaskChatReply.quotePreview(of: message)
+        #expect(quote.text == text)
+        #expect(!quote.accessibilityText.contains("\n"))
     }
 
     @Test func quoteBodyShortensOnlyPastItsLimit() {
         let long = TaskChatMessage(author: .user, text: String(repeating: "y", count: 700))
         let short = TaskChatMessage(author: .user, text: String(repeating: "y", count: 500))
-        let body = TaskChatReply.quoteBody(of: long, limit: 40)
+        let body = TaskChatReply.quotePreview(of: long, limit: 40).text
 
         #expect(body.count == 41)
         #expect(body.hasSuffix("…"))
-        #expect(TaskChatReply.quoteBody(of: short) == short.text)
+        #expect(TaskChatReply.quotePreview(of: short).text == short.text)
     }
 
     @Test func quoteBodyFallsBackToAttachmentsAndHidesDraftSource() {
-        let images = TaskChatMessage(author: .user, text: "", attachmentNames: ["screen.png", "log.txt"])
+        let files = TaskChatMessage(author: .user, text: "", attachmentNames: ["log.txt", "notes.pdf"])
         let mixed = TaskChatMessage(author: .bot(id: lead, name: "Lead", avatarColor: nil, avatarImage: nil),
                                     text: "Here is my reply.\n\n```openui\nroot = EmailDraft(\"a@b.c\", \"Hi\", \"Body\")\n```\n\nA note about the draft.")
 
-        #expect(TaskChatReply.quoteBody(of: images) == "screen.png, log.txt")
-        #expect(TaskChatReply.quoteBody(of: mixed) == "Here is my reply.\n\nA note about the draft.")
+        #expect(TaskChatReply.quotePreview(of: files).text == "log.txt, notes.pdf")
+        #expect(TaskChatReply.quotePreview(of: mixed).text == "Here is my reply.\n\nA note about the draft.")
+    }
+
+    @Test func imageOnlyQuotesSummarizeImagesWithoutCachedThumbnails() {
+        let single = TaskChatMessage(author: .user, text: "  \n", attachmentNames: ["screenshot.PNG"])
+        let multiple = TaskChatMessage(author: .user, text: "", attachmentNames: ["a.png", "b.jpeg"])
+        let mixed = TaskChatMessage(author: .user, text: "", attachmentNames: ["a.png", "log.txt"])
+
+        let quote = TaskChatReply.quotePreview(of: single)
+        #expect(quote.imageCount == 1)
+        #expect(quote.thumbnail == nil)
+        #expect(quote.text == "1 image")
+        #expect(quote.accessibilityText == "1 image")
+        #expect(TaskChatReply.quotePreview(of: multiple).text == "2 images")
+        #expect(TaskChatReply.quotePreview(of: mixed).text == "1 image, log.txt")
+    }
+
+    @Test func captionedQuotesUseTheFirstCachedImageAndAnnounceTheTotal() {
+        let thumbnail = Data([1, 2, 3])
+        let message = TaskChatMessage(author: .user, text: "Compare these\ntwo screenshots.",
+                                      attachmentNames: ["log.txt", "before.heic", "after", "detail.gif"],
+                                      attachmentPreviews: [nil, nil, thumbnail])
+
+        let quote = TaskChatReply.quotePreview(of: message)
+        #expect(quote.text == message.text)
+        #expect(quote.imageCount == 3)
+        #expect(quote.thumbnail == thumbnail)
+        #expect(quote.accessibilityText == "3 images, Compare these two screenshots.")
     }
 
     @Test func promptNamesTheMessageTheUserRepliedTo() {
@@ -503,6 +530,8 @@ struct TaskChatTests {
             TaskChatMessage(author: .user, text: "Please compare the reports.", sentAt: sentAt),
             TaskChatMessage(author: .bot(id: analyst, name: "Data Analyst", avatarColor: 1, avatarImage: "avatar.png"),
                             text: "The totals agree.", sentAt: sentAt.addingTimeInterval(60)),
+            TaskChatMessage(author: .bot(id: lead, name: "Lead", avatarColor: nil, avatarImage: nil, harness: .codex),
+                            text: "The reports are ready.", sentAt: sentAt.addingTimeInterval(90)),
             TaskChatMessage(author: .notice, text: "The task paused."),
         ]
         let saved = try JSONEncoder().encode(messages)

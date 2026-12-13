@@ -10,6 +10,7 @@ struct ContextPanel: View {
     private enum Section: String, CaseIterable {
         case feed = "Feed"
         case gmail = "Gmail"
+        case github = "GitHub"
         case settings = "Settings"
     }
 
@@ -25,6 +26,7 @@ struct ContextPanel: View {
     let ask: (ActionItem) -> Void
     let requestDraft: (String) -> Bool
     let showActionItems: () -> Void
+    let showGitHubActionItems: () -> Void
     @State private var showConnect = false
     @State private var confirmDisconnect = false
     @State private var token = ""
@@ -54,6 +56,7 @@ struct ContextPanel: View {
                     switch section {
                     case .feed: feed
                     case .gmail: gmailFeed
+                    case .github: GitHubContextSection(runtime: github, showActionItems: showGitHubActionItems)
                     case .settings: settings
                     }
                 }
@@ -153,8 +156,6 @@ struct ContextPanel: View {
         }
         Divider()
         GmailContextSettings(runtime: gmail)
-        Divider()
-        GitHubContextSection(runtime: github)
     }
 
     @ViewBuilder

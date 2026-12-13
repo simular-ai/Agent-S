@@ -319,6 +319,25 @@ struct TaskChatResponderTests {
         #expect(!prompt.contains("private-name.png"))
     }
 
+    @Test func standaloneLookupsRouteNormallyWhenTheModelRequestsAFreshPass() throws {
+        let prior = botReply(engineer, text: "I opened the deployment pull request.")
+        let context = TaskChatResponder.Context(
+            text: "What's the test service MCP URL?", history: [prior], candidates: [roster[1]],
+            previousResponderID: engineer, hasAttachments: false)
+        let response = """
+        {"intent":"fresh","relatedMessageID":"\(prior.id)","contributorMessageIDs":["\(prior.id)"],
+         "suitableMemberIDs":[]}
+        """
+        let interpretation = try #require(TaskChatResponder.interpretation(from: response, in: context))
+
+        guard case let .assign(decision, _, contributors) = TaskChatResponder.route(context, interpretation: interpretation) else {
+            Issue.record("Expected the lookup to go to the available member")
+            return
+        }
+        #expect(decision.responderID == engineer)
+        #expect(contributors.isEmpty)
+    }
+
     @Test func independentReviewExcludesContributorsEvenWhenTheyAreNamedAsSuitable() throws {
         let link = "https://github.com/example/project/pull/12"
         let author = botReply(engineer, name: "Coding Agent · Clone 2", text: "Opened [PR #12](\(link)).")

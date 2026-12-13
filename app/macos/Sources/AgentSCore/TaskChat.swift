@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(UniformTypeIdentifiers)
+import UniformTypeIdentifiers
+#endif
 
 public struct TaskChatMember: Identifiable, Equatable, Codable, Sendable {
     public let id: UUID
@@ -19,7 +22,7 @@ public struct TaskChatMember: Identifiable, Equatable, Codable, Sendable {
 public struct TaskChatMessage: Identifiable, Equatable, Codable, Sendable {
     public enum Author: Equatable, Codable, Sendable {
         case user
-        case bot(id: UUID, name: String, avatarColor: Int?, avatarImage: String?)
+        case bot(id: UUID, name: String, avatarColor: Int?, avatarImage: String?, harness: Harness? = nil)
         case notice
     }
 
@@ -52,7 +55,7 @@ public struct TaskChatMessage: Identifiable, Equatable, Codable, Sendable {
     public var orderInTranscript: Int { transcriptOrder ?? 0 }
 
     public var agentAuthorID: UUID? {
-        guard case let .bot(id, _, _, _) = author else { return nil }
+        guard case let .bot(id, _, _, _, _) = author else { return nil }
         return id
     }
 
@@ -126,7 +129,7 @@ public enum TaskChatReply {
     public static func speaker(of message: TaskChatMessage) -> String? {
         switch message.author {
         case .user: return "User"
-        case let .bot(_, name, _, _):
+        case let .bot(_, name, _, _, _):
             let speaker = String(reflecting: name)
             return message.isPartialReply == true ? "\(speaker) (partial reply)" : speaker
         case .notice: return nil
@@ -135,22 +138,63 @@ public enum TaskChatReply {
 
     /// A short quote preview. Attachments stand in when the message has no text.
     public static func preview(of message: TaskChatMessage, limit: Int = 200) -> String {
-        let text = quotableText(of: message)
+        let readable = quotableText(of: message)
+        let text = readable.isEmpty ? (message.attachmentNames ?? []).joined(separator: ", ") : readable
+        return singleLine(text, limit: limit)
+    }
+
+    private static func singleLine(_ text: String, limit: Int) -> String {
         let flat = text.split(whereSeparator: \.isNewline).joined(separator: " ")
             .trimmingCharacters(in: .whitespaces)
         guard flat.count > limit else { return flat }
         return flat.prefix(limit).trimmingCharacters(in: .whitespaces) + "…"
     }
 
-    /// The quote body a reply card shows: the same text as `preview(of:)` but with its line breaks
-    /// kept, so a multi-line message reads as a paragraph block instead of one long line.
-    public static func quoteBody(of message: TaskChatMessage, limit: Int = 600) -> String {
-        let text = quotableText(of: message).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.count > limit else { return text }
-        return text.prefix(limit).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+    public struct QuotePreview {
+        public let text: String
+        public let accessibilityText: String
+        public let imageCount: Int
+        public let thumbnail: Data?
     }
 
-    /// Attachments stand in when the message has no text, and a standalone draft collapses to its summary.
+    /// The text and image hint shared by transcript quotes and the composer.
+    public static func quotePreview(of message: TaskChatMessage, limit: Int = 600) -> QuotePreview {
+        let previews = message.attachmentPreviews ?? []
+        var imageCount = 0
+        var thumbnail: Data?
+        var files: [String] = []
+        for (index, name) in (message.attachmentNames ?? []).enumerated() {
+            let preview = previews.indices.contains(index) ? previews[index] : nil
+            if preview != nil || hasImageExtension(name) {
+                imageCount += 1
+                thumbnail = thumbnail ?? preview
+            } else {
+                files.append(name)
+            }
+        }
+
+        let readable = quotableText(of: message).trimmingCharacters(in: .whitespacesAndNewlines)
+        let imageSummary = imageCount == 1 ? "1 image" : "\(imageCount) images"
+        let attachments = imageCount > 0 ? [imageSummary] + files : files
+        let text = readable.isEmpty ? attachments.joined(separator: ", ") : readable
+        let shortText = singleLine(text, limit: 200)
+        let accessibilityText = imageCount > 0 && !readable.isEmpty ? "\(imageSummary), \(shortText)" : shortText
+        let body = text.count > limit
+            ? text.prefix(limit).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+            : text
+        return QuotePreview(text: body, accessibilityText: accessibilityText, imageCount: imageCount,
+                            thumbnail: thumbnail)
+    }
+
+    private static func hasImageExtension(_ name: String) -> Bool {
+        #if canImport(UniformTypeIdentifiers)
+        UTType(filenameExtension: (name as NSString).pathExtension)?.conforms(to: .image) == true
+        #else
+        false
+        #endif
+    }
+
+    /// A standalone draft collapses to its summary.
     private static func quotableText(of message: TaskChatMessage) -> String {
         if message.agentAuthorID != nil, let email = ChatEmailDraft.parseReply(message.text) {
             let prose = [email.before, email.after].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -160,9 +204,7 @@ public enum TaskChatReply {
         let text = message.agentAuthorID.flatMap { _ in
             ChatSlackReplyDraft(reply: message.text).map { ChatDraft.slackReply($0).summary }
         } ?? message.text
-        let readable = strippingOpenUIPayload(text)
-        guard !readable.isEmpty else { return (message.attachmentNames ?? []).joined(separator: ", ") }
-        return readable
+        return strippingOpenUIPayload(text)
     }
 
     /// A message can carry a draft card's source as a fenced block; quoting that payload shows the

@@ -3169,7 +3169,8 @@ final class AppModel: ObservableObject {
     let approvals = ApprovalServer()
     lazy var actionItems = ActionItems(file: files.root.appendingPathComponent("action-items.json"))
 
-    lazy var githubContext = GitHubContext()
+    lazy var githubContext = GitHubContext(actionItems: actionItems)
+    @Published var githubNotificationOpened: UUID?
     lazy var gmailContext = GmailContext()
     lazy var slack = SlackRuntime(directory: files.root.appendingPathComponent("Slack", isDirectory: true),
                                  actionItems: actionItems)

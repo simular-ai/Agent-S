@@ -49,25 +49,7 @@ struct TaskChatSidebarSection: View {
             }
         }
         .sheet(item: $editing) { $0.content }
-        .alert("Delete group chat?", isPresented: Binding(
-            get: { roomToDelete != nil }, set: { if !$0 { roomToDelete = nil } }
-        ), presenting: roomToDelete) { room in
-            Button("Delete", role: .destructive) {
-                if !taskChats.deleteRoom(room.id) {
-                    deletionError = taskChats.error ?? "The group chat could not be deleted."
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: { room in
-            Text("“\(room.title)” and its task history will be permanently deleted. Any replies in progress will stop.")
-        }
-        .alert("Couldn’t delete group chat", isPresented: Binding(
-            get: { deletionError != nil }, set: { if !$0 { deletionError = nil } }
-        )) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(deletionError ?? "")
-        }
+        .modifier(GroupChatDeletionPrompt(room: $roomToDelete, failure: $deletionError))
     }
 
     private func computerPlatforms(for room: TaskChatRoom) -> [AgentComputerPlatform] {
@@ -144,6 +126,8 @@ struct TaskChatView: View {
     @State private var isTitleHovered = false
     @State private var sendRevision = 0
     @State private var createdTask: UUID?
+    @State private var roomToDelete: TaskChatRoom?
+    @State private var deletionError: String?
 
     @FocusState private var composerFocused: Bool
 
@@ -185,6 +169,7 @@ struct TaskChatView: View {
             }
         }
         .sheet(item: $editing) { $0.content }
+        .modifier(GroupChatDeletionPrompt(room: $roomToDelete, failure: $deletionError))
         .sheet(item: $newTask, onDismiss: {
             if let createdTask {
                 openTask(createdTask)
@@ -297,9 +282,11 @@ struct TaskChatView: View {
         let memberCount = room.members.count
         let selection = room.approvalSelection
         let scope = selection == nil ? "Sandbox runs start automatically. Other computers ask for approval."
-            : "Applies to new agent runs in this group."
+            : "Applies to routine actions and task starts in this group."
+        let filesystemNote = room.members.contains { room.approvedCodexSandboxMode(for: $0.id) == .sandbox }
+            ? "Codex asks before expanding filesystem access." : nil
         return HStack(spacing: 8) {
-            ChatApprovalMenu(selection: selection, scope: scope, compact: compact) {
+            ChatApprovalMenu(selection: selection, scope: scope, compact: compact, filesystemNote: filesystemNote) {
                 taskChats.setAutoApproveActions($0, for: room.id)
             }
             Button { editing = .members(room) } label: {
@@ -311,7 +298,23 @@ struct TaskChatView: View {
             .accessibilityLabel("Group members")
             .accessibilityValue(memberCount == 1 ? "1 member" : "\(memberCount) members")
             .help("Manage group members")
-
+            Menu {
+                Button("Rename", systemImage: "pencil") { editing = .rename(room) }
+                Button("Manage members", systemImage: "person.2") { editing = .members(room) }
+                Divider()
+                Button(role: .destructive) { roomToDelete = room } label: {
+                    Label("Delete group chat", systemImage: "trash")
+                }
+            } label: {
+                headerControl("ellipsis")
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .modifier(ChatButtonHover())
+            .fixedSize()
+            .accessibilityLabel("Group chat actions")
+            .help("Rename, manage members, or delete this group chat")
         }
         .fixedSize()
     }
@@ -791,13 +794,14 @@ private struct TaskChatComposer: View {
     }
 
     private func replyBanner(_ target: TaskChatMessage) -> some View {
-        let quote = TaskChatQuoteCard(message: target, mentionFormatting: room.mentionFormatting,
+        let preview = TaskChatReply.quotePreview(of: target)
+        let quote = TaskChatQuoteCard(message: target, preview: preview, mentionFormatting: room.mentionFormatting,
                                       inComposer: true, isClipped: .constant(false))
         return HStack(spacing: 4) {
             quote
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text("Replying to \(quote.speaker): \(TaskChatReply.preview(of: target))"))
+                .accessibilityLabel(Text("Replying to \(quote.speaker): \(preview.accessibilityText)"))
             Button {
                 replyTo = nil
                 replyChoice = nil
@@ -989,11 +993,11 @@ struct TaskChatMessageRow: View {
         switch message.author {
         case .user:
             userRow
-        case let .bot(id, name, avatarColor, avatarImage):
-            let platform = model.agents.first { $0.id == id }.map { model.computerPlatform(for: $0.config) }
+        case let .bot(id, name, avatarColor, avatarImage, harness):
+            let config = model.agents.first { $0.id == id }?.config
             let avatar = AgentAvatar(name: name, avatarImage: avatarImage, avatarColor: avatarColor,
-                                    size: TaskChatMessageLayout.avatarSize)
-            agentRow(name: name, avatar: avatar, platform: platform)
+                                    harness: harness ?? config?.harness, size: TaskChatMessageLayout.avatarSize)
+            agentRow(name: name, avatar: avatar, platform: config.map { model.computerPlatform(for: $0) })
         case .notice:
             VStack(alignment: .leading, spacing: 6) {
                 Text(verbatim: message.text).font(.callout).foregroundStyle(.secondary)
@@ -1107,6 +1111,7 @@ struct TaskChatMessageRow: View {
 /// container with a left accent bar, several lines of rich text, and tap to expand in place.
 private struct TaskChatQuoteCard: View {
     let message: TaskChatMessage
+    let preview: TaskChatReply.QuotePreview
     var mentionFormatting: ChatMentionFormatting? = nil
     var onBlack = false
     var inComposer = false
@@ -1120,22 +1125,25 @@ private struct TaskChatQuoteCard: View {
     var speaker: String {
         switch message.author {
         case .user: Self.accountName.isEmpty ? String(localized: "You") : Self.accountName
-        case let .bot(_, name, _, _): name
+        case let .bot(_, name, _, _, _): name
         case .notice: "Notice"
         }
     }
 
-    var bodyText: String { TaskChatReply.quoteBody(of: message) }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             header
-            text
-                .lineLimit(lineLimit)
-                .fixedSize(horizontal: false, vertical: true)
-                .background {
-                    if !inComposer && !isExpanded { clippingProbe }
+            HStack(alignment: .top, spacing: 6) {
+                if preview.imageCount > 0 {
+                    imageHint
                 }
+                text
+                    .lineLimit(lineLimit)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .background {
+                        if !inComposer && !isExpanded { clippingProbe }
+                    }
+            }
         }
         .font(.callout)
         .multilineTextAlignment(.leading)
@@ -1151,6 +1159,34 @@ private struct TaskChatQuoteCard: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
+    }
+
+    private var imageHint: some View {
+        HStack(spacing: 4) {
+            Group {
+                if let data = preview.thumbnail, let image = NSImage(data: data) {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    Image(systemName: "photo")
+                        .font(.caption)
+                }
+            }
+            .frame(width: 24, height: 24)
+            .background(accentFill.opacity(0.25))
+            .clipShape(RoundedRectangle(cornerRadius: 4))
+            if preview.imageCount > 1 {
+                Text("+\(preview.imageCount - 1)")
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 2)
+                    .background(accentFill.opacity(0.25), in: Capsule())
+            }
+        }
+        .foregroundStyle(captionFill)
+        .fixedSize()
+        .accessibilityHidden(true)
     }
 
     private var lineLimit: Int? {
@@ -1190,7 +1226,7 @@ private struct TaskChatQuoteCard: View {
     /// Links, emphasis and mentions as styled runs, so a quote keeps its rich content while the
     /// card stays line-clamped.
     private var text: Text {
-        Text(ChatMarkdown.inlineAttributed(bodyText, mentionFormatting: mentionFormatting))
+        Text(ChatMarkdown.inlineAttributed(preview.text, mentionFormatting: mentionFormatting))
             .foregroundStyle(bodyFill)
     }
 
@@ -1232,14 +1268,13 @@ private struct TaskChatReplyQuote: View {
     private var isExpandable: Bool { isClipped || isExpanded }
 
     var body: some View {
-        let quote = TaskChatQuoteCard(message: message, mentionFormatting: mentionFormatting,
-                                      onBlack: onBlack, isClipped: .constant(false))
+        let preview = TaskChatReply.quotePreview(of: message)
+        let quote = TaskChatQuoteCard(message: message, preview: preview, mentionFormatting: mentionFormatting,
+                                     onBlack: onBlack, isExpanded: isExpanded, isClipped: $isClipped)
         Button {
             if isExpandable { isExpanded.toggle() } else { revealOriginal(message.id) }
         } label: {
-            TaskChatQuoteCard(message: message, mentionFormatting: mentionFormatting, onBlack: onBlack,
-                              isExpanded: isExpanded, isClipped: $isClipped)
-                .contentShape(RoundedRectangle(cornerRadius: 8))
+            quote.contentShape(RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain)
         .contextMenu {
@@ -1249,7 +1284,7 @@ private struct TaskChatReplyQuote: View {
             isExpanded = false
             isClipped = false
         }
-        .accessibilityLabel(Text("In reply to \(quote.speaker): \(TaskChatReply.preview(of: message))"))
+        .accessibilityLabel(Text("In reply to \(quote.speaker): \(preview.accessibilityText)"))
         .accessibilityHint(isExpandable
             ? Text(isExpanded ? "Collapse the quoted message" : "Expand the quoted message")
             : Text("Jump to the original message"))
@@ -1997,5 +2032,36 @@ private struct TaskChatMemberLine: View {
                 Text(verbatim: detail).font(.caption).foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+/// Confirmation for deleting a group chat, shared by the sidebar row and the open chat's header so
+/// both routes ask the same question, state the same consequence, and report the same failure.
+private struct GroupChatDeletionPrompt: ViewModifier {
+    @EnvironmentObject private var taskChats: TaskChats
+    @Binding var room: TaskChatRoom?
+    @Binding var failure: String?
+
+    func body(content: Content) -> some View {
+        content
+            .alert("Delete group chat?", isPresented: Binding(
+                get: { room != nil }, set: { if !$0 { room = nil } }
+            ), presenting: room) { room in
+                Button("Delete", role: .destructive) {
+                    if !taskChats.deleteRoom(room.id) {
+                        failure = taskChats.error ?? "The group chat could not be deleted."
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { room in
+                Text("“\(room.title)” and its task history will be permanently deleted. Any replies in progress will stop.")
+            }
+            .alert("Couldn’t delete group chat", isPresented: Binding(
+                get: { failure != nil }, set: { if !$0 { failure = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(failure ?? "")
+            }
     }
 }

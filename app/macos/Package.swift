@@ -27,6 +27,7 @@ let package = Package(
                 .product(name: "Markdown", package: "swift-markdown"),
                 .product(name: "OpenUI", package: "openui"),
             ],
+            resources: [.copy("AvatarLogos")],
             // Virtualization's delegates and Process callbacks predate strict concurrency; the app
             // keeps its state on the main actor by hand.
             swiftSettings: [.swiftLanguageMode(.v5)],

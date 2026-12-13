@@ -59,6 +59,38 @@ final class ActionItems: ObservableObject {
         if !additions.isEmpty || updated != items { _ = save(additions + updated) }
     }
 
+    func reconcileGitHub(_ snapshots: [GitHubRepository: [ActionItem]], account: String) -> Int {
+        struct Request: Hashable {
+            let url: URL
+            let kind: ActionItem.GitHubRequest.Kind
+
+            init?(_ item: ActionItem, account: String) {
+                guard let request = item.githubRequest, request.account == account,
+                      let source = item.sources.first, source.githubRepository != nil else { return nil }
+                url = source.url
+                kind = request.kind
+            }
+        }
+
+        var current: [Request: ActionItem] = [:]
+        for item in snapshots.values.joined() {
+            if let request = Request(item, account: account) { current[request] = item }
+        }
+        var updated = items.map { item in
+            guard let request = Request(item, account: account), !item.isSourceAddressed,
+                  let repository = item.sources.first?.githubRepository, snapshots[repository] != nil else { return item }
+            var updated = item
+            if current.removeValue(forKey: request) == nil { updated.githubRequest?.addressed = true }
+            return updated
+        }
+        let additions = current.values.sorted {
+            ($0.newestMessageDate ?? .distantPast, $0.title) > ($1.newestMessageDate ?? .distantPast, $1.title)
+        }
+        guard !additions.isEmpty || updated != items else { return 0 }
+        updated.insert(contentsOf: additions, at: 0)
+        return save(updated) ? additions.count : 0
+    }
+
     func dismissedSlackPaths(as identity: SlackIdentity) -> Set<String> {
         Set(items.flatMap { item in
             switch item.state {
@@ -87,7 +119,7 @@ final class ActionItems: ObservableObject {
     @discardableResult
     func update(_ item: ActionItem, from state: ActionItem.State) -> Bool {
         guard let index = items.firstIndex(where: { $0.id == item.id && $0.state == state }),
-              item.state != .inProgress || items[index].slackAddressed != true else { return false }
+              item.state != .inProgress || !items[index].isSourceAddressed else { return false }
         var updated = items
         updated[index] = item
         return save(updated)

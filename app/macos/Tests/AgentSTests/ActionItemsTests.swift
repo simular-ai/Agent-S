@@ -75,6 +75,65 @@ import Vision
 
 
 @MainActor
+@Test func githubRequestsDeduplicateAndMoveToHistoryWhenResolved() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appendingPathComponent("action-items.json")
+    let queue = ActionItems(file: file)
+    let repository = try #require(GitHubRepository("owner/repo"))
+    let otherRepository = try #require(GitHubRepository("owner/other"))
+    let client = GitHubClient(token: "example") { request in
+        let url = try #require(request.url)
+        let query = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+            .first(where: { $0.name == "q" })?.value)
+        #expect(url.path == "/search/issues")
+        let entry: String
+        switch query {
+        case "repo:owner/repo is:open assignee:reviewer":
+            entry = """
+                {"number":3,"title":"Fix the example","state":"open","user":{"login":"maintainer"}}
+                """
+        case "repo:owner/repo is:open is:pr review-requested:reviewer":
+            entry = """
+                {"number":4,"title":"Improve the example","state":"open","pull_request":{},
+                "body":"Review the example changes.","updated_at":"2026-12-01T08:00:00Z"}
+                """
+        default:
+            Issue.record("Unexpected search query")
+            entry = "{}"
+        }
+        let data = Data("""
+            {"total_count":1,"incomplete_results":false,"items":[\(entry)]}
+            """.utf8)
+        return (data, try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
+    }
+
+    let first = try await client.actionItems(in: repository, for: "reviewer")
+    let issue = try #require(first.first)
+    var review = try #require(first.last)
+    #expect(issue.sources.first?.url.absoluteString == "https://github.com/owner/repo/issues/3")
+    #expect(review.sources.first?.url.absoluteString == "https://github.com/owner/repo/pull/4")
+    #expect(review.newestMessageDate != nil)
+    #expect(queue.reconcileGitHub([repository: first], account: "reviewer") == 2)
+    #expect(ActionItemsList(items: queue.items, computers: []).items(matching: .github).count == 2)
+    review.state = .dismissed
+    #expect(queue.update(review, from: .pending))
+    let reopened = ActionItems(file: file)
+    let repeatPoll = try await client.actionItems(in: repository, for: "reviewer")
+    #expect(reopened.reconcileGitHub([repository: repeatPoll], account: "reviewer") == 0)
+    #expect(reopened.items.contains(review))
+
+    // Missing repositories and other accounts can't resolve previously synced requests.
+    #expect(reopened.reconcileGitHub([otherRepository: []], account: "reviewer") == 0)
+    #expect(reopened.reconcileGitHub([repository: []], account: "other") == 0)
+    #expect(ActionItemsList(items: reopened.items, computers: []).count == 1)
+    #expect(reopened.reconcileGitHub([repository: []], account: "reviewer") == 0)
+    #expect(ActionItemsList(items: reopened.items, computers: []).count == 0)
+    #expect(reopened.reconcileGitHub([repository: repeatPoll], account: "reviewer") == 2)
+    #expect(ActionItemsList(items: reopened.items, computers: []).count == 2)
+}
+
+@MainActor
 @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] != "true",
                "Offscreen bitmap rendering and Vision text recognition need a window server. See PR #473."))
 func groupActionItemsShowComputerWorkAndSharedRequestsWithOneCount() throws {
