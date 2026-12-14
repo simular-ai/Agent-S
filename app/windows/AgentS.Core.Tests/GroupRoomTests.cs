@@ -103,5 +103,39 @@ internal static class GroupRoomTests
         var cloudOnly = new GroupRoom { Name = "Other computers" };
         cloudOnly.Members.Add(GroupMember.From(cloud, cloudOnly.Members));
         check(cloudOnly.ApprovalSelection == false, "Other computers keep asking until the room says otherwise");
+        var writer = new Conversation { Name = "Writer", Target = ConversationTarget.ThisPc, Harness = PrivateHarness.ClaudeCode };
+        var coder = new Conversation { Name = "Coder", Target = ConversationTarget.Private, Harness = PrivateHarness.Codex };
+        var researcher = new Conversation { Name = "Researcher", Target = ConversationTarget.Box };
+        var team = new GroupRoom { Name = "Team" };
+        foreach (var source in new[] { writer, coder, researcher }) team.Members.Add(GroupMember.From(source, team.Members));
+        var (w, c, r) = (team.Members[0], team.Members[1], team.Members[2]);
+        var spread = new[] { "Summarize the meeting", "Draft the newsletter", "Plan the offsite" }
+            .Select(text => team.AddRequest(text)).ToArray();
+        check(spread.Select(request => request.Replies.Single().MemberId).SequenceEqual([w.Id, c.Id, r.Id]),
+            "Unaddressed requests spread across free members instead of all going to the first");
+        check(spread[0].AssignmentReason == "free" && spread[1].AssignmentReason == "free while the others are working",
+            "Each automatic pick records why it was made");
+        var fourth = team.AddRequest("Book the venue");
+        check(fourth.Replies.Single().MemberId == w.Id && fourth.AssignmentReason == "everyone is busy; asked least recently",
+            "When everyone is busy the member asked least recently takes the next request");
+        spread[1].Replies[0].State = GroupReplyState.Completed;
+        check(team.Assign("Check the budget", null) is { Members: [var freed], Reason: "free while the others are working" } && freed == c,
+            "A member whose work finished is preferred over busy members");
+        check(team.Assign("Ask the researcher about pricing", null) is { Members: [var namedMember], Reason: "the request names them" } && namedMember == r,
+            "A request that names one member goes to that member");
+        check(team.Assign("Run the tests in the sandbox", null).Members.Single() == c
+              && team.Assign("Have Claude review it", null).Members.Single() == w
+              && team.Assign("Have Claude review it", null).Reason.StartsWith("the request mentions Claude"),
+            "A request that mentions a member's computer or harness goes to that member");
+        check(team.Assign("Keep going", null).Members.Single() == w && team.Assign("Keep going", null).Reason == "continues the last reply",
+            "A continuation goes back to whoever answered the last request");
+        check(team.Assign("Ask the researcher to review these", null, hasAttachments: true).Members.Single() != r,
+            "A member that can't take attachments isn't picked for a request with files");
+        check(team.Assign("@researcher look", null) is { Members: [var mentioned], Reason: "you mentioned them" } && mentioned == r,
+            "A mention still decides and says so");
+        var reloadedTeam = JsonSerializer.Deserialize<GroupRoom>(JsonSerializer.Serialize(team))!;
+        check(reloadedTeam.Requests[1].AssignmentReason == "free while the others are working",
+            "The assignment reason survives reload");
+
     }
 }

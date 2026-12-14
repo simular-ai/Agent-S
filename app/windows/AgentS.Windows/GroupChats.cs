@@ -367,7 +367,14 @@ public sealed partial class MainWindow
         var pending = room.Requests.SelectMany(request => request.Replies).Count(reply => reply.State == GroupReplyState.Queued);
         string members = string.Join(" · ", room.Members.Where(member => member.Active).Select(member => "@" + member.Handle));
         string queued = pending == 0 ? "" : $" · {pending} queued";
-        status.Text = (groupQuote is { } quote ? "Replying to: " + (quote.Text.Length > 100 ? quote.Text[..100] + "…" : quote.Text) + "\n" : "") + members + queued;
+        string next = "";
+        if (Composer.Text.Trim() is { Length: > 0 } draft && room.Members.Count(member => member.Active) > 1)
+        {
+            var decision = room.Assign(draft, groupQuote?.Member, DraftFiles(room).Count > 0);
+            if (decision.Members.Length > 0)
+                next = "\nNext: " + string.Join(" · ", decision.Members.Select(member => "@" + member.Handle)) + " \u2014 " + decision.Reason;
+        }
+        status.Text = (groupQuote is { } quote ? "Replying to: " + (quote.Text.Length > 100 ? quote.Text[..100] + "…" : quote.Text) + "\n" : "") + members + queued + next;
         groupResume.Visibility = pending != 0 && !enabledGroupQueues.Contains(room) ? Visibility.Visible : Visibility.Collapsed;
         if (groupClearQuote is not null)
             groupClearQuote.Visibility = groupQuote is null ? Visibility.Collapsed : Visibility.Visible;
@@ -393,6 +400,14 @@ public sealed partial class MainWindow
             if (GroupAssignmentMenu(room, request) is { } assignmentMenu) requestRow.ContextFlyout = assignmentMenu;
             groupRequestRows[request] = requestRow;
             messages.Children.Add(requestRow);
+            if (request.AssignmentReason is { Length: > 0 } reason)
+            {
+                string to = string.Join(", ", request.Replies.Select(reply => room.Members.FirstOrDefault(member => member.Id == reply.MemberId)?.Session.Name ?? "Former member"));
+                var assigned = Muted($"To {to} \u00b7 {reason}");
+                assigned.HorizontalAlignment = HorizontalAlignment.Right;
+                AutomationProperties.SetAutomationId(assigned, "GroupAssignmentReason");
+                messages.Children.Add(assigned);
+            }
             foreach (var reply in request.Replies)
             {
                 var member = room.Members.FirstOrDefault(candidate => candidate.Id == reply.MemberId);

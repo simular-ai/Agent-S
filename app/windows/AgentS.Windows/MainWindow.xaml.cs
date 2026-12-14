@@ -190,6 +190,7 @@ public sealed partial class MainWindow : Window
     {
         Controls();
         RefreshGroupMentions();
+        RefreshGroupStatus();
     }
 
     private void ComposerFocused(object sender, RoutedEventArgs e) => RefreshGroupMentions();
