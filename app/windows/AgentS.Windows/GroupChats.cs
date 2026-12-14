@@ -97,6 +97,7 @@ public sealed partial class MainWindow
         var candidates = conversations.ToDictionary(agent => agent.Id);
         var selectedMembers = existing?.Members.Where(member => member.Active).Select(member => member.SourceId).ToHashSet() ?? [];
         var boxes = new Dictionary<string, CheckBox>();
+        var carries = new Dictionary<string, CheckBox>();
         foreach (var source in candidates.Values)
         {
             var detail = new StackPanel { Spacing = 2 };
@@ -105,12 +106,30 @@ public sealed partial class MainWindow
             var box = new CheckBox { Content = detail, IsChecked = selectedMembers.Contains(source.Id) };
             AutomationProperties.SetName(box, source.Name);
             boxes[source.Id] = box;
-            choices.Children.Add(box);
+            var row = new StackPanel { Spacing = 2 };
+            row.Children.Add(box);
+            // A group member runs a conversation of its own, so bringing the notes it saved is a choice, and only
+            // an agent that is joining now has something to bring.
+            int notes = existing?.Members.Any(member => member.MatchesRoute(source)) == true ? 0 : SavedNoteCount(source);
+            if (notes > 0)
+            {
+                var carry = new CheckBox
+                {
+                    Content = notes == 1 ? "Bring the note it saved" : $"Bring the {notes} notes it saved",
+                    IsChecked = true, Margin = new Thickness(34, 0, 0, 0),
+                    Visibility = box.IsChecked == true ? Visibility.Visible : Visibility.Collapsed,
+                };
+                AutomationProperties.SetName(carry, "Bring " + source.Name + " memory");
+                carries[source.Id] = carry;
+                row.Children.Add(carry);
+            }
+            choices.Children.Add(row);
         }
         if (boxes.Count == 0) choices.Children.Add(new TextBlock { Text = "Create an agent first." });
         var form = new StackPanel { Spacing = 10, MinWidth = 320 };
         form.Children.Add(title);
         form.Children.Add(Muted("Group messages are shared with the members assigned to reply and their model providers."));
+        form.Children.Add(Muted("Each agent joins as a conversation of its own and brings the notes it saved, unless you turn that off."));
         form.Children.Add(new ScrollViewer { Content = choices, MaxHeight = 360 });
         var dialog = new ContentDialog
         {
@@ -120,8 +139,13 @@ public sealed partial class MainWindow
         };
         void Validate() => dialog.IsPrimaryButtonEnabled = !string.IsNullOrWhiteSpace(title.Text) && boxes.Values.Any(box => box.IsChecked == true);
         title.TextChanged += (_, _) => Validate();
-        foreach (var box in boxes.Values)
+        foreach (var (id, box) in boxes)
         {
+            if (carries.TryGetValue(id, out var carry))
+            {
+                box.Checked += (_, _) => carry.Visibility = Visibility.Visible;
+                box.Unchecked += (_, _) => carry.Visibility = Visibility.Collapsed;
+            }
             box.Checked += (_, _) => Validate();
             box.Unchecked += (_, _) => Validate();
         }
@@ -131,11 +155,14 @@ public sealed partial class MainWindow
         var chosen = boxes.Where(pair => pair.Value.IsChecked == true).Select(pair => pair.Key).ToHashSet();
         room.Name = title.Text.Trim();
         foreach (var member in room.Members) member.Active = false;
+        var joining = new List<(Conversation Source, GroupMember Member)>();
         foreach (var source in candidates.Values.Where(source => chosen.Contains(source.Id)))
         {
             var member = room.Members.LastOrDefault(candidate => candidate.MatchesRoute(source));
-            if (member is null) room.Members.Add(GroupMember.From(source, room.Members));
-            else member.Active = true;
+            if (member is not null) { member.Active = true; continue; }
+            member = GroupMember.From(source, room.Members);
+            room.Members.Add(member);
+            if (carries.GetValueOrDefault(source.Id)?.IsChecked == true) joining.Add((source, member));
         }
         if (existing is null) groupRooms.Add(room);
         if (!await SaveGroupRooms())
@@ -144,7 +171,10 @@ public sealed partial class MainWindow
             return;
         }
         room.Touch();
+        // Memory is copied only once the members are saved, so a cancelled or failed save leaves no files behind.
+        var uncarried = joining.Where(pair => !CarryMemory(pair.Source, pair.Member.Session)).Select(pair => pair.Source.Name).ToList();
         if (windowClosed) return;
+        if (uncarried.Count > 0) Show("Couldn't carry memory for " + string.Join(", ", uncarried) + ".");
         GroupRow(room).Refresh();
         if (existing is null)
         {

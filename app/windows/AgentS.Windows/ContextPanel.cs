@@ -44,6 +44,27 @@ public sealed partial class MainWindow
         try { new AgentMemoryStore(MemoryFolder, agent.Id).Delete(); } catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException) { }
     }
 
+    /// <summary>How many notes an agent keeps, so a group can say what joining would carry.</summary>
+    private int SavedNoteCount(Conversation agent) => MemoryOf(agent)?.Notes.Notes.Count ?? 0;
+
+    /// <summary>
+    /// Gives a new group member the notes its source agent kept, and never that agent's resumable sessions: the
+    /// group runs a conversation of its own, so it starts one.
+    /// </summary>
+    private bool CarryMemory(Conversation source, Conversation member)
+    {
+        if (MemoryOf(source)?.Notes.Notes.Count is not > 0) return true;
+        try
+        {
+            var store = new AgentMemoryStore(MemoryFolder, member.Id);
+            store.CarryNotesFrom(new AgentMemoryStore(MemoryFolder, source.Id));
+        }
+        catch (Exception error) when (error is IOException or System.Text.Json.JsonException or UnauthorizedAccessException or ArgumentException)
+        { return false; }
+        memoryDocs.Remove(member.Id);
+        return true;
+    }
+
     /// <summary>Where the agent's notes apply; Ollama recall needs the model confirmed local or hosted.</summary>
     private AgentMemoryRoute RouteOf(Conversation agent)
     {

@@ -85,6 +85,9 @@ public sealed class AgentMemoryStore
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
 
+    /// <summary>Copies another agent's notes here, without the sessions that resume that agent's own conversation.</summary>
+    public void CarryNotesFrom(AgentMemoryStore source) => Save(source.Load().WithoutSessions());
+
     public void Delete()
     {
         if (File.Exists(FilePath)) File.Delete(FilePath);

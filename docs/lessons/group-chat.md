@@ -4,6 +4,21 @@ A group chat is a room of members, a transcript, and a queue of requests. A repl
 `AgentSession` each time, so anything that has to outlive one reply belongs to the room, not the
 session.
 
+## 2026-12-09 — a group member began with no memory of the agent it came from
+
+**Symptom.** An agent that had kept notes for months joined a new group chat as a member that knew
+nothing: no preferences, no decisions, no active work.
+
+**Cause.** `GroupMember.From` mints a new `Conversation`, memory is one file per agent id, and the
+member's id is new, so the member read an empty file.
+
+**Cost.** The person re-explained the context, or copied notes by hand in the context panel.
+
+**Rule.** When a conversation is created on behalf of an existing agent, offer that agent's notes with
+a choice per agent. Copy notes only (`AgentMemoryStore.CarryNotesFrom`), never the sessions keyed by
+route: a session resumes the source agent's own chat. Copy after the room is saved, so a cancelled
+dialog leaves no files behind.
+
 ## 2026-12-08 — terminal steps all looked alike
 
 **Symptom.** The activity list repeated “Run a terminal command” across several rows.
