@@ -105,7 +105,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         terminationPending = true
         Task { @MainActor in
             let updateAllowsQuit = await updater?.waitBeforeQuitting(model) ?? true
-            let shouldQuit = updateAllowsQuit ? await model.prepareToQuit() : false
+            var shouldQuit = false
+            if updateAllowsQuit, await model.macOSVM.prepareToQuit() {
+                shouldQuit = await model.prepareToQuit()
+            }
             terminationPending = false
             sender.reply(toApplicationShouldTerminate: shouldQuit)
         }

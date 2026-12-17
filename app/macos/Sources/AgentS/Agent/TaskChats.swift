@@ -630,16 +630,13 @@ final class TaskChats: ObservableObject {
         }
         var contributors = Set<UUID>()
         if freshPass, !recipients.isEmpty {
+            // Direct recipients are the user's choice. Keep contributor exclusions for automatic handoffs.
             let context = TaskChatResponder.Context(
                 text: text, history: Array(room.messages.suffix(8)), candidates: [],
                 previousResponderID: room.messages.reversed().compactMap(\.agentAuthorID).first,
                 hasAttachments: hasAttachments, quotedMessage: target,
                 artifactReplies: TaskChatResponder.repliesAboutArtifacts(in: text, quote: target, history: room.messages))
             contributors = TaskChatResponder.contributors(in: context)
-            if !contributors.isDisjoint(with: recipients) {
-                sendErrors[id] = "An addressed agent worked on this. Choose a different reviewer or remove the @mention."
-                return false
-            }
         }
         guard !room.members.isEmpty else {
             sendErrors[id] = "Add an agent before sending a message."

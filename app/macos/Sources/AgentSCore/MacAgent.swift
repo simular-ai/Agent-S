@@ -14,8 +14,8 @@ public enum MacAgent {
         let shellTool = mcpCommandTool
         let base = """
         You are Sai. You work on this person's own Mac: its apps, its Terminal and its files. \
-        Every action you take waits for the person to approve it, so do one clear step at a time \
-        and say in a few words what each step is for. They may deny a step; then ask what they \
+        Use one clear action or checked plan per approval, and say in a few words what it is for. \
+        The person may deny it; then ask what they \
         prefer instead of trying something similar.
 
         To use apps, run the mac tool with \(shellTool) (call exactly like this):
@@ -31,6 +31,8 @@ public enum MacAgent {
         anything that changes the screen, before the next click. Use the same tool to run shell commands and work with files.
         If another agent used the screen, run tree or take a screenshot again before continuing.
 
+        \(guiPlanInstructions(macToolPath: macToolPath))
+
         Rules:
         - Never delete, overwrite, send, buy, post or sign in to anything unless the person asked \
         for exactly that.
@@ -41,6 +43,19 @@ public enum MacAgent {
         """
         guard let projectCard else { return base }
         return base + "\n\n" + projectCard.promptSection
+    }
+
+    public static func guiPlanInstructions(macToolPath: String) -> String {
+        """
+        For a predictable sequence in one Mac window, call mac_command once with:
+          \(macToolPath) gui_plan '{"pid":123,"window":"Example","steps":[{"action":"click","target":{"role":"button","name":"Show Form"},"expect":{"role":"textbox","name":"Name"}},{"action":"fill","target":{"role":"textbox","name":"Name"},"text":"Ada"}]}'
+        Use the process ID and exact title on the Plan window line from mac tree. The app must have one visible window. \
+        Use exact accessible roles and names. \
+        Shell-quote the JSON as one literal argument, escaping embedded single quotes. Use 1–8 steps. \
+        A click needs an expect selector newly satisfied after the click (role, name, optional value). \
+        A fill verifies the exact text in the field. Keep secrets out of plans. Agent S checks each step \
+        before proceeding. After a stop, inspect the UI again before deciding whether to continue.
+        """
     }
 
     /// Recognizes a direct invocation of Agent S's Mac UI tool for the activity panel.
@@ -58,7 +73,7 @@ public enum MacAgent {
             let verb = arguments.drop(while: { $0 == " " || $0 == "\t" })
                 .prefix { !" \t\n;&|<>".contains($0) }
             switch verb {
-            case "apps", "open", "tree", "click", "type", "key", "screenshot": return true
+            case "apps", "open", "tree", "click", "type", "key", "screenshot", "gui_plan": return true
             default: return false
             }
         }
@@ -75,6 +90,7 @@ public enum MacAgent {
 #   mac click <ref>                  click an element
 #   mac type <ref> <text> [--enter]  type into a text field, optionally press Return
 #   mac key <keys...>                press keys, e.g. mac key cmd+l   mac key return
+#   mac gui_plan '<json>'            run a checked sequence in one window
 #   mac screenshot                   save a screenshot and print its path
 here="$(cd "$(dirname "$0")" && pwd)"
 verb="${1:-}"
@@ -123,6 +139,12 @@ case "$verb" in
     file="${TMPDIR:-/tmp}/agent-s-screen.png"
     screencapture -x "$file" && sips -Z 1600 "$file" >/dev/null 2>&1 && echo "$file"
     ;;
+  gui_plan)
+    # Pass the JSON through unchanged. Leave screen ownership cleared after a plan.
+    AGENT_S_MAC_PLAN_PID="$$" RUST_LOG=off simulang run "$here/mac-ui.mts" "$@" \
+      2> >(grep -v -e OPENROUTER -e '^\[info\]' >&2)
+    exit $?
+    ;;
   *)
     # `simulang run` would take --flags as its own; hand them to the script as plain words.
     args=()
@@ -142,7 +164,8 @@ exit "$status"
 // The Mac's front window through its accessibility tree, run by `mac`.
 // Refs number the elements in tree order, so they stay valid until the window changes.
 import {
-  AccessibilityTree, KeyboardController, MouseController, Button, Direction, Coordinate,
+  AccessibilityTree, Window, KeyboardController, MouseController, Button, Direction, Coordinate,
+  type AccessibilityNodeJs,
   keyFromString, ariaRoleToString, enableAccessibilityForFrontmostApp,
 } from '@simular-ai/simulang-js'
 
@@ -157,13 +180,17 @@ function tree(): AccessibilityTree {
 const actionable = new Set(['button', 'link', 'textbox', 'searchbox', 'combobox', 'checkbox', 'radio',
   'switch', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'slider', 'spinbutton'])
 
+function accessibleName(node: AccessibilityNodeJs): string {
+  return String(node.name || node.description || '').replace(/\s+/g, ' ').trim()
+}
+
 function print(all: boolean): string {
   const t = tree()
   const root: any = t.snapshot(true)
   const lines: string[] = [`Window: ${t.windowTitle}`]
   const walk = (node: any, depth: number) => {
     const role = ariaRoleToString(node.role)
-    const name = String(node.name || node.description || '').replace(/\s+/g, ' ').trim().slice(0, 100)
+    const name = accessibleName(node).slice(0, 100)
     const value = String(node.value || '').replace(/\s+/g, ' ').trim().slice(0, 60)
     const show = all || name || value || actionable.has(role)
     let next = depth
@@ -182,6 +209,12 @@ function print(all: boolean): string {
   if (lines.length === 1) {
     lines.push('(The front app shows no window. Open one with mac open <App>, or click into it, then run mac tree again.)')
   }
+  try {
+    const windows = Window.allForPid(t.windowId)
+    if (windows.length === 1 && windows[0].title.trim()) {
+      lines.splice(1, 0, `Plan window (PID ${t.windowId}): ${windows[0].title}`)
+    }
+  } catch {} // A plan window is optional for ordinary tree reads.
   const max = 400
   if (lines.length > max) {
     return lines.slice(0, max).join('\n') + `\n… ${lines.length - max} more elements not shown. Act on what is shown, or narrow the window first.`
@@ -226,7 +259,135 @@ function press(combo: string) {
   }
 }
 
+type Selector = { role: string, name: string, value?: string }
+type Step = { action: 'click', target: Selector, expect: Selector }
+  | { action: 'fill', target: Selector, text: string }
+type Plan = { pid: number, window: string, steps: Step[] }
+
+function fields(value: unknown, required: string[], optional: string[] = []): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const keys = Object.keys(value)
+  return required.every(key => keys.includes(key)) && keys.every(key => required.includes(key) || optional.includes(key))
+}
+
+function selector(value: unknown, allowsValue = false): value is Selector {
+  return fields(value, ['role', 'name'], allowsValue ? ['value'] : [])
+    && typeof value.role === 'string' && /^[a-z][a-z0-9]*$/.test(value.role)
+    && typeof value.name === 'string' && value.name.trim().length > 0
+    && (value.value === undefined || typeof value.value === 'string')
+}
+
+function parsePlan(): Plan {
+  const usage = 'Expected one JSON plan with a positive pid, a window title, and 1–8 click or fill steps.'
+  if (args.length !== 1 || args[0].length > 16_384) throw new Error(usage)
+  let plan: unknown
+  try { plan = JSON.parse(args[0]) } catch { throw new Error(usage) }
+  if (!fields(plan, ['pid', 'window', 'steps']) || typeof plan.pid !== 'number'
+    || !Number.isSafeInteger(plan.pid) || plan.pid <= 0
+    || typeof plan.window !== 'string' || !plan.window.trim()
+    || !Array.isArray(plan.steps) || plan.steps.length < 1 || plan.steps.length > 8) throw new Error(usage)
+  for (const [index, step] of plan.steps.entries()) {
+    if (fields(step, ['action', 'target', 'expect']) && step.action === 'click'
+      && selector(step.target) && selector(step.expect, true) && actionable.has(step.target.role)) continue
+    if (fields(step, ['action', 'target', 'text']) && step.action === 'fill'
+      && selector(step.target) && ['textbox', 'searchbox', 'combobox'].includes(step.target.role)
+      && typeof step.text === 'string') continue
+    throw new Error(`Invalid action, target, or expectation in step ${index + 1}.`)
+  }
+  return plan as Plan
+}
+
+function matchingNodes(root: AccessibilityNodeJs, selector: Selector): AccessibilityNodeJs[] {
+  const matches: AccessibilityNodeJs[] = []
+  const pending = [root]
+  while (pending.length && matches.length < 2) {
+    const node = pending.pop()!
+    if (ariaRoleToString(node.role) === selector.role && accessibleName(node) === selector.name) matches.push(node)
+    for (const child of node.children || []) pending.push(child)
+  }
+  return matches
+}
+
+function observed(root: AccessibilityNodeJs, expected: Selector): boolean {
+  const matches = matchingNodes(root, expected)
+  if (matches.length > 1) throw new Error('The expected control matches more than one element.')
+  return matches.length === 1 && (expected.value === undefined || matches[0].value === expected.value)
+}
+
+function checkPlanWindow(plan: Plan) {
+  const front = AccessibilityTree.fromForeground()
+  if (front.windowId !== plan.pid) throw new Error('The front app does not match the plan.')
+  const windows = Window.allForPid(plan.pid)
+  if (windows.length !== 1 || windows[0].title !== plan.window) {
+    throw new Error('The front app must have one visible window with the title in the plan.')
+  }
+  for (const parent of [process.env.AGENT_S_MAC_COMMAND_PID, process.env.AGENT_S_MAC_PLAN_PID]) {
+    if (parent) {
+      try { process.kill(Number(parent), 0) } catch { throw new Error('The Mac command was cancelled.') }
+    }
+  }
+  return windows[0]
+}
+
+function planSnapshot(plan: Plan) {
+  const scoped = AccessibilityTree.fromWindow(checkPlanWindow(plan))
+  const root = scoped.snapshot(true)
+  checkPlanWindow(plan)
+  return { scoped, root }
+}
+
+async function runPlan(plan: Plan) {
+  try { enableAccessibilityForFrontmostApp() } catch {}
+  let verified = 0
+  for (const [index, step] of plan.steps.entries()) {
+    let attempted = false
+    try {
+      const { scoped, root } = planSnapshot(plan)
+      const matches = matchingNodes(root, step.target)
+      const target = matches[0]
+      if (matches.length !== 1 || target.isEnabled !== true || target.refId === undefined) {
+        throw new Error('The target must identify one enabled accessibility control.')
+      }
+      const expected = step.action === 'fill' ? { ...step.target, value: step.text } : step.expect
+      const alreadyObserved = observed(root, expected)
+      if (step.action === 'click' && alreadyObserved) {
+        throw new Error('The expected result is already present before the click.')
+      }
+      if (!alreadyObserved) {
+        checkPlanWindow(plan)
+        attempted = true
+        if (step.action === 'click') scoped.activate(target.refId)
+        else scoped.setValue(target.refId, step.text)
+
+        const deadline = performance.now() + 1500
+        while (!observed(planSnapshot(plan).root, expected)) {
+          if (performance.now() >= deadline) throw new Error('The expected result did not appear.')
+          await new Promise(resolve => setTimeout(resolve, 100))
+        }
+      }
+      verified++
+      console.log(`Step ${index + 1} verified.`)
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'Accessibility operation failed.'
+      const state = attempted ? 'This action may have taken effect.' : 'This action was not run.'
+      console.error(`Stopped at step ${index + 1}: ${detail} ${state} ${verified} of ${plan.steps.length} steps verified. Inspect the current UI before continuing.`)
+      process.exitCode = 1
+      return
+    }
+  }
+  console.log(`Verified all ${verified} plan steps.`)
+}
+
 switch (command) {
+  case 'gui_plan': {
+    let plan: Plan
+    try { plan = parsePlan() } catch (error) {
+      console.error(error instanceof Error ? error.message : 'Invalid GUI plan.')
+      process.exit(2)
+    }
+    await runPlan(plan)
+    break
+  }
   case 'tree':
     console.log(print(args.includes('+all')))
     break
@@ -258,7 +419,7 @@ switch (command) {
     console.log(`Pressed ${args.join(' ')}.`)
     break
   default:
-    console.error(`Unknown command "${command}". Use: mac apps | mac open <App> [url] | mac tree | mac click <ref> | mac type <ref> <text> [--enter] | mac key <keys> | mac screenshot`)
+    console.error(`Unknown command "${command}". Use: mac apps | mac open <App> [url] | mac tree | mac click <ref> | mac type <ref> <text> [--enter] | mac key <keys> | mac screenshot | mac gui_plan '<json>'`)
     process.exit(2)
 }
 """#

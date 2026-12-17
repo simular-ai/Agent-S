@@ -15,16 +15,20 @@ struct TaskChatSidebarSection: View {
             SideHeader(title: "Group Chats", symbol: "bubble.left.and.bubble.right")
             ForEach(taskChats.rooms, id: \.id) { room in
                 let selected = taskChats.selectedID == room.id
-                Button { taskChats.select(room.id) } label: {
+                let platforms = computerPlatforms(for: room)
+                let memberCount = room.members.count == 1 ? "1 member" : "\(room.members.count) members"
+                SidebarRow(title: room.title, selected: selected, verticalPadding: 7,
+                           accessibilityValue: ([memberCount] + platforms.map(\.label)).joined(separator: ", "),
+                           select: { taskChats.select(room.id) }) {
                     HStack(spacing: 12) {
                         TaskSidebarAvatars(members: room.members)
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(verbatim: room.title).font(.body.weight(.medium)).lineLimit(1)
                             HStack(spacing: 4) {
-                                Text(room.members.count == 1 ? "1 member" : "\(room.members.count) members")
+                                Text(memberCount)
                                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                ForEach(computerPlatforms(for: room), id: \.self) { platform in
+                                ForEach(platforms, id: \.self) { platform in
                                     AgentComputerBadge(platform: platform)
                                 }
                             }
@@ -32,13 +36,7 @@ struct TaskChatSidebarSection: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         if taskChats.active(for: room.id) != nil { ProgressView().controlSize(.small) }
                     }
-                    .padding(.horizontal, 10).padding(.vertical, 7)
-                    .background(selected ? Theme.bubble.opacity(1.6) : .clear, in: RoundedRectangle(cornerRadius: 12))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? [.isSelected] : [])
-                .contextMenu {
+                } actions: {
                     Button("Rename", systemImage: "pencil") { editing = .rename(room) }
                     Button("Manage members", systemImage: "person.2") { editing = .members(room) }
                     Divider()

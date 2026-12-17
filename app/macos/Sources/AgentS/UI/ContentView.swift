@@ -766,8 +766,9 @@ struct AgentSection: View {
         ForEach(list) { session in
             ConversationRow(session: session, selected: taskChats.selectedID == nil && !model.showsBoxAgentSetup && session.id == model.selectedAgentID) {
                 model.select(session)
+            } actions: {
+                menu(for: session)
             }
-                .contextMenu { menu(for: session) }
                 .onDrag {
                     dragging = session.id
                     return NSItemProvider(object: session.id.uuidString as NSString)
@@ -931,21 +932,82 @@ struct AgentAvatar: View {
     }
 }
 
+/// Conversation selection and its action menu are separate controls in the same row.
+struct SidebarRow<Label: View, Actions: View>: View {
+    private enum Control: Hashable {
+        case row, actions
+    }
+
+    @FocusState private var focused: Control?
+    @State private var hovered = false
+    let title: String
+    let selected: Bool
+    let verticalPadding: CGFloat
+    let accessibilityValue: String
+    let select: () -> Void
+    @ViewBuilder let label: () -> Label
+    @ViewBuilder let actions: () -> Actions
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 12)
+        let highlight = hovered || focused != nil
+        let hasActions = Actions.self != EmptyView.self
+
+        Button(action: select) {
+            label()
+                .padding(.leading, 10)
+                .padding(.trailing, hasActions ? 38 : 10)
+                .padding(.vertical, verticalPadding)
+                .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .focused($focused, equals: .row)
+        .accessibilityLabel(Text(verbatim: title))
+        .accessibilityValue(Text(verbatim: accessibilityValue))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .background(selected ? Theme.bubble.opacity(1.6) : highlight ? Theme.bubble : .clear, in: shape)
+        .overlay(alignment: .trailing) {
+            if hasActions {
+                Menu(content: actions) {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 26, height: 26)
+                        .background(Theme.card, in: RoundedRectangle(cornerRadius: 7))
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .accessibilityLabel("Actions for \(title)")
+                .focused($focused, equals: .actions)
+                .opacity(highlight ? 1 : 0)
+                .allowsHitTesting(highlight)
+                .padding(.trailing, 6)
+            }
+        }
+        .onHover { hovered = $0 }
+        .contextMenu(menuItems: actions)
+    }
+}
+
 /// One agent's name, inference route, and latest message, with a spinner while it works.
-struct ConversationRow: View {
+struct ConversationRow<Actions: View>: View {
     @EnvironmentObject private var model: AppModel
     @ObservedObject var session: AgentSession
     @State private var rowHeight: CGFloat = 0
     @State private var dropAfter: Bool?
     let selected: Bool
     let select: () -> Void
+    @ViewBuilder let actions: () -> Actions
 
     var body: some View {
         let inference = model.sidebarInference(for: session.config)
         let preview = session.lastLine ?? summary
         let detail = "\(inference.label) · \(inference.help)"
         let status = session.isRunning ? "\(detail), Working" : detail
-        return Button(action: select) {
+        return SidebarRow(title: session.config.name, selected: selected, verticalPadding: 8,
+                          accessibilityValue: preview.isEmpty ? status : "\(status), \(preview)", select: select) {
             HStack(spacing: 12) {
                 AgentAvatar(config: session.config, size: 36)
                     .accessibilityHidden(true)
@@ -966,15 +1028,10 @@ struct ConversationRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if session.isRunning { ProgressView().controlSize(.small) }
             }
-            .padding(.horizontal, 10).padding(.vertical, 8)
-            .background(RoundedRectangle(cornerRadius: 12).fill(selected ? Theme.bubble.opacity(1.6) : Color.clear))
-            .contentShape(RoundedRectangle(cornerRadius: 12))
+            .help(detail)
+        } actions: {
+            actions()
         }
-        .buttonStyle(.plain)
-        .help(detail)
-        .accessibilityLabel(Text(session.config.name))
-        .accessibilityValue(Text(preview.isEmpty ? status : "\(status), \(preview)"))
-        .accessibilityAddTraits(selected ? .isSelected : [])
         .onDrag { dragItem() }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowHeight = $0 }
         .onDrop(of: [dragType], delegate: AgentRowDrop(type: dragType, rowHeight: rowHeight, dropAfter: $dropAfter) { id, after in
@@ -1012,7 +1069,7 @@ struct ConversationRow: View {
         let model: String
         if config.harness == .sai { model = config.saiModel }
         else if config.provider.usesAccount { model = "Automatic" }
-        else if config.provider == .openAICompatible { model = config.customModel?.model ?? "OpenAI-compatible" }
+        else if config.provider.usesOpenAICompatibleProxy { model = config.modelConnection?.model ?? config.provider.displayName }
         else { model = config.provider == .ollama ? config.ollamaModel : config.openRouterModel }
         return "\(config.harness.displayName) · \(model)"
     }

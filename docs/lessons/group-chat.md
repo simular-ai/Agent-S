@@ -4,6 +4,19 @@ A group chat is a room of members, a transcript, and a queue of requests. A repl
 `AgentSession` each time, so anything that has to outlive one reply belongs to the room, not the
 session.
 
+## 2026-12-15 — review routing blocked a named agent
+
+**Symptom.** A person could not send a review request to an agent that had worked on the pull request.
+
+**Cause.** The send path applied the contributor filter for independent reviews to recipients the
+person had already selected.
+
+**Rule.** Honor resolved mentions and explicit reply recipients even when the agent contributed.
+Use contributor history when Agent S chooses an independent reviewer.
+
+**Check.** `TaskChatsTests.aReviewHonorsExplicitRecipientsAndOtherwiseChoosesAnotherMember` sends
+the same quoted review request with a mention, a selected reply recipient, and automatic routing.
+
 ## 2026-12-09 — a group member began with no memory of the agent it came from
 
 **Symptom.** An agent that had kept notes for months joined a new group chat as a member that knew

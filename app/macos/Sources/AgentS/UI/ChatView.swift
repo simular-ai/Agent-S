@@ -449,7 +449,7 @@ struct ChatView: View {
                         ForEach(model.availableProviders) { choice in
                             Button {
                                 model.provider = choice
-                                if model.provider == .openAICompatible, !model.hasCustomModelKey {
+                                if model.provider.usesOpenAICompatibleProxy, !model.hasCustomModelKey {
                                     showsCustomModelSettings = true
                                 }
                             } label: {
@@ -478,7 +478,7 @@ struct ChatView: View {
                         }
                         Button("OpenRouter settings…") { showsOpenRouterSettings = true }
                         Toggle("Request Zero Data Retention (ZDR)", isOn: $model.openRouterRequiresZDR)
-                    } else if model.provider == .openAICompatible {
+                    } else if model.provider.usesOpenAICompatibleProxy {
                         if let custom = model.customModel { Text(custom.model) }
                         Button("Configure connection…") { showsCustomModelSettings = true }
                     } else if let notice = model.provider.accountDataNotice {
@@ -1061,7 +1061,7 @@ struct ChatView: View {
                     Form { KeySetup.openRouter(model) }.formStyle(.grouped).frame(maxWidth: 480, maxHeight: 200)
                 }
             }
-            if model.provider == .openAICompatible, !model.hasCustomModelKey {
+            if model.provider.usesOpenAICompatibleProxy, !model.hasCustomModelKey {
                 Button("Configure model connection…") { showsCustomModelSettings = true }
             }
         }
@@ -1072,6 +1072,7 @@ struct ChatView: View {
     private var sandboxDescription: String {
         switch model.provider {
         case .openRouter: "The sandbox runs on this Mac. OpenRouter processes model requests."
+        case .cerebras: "The sandbox runs on this Mac. Cerebras processes model requests."
         case .openAICompatible: "The sandbox runs on this Mac. Model requests go to your configured endpoint."
         default: "The agent works in a Linux VM on this Mac. Open the computer to watch or take over."
         }

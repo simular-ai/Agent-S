@@ -1088,7 +1088,12 @@ struct TaskChatsTests {
         try test(TaskChats(files: files), files)
     }
 
-    @Test func aFreshReviewOfQuotedWorkRoutesToAnotherMember() throws {
+    enum ReviewRecipient: CaseIterable {
+        case automatic, mentionAuthor, selectAuthor
+    }
+
+    @Test(arguments: ReviewRecipient.allCases)
+    func aReviewHonorsExplicitRecipientsAndOtherwiseChoosesAnotherMember(recipient: ReviewRecipient) throws {
         let roomID = UUID()
         let peer = AgentConfig(name: "Review peer", privacy: .localVM, harness: .codex,
                                provider: .openRouter, ollamaModel: "", openRouterModel: "")
@@ -1099,11 +1104,11 @@ struct TaskChatsTests {
         let files = try makeFixture([roomID], peers: [peer], messages: [original, author])
         defer { try? FileManager.default.removeItem(at: files.root) }
         let chats = TaskChats(files: files)
-        let text = "Review this PR from another agent"
-
-        let handle = TaskChatRouting.members(for: [(agent.id, agent.name)])[0].handle
-        #expect(!chats.send("@\(handle) \(text)", to: roomID, replyTo: author.id))
-        try #require(chats.send(text, to: roomID, replyTo: author.id))
+        let handle = try #require(chats.rooms.first?.members.first { $0.id == agent.id }?.handle)
+        let text = (recipient == .mentionAuthor ? "@\(handle) " : "") + "Review this PR"
+        try #require(chats.send(text, to: roomID, replyTo: author.id,
+                                replyRecipient: recipient == .selectAuthor ? agent.id : nil))
+        #expect(chats.rooms.first?.messages.last?.replyToMessageID == author.id)
 
         var members: [UUID] = []
         chats.advance(agents: [AgentSession(config: agent), AgentSession(config: peer)]) { prompt, session, _ in
@@ -1111,7 +1116,7 @@ struct TaskChatsTests {
             #expect(prompt.contains(author.text))
             return .started
         }
-        #expect(members == [peer.id])
+        #expect(members == [recipient == .automatic ? peer.id : agent.id])
     }
 
     @Test func aQuotedReplyCanBeHandedToAnotherMember() throws {

@@ -16,7 +16,7 @@ struct LocalVMProviderTests {
         #expect(PrivacyMode.fullyPrivate.location == PrivacyMode.localVM.location)
         #expect(ModelProvider.allowed(at: .linuxVM, harness: .claudeCode, computer: nil) == [.ollama, .openRouter, .claudeAccount])
         #expect(ModelProvider.allowed(at: .linuxVM, harness: .codex, computer: nil) == [.ollama, .openRouter, .openAICompatible, .codexAccount])
-        #expect(ModelProvider.allowed(at: .linuxVM, harness: .deepSeek, computer: nil) == [.ollama, .openRouter, .openAICompatible])
+        #expect(ModelProvider.allowed(at: .linuxVM, harness: .deepSeek, computer: nil) == [.ollama, .openRouter, .cerebras, .openAICompatible])
         #expect(ModelProvider.fitting(.ollama, at: .thisMac, harness: .claudeCode, computer: nil) == .ollama)
     }
 

@@ -79,6 +79,25 @@ struct OpenAICompatibleModelTests {
         }
     }
 
+    @Test func cerebrasUsesChatCompletionsThroughTheGuestProxy() throws {
+        let config = try Cerebras.connection(model: Cerebras.defaultModel)
+        #expect(config.baseURL.absoluteString == "https://api.cerebras.ai/v1")
+        #expect(config.model == "gpt-oss-120b")
+        #expect(ModelProvider.cerebras.displayName == "Cerebras (ZDR)")
+
+        let address = "http://127.0.0.1:21436"
+        let shell = Harness.deepSeek.remoteShell(prompt: "Hello", resume: nil, model: config.model,
+                                                ollamaURL: address, provider: .cerebras, apiKey: "turn-token")
+        #expect(shell.contains(address + "/v1"))
+        #expect(shell.contains("api: openai-completions"))
+        #expect(shell.contains("AGENT_S_PROXY_KEY='turn-token'"))
+        #expect(shell.contains("agent-s-cerebras.patch.yml"))
+        for harness in [Harness.codex, .claudeCode] {
+            #expect(harness.remoteShell(prompt: "Hello", resume: nil, model: config.model,
+                                       ollamaURL: address, provider: .cerebras).isEmpty)
+        }
+    }
+
     @Test func usesKnownLimitsForGuestInference() {
         let limits = ModelTokenLimits(contextTokens: 128_000, outputTokens: 32_000)
         let baseURL = "http://127.0.0.1:11436"

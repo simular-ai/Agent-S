@@ -415,7 +415,7 @@ struct PrivacyModeTests {
         #expect(ModelProvider.allowed(in: .thisMac, harness: .codex, computer: nil) == [.codexAccount, .openAICompatible])
         #expect(ModelProvider.allowed(in: .remote, harness: .claudeCode, computer: .box).contains(.claudeAccount))
         #expect(ModelProvider.allowed(in: .remote, harness: .codex, computer: .box) == [.ollama, .openRouter, .openAICompatible, .codexAccount])
-        #expect(ModelProvider.allowed(in: .remote, harness: .deepSeek, computer: .box) == [.ollama, .openRouter, .openAICompatible])
+        #expect(ModelProvider.allowed(in: .remote, harness: .deepSeek, computer: .box) == [.ollama, .openRouter, .cerebras, .openAICompatible])
         #expect(ModelProvider.fitting(.claudeAccount, in: .remote, harness: .codex, computer: .box) == .codexAccount)
         #expect(ModelProvider.fitting(.openRouter, in: .remote, harness: .codex, computer: .box) == .openRouter)
         #expect(ModelProvider.allowed(in: .remote, harness: .sai, computer: .sai).isEmpty)
@@ -427,8 +427,8 @@ struct PrivacyModeTests {
     @Test func thisMacSupportsDeepSeekWithCompatibleProviders() {
         #expect(Harness.allowed(in: .thisMac) == [.claudeCode, .codex, .deepSeek])
         #expect(Harness.allowed(in: .thisMac, computer: nil) == [.claudeCode, .codex, .deepSeek])
-        #expect(ModelProvider.allowed(at: .thisMac, harness: .deepSeek, computer: nil) == [.ollama, .openRouter, .openAICompatible])
-        #expect(ModelProvider.allowed(in: .thisMac, harness: .deepSeek, computer: nil) == [.ollama, .openRouter, .openAICompatible])
+        #expect(ModelProvider.allowed(at: .thisMac, harness: .deepSeek, computer: nil) == [.ollama, .openRouter, .cerebras, .openAICompatible])
+        #expect(ModelProvider.allowed(in: .thisMac, harness: .deepSeek, computer: nil) == [.ollama, .openRouter, .cerebras, .openAICompatible])
         #expect(ModelProvider.fitting(.claudeAccount, in: .thisMac, harness: .deepSeek, computer: nil) == .ollama)
         #expect(ModelProvider.fitting(.codexAccount, in: .thisMac, harness: .deepSeek, computer: nil) == .ollama)
     }

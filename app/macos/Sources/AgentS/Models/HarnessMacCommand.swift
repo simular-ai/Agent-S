@@ -16,7 +16,9 @@ final class HarnessMacCommand {
         defer { try? FileManager.default.removeItem(at: temporary) }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/bash")
-        process.arguments = ["-c", command]
+        // A plan may outlive the shell briefly while a native call returns. It checks the shell
+        // PID before sending another action, so stopping the turn also stops the sequence.
+        process.arguments = ["-c", "export AGENT_S_MAC_COMMAND_PID=$$\n" + command]
         process.environment = ["HOME": home.path, "PATH": MacAccess.path, "TMPDIR": temporary.path,
                                "AGENT_S_TURN": screenOwner]
         process.currentDirectoryURL = home

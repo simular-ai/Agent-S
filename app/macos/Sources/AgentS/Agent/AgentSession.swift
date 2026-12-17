@@ -96,6 +96,15 @@ struct AgentConfig: Codable, Identifiable, Equatable {
     var boxName: String?
     var endpoint: String?
     var customModel: OpenAICompatibleModel?
+    var cerebrasModel: String?
+
+    var modelConnection: OpenAICompatibleModel? {
+        switch provider {
+        case .cerebras: try? Cerebras.connection(model: cerebrasModel ?? Cerebras.defaultModel)
+        case .openAICompatible: customModel
+        default: nil
+        }
+    }
     var codexWorkspacePath: String? = nil
     var codexSandboxMode: CodexSandboxMode? = nil
     /// What the agent says about itself: what it can do, what it is good at, what it can access.
@@ -209,7 +218,7 @@ final class AgentSession: ObservableObject, Identifiable {
             if config.privacy != oldValue.privacy || config.harness != oldValue.harness
                 || config.provider != oldValue.provider || config.codexWorkspacePath != oldValue.codexWorkspacePath
                 || config.localCodexSandboxMode != oldValue.localCodexSandboxMode
-                || config.customModel != oldValue.customModel || config.ollamaModel != oldValue.ollamaModel
+                || config.modelConnection != oldValue.modelConnection || config.ollamaModel != oldValue.ollamaModel
                 || config.openRouterModel != oldValue.openRouterModel {
                 codexPermissionSession.close()
             }

@@ -1,3 +1,4 @@
+import AgentSCore
 import Foundation
 import Network
 
@@ -10,6 +11,7 @@ final class OpenAICompatibleProxy: @unchecked Sendable {
         let baseURL: URL
         let model: String
         let apiKey: String
+        let provider: ModelProvider
         var responsesOutputLimit: Int?
     }
 
@@ -23,8 +25,8 @@ final class OpenAICompatibleProxy: @unchecked Sendable {
     private let queue = DispatchQueue(label: "ai.simular.agent-s.openai-compatible-proxy")
     @MainActor private var listener: NWListener?
 
-    func token(for agentID: UUID, baseURL: URL, model: String, apiKey: String) -> String {
-        let route = Route(baseURL: baseURL, model: model, apiKey: apiKey)
+    func token(for agentID: UUID, baseURL: URL, model: String, apiKey: String, provider: ModelProvider) -> String {
+        let route = Route(baseURL: baseURL, model: model, apiKey: apiKey, provider: provider)
         return lock.withLock {
             if let existing = authorizations[agentID], existing.route == route { return existing.token }
             let token = "agent-s-" + UUID().uuidString
@@ -180,7 +182,7 @@ final class OpenAICompatibleProxy: @unchecked Sendable {
         let path: String
         switch (request.method, request.path) {
         case ("POST", "/v1/chat/completions"): path = "chat/completions"
-        case ("POST", "/v1/responses"): path = "responses"
+        case ("POST", "/v1/responses") where route.provider != .cerebras: path = "responses"
         default:
             await respond(connection, status: 404, message: "Unknown model API route.")
             return
@@ -191,6 +193,13 @@ final class OpenAICompatibleProxy: @unchecked Sendable {
             return
         }
         body["model"] = route.model
+        if route.provider == .cerebras {
+            // The harness speaks OpenAI Chat Completions. Cerebras handles usage and its
+            // ephemeral cache itself and does not expose OpenAI's storage controls.
+            for parameter in ["store", "stream_options", "prompt_cache_key", "prompt_cache_retention"] {
+                body.removeValue(forKey: parameter)
+            }
+        }
         if path == "responses", let limit = route.responsesOutputLimit {
             let requested = body["max_output_tokens"] as? Int ?? limit
             body["max_output_tokens"] = min(requested, limit)

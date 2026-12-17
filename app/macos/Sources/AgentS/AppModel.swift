@@ -7,6 +7,8 @@ import AgentSCore
 /// Ollama to it, wait for its first-boot setup, then chat.
 @MainActor
 final class AppModel: ObservableObject {
+    let macOSVM = MacOSVM()
+
     enum Phase: Equatable {
         case needsSetup
         case preparing(GuestImage.PreparationStep)
@@ -126,6 +128,7 @@ final class AppModel: ObservableObject {
     private var openRouterModelsLoadedAt: Date?
     @Published private var openRouterZDRCheck: OpenRouterZDRCheck?
     @Published private(set) var hasOpenRouterKey = OpenRouter.hasKey
+    @Published private(set) var isConnectingOpenRouter = false
     @Published private(set) var openRouterKeyUsage: OpenRouterKeyUsage.State = .idle
     private var openRouterKeyRevision = 0
     @Published var openRouterRequiresZDR = AppModel.storedOpenRouterRequiresZDR {
@@ -154,12 +157,14 @@ final class AppModel: ObservableObject {
         let agentID: UUID
         let baseURL: URL
         let model: String
+        let provider: ModelProvider
 
         @MainActor init?(session: AgentSession) {
-            guard let model = session.config.customModel else { return nil }
+            guard let model = session.config.modelConnection else { return nil }
             self.agentID = session.modelCredentialID
             self.baseURL = model.baseURL
             self.model = model.model
+            self.provider = session.config.provider
         }
     }
 
@@ -469,7 +474,7 @@ final class AppModel: ObservableObject {
         get { agent.config.openRouterModel }
         set { update { $0.openRouterModel = newValue } }
     }
-    var customModel: OpenAICompatibleModel? { agent.config.customModel }
+    var customModel: OpenAICompatibleModel? { agent.config.modelConnection }
     var hasCustomModelKey: Bool { customModelCredential(for: agent)?.exists == true }
     var customModelLimits: ModelTokenLimits? {
         guard let route = ModelLimitRoute(session: agent), case let .loaded(metadata, _) = modelLimitLookups[route] else { return nil }
@@ -490,12 +495,18 @@ final class AppModel: ObservableObject {
         _ = await discoverCustomModelMetadata(for: agent, force: force)
     }
 
-    func saveCustomModel(baseURL: String, model: String, apiKey: String, limits: ModelTokenLimits? = nil) throws {
+    func saveCustomModel(_ connection: OpenAICompatibleModel, apiKey: String) throws {
         guard !agent.isRunning, !GuestFiles.legacyAppRunning,
-              availableProviders.contains(.openAICompatible) else { throw FirstAgentSetupError.unavailable }
+              provider.usesOpenAICompatibleProxy, availableProviders.contains(provider) else {
+            throw FirstAgentSetupError.unavailable
+        }
         var config = agent.config
-        let previous = config.customModel
-        config.customModel = try OpenAICompatibleModel(baseURL: baseURL, model: model, limits: limits)
+        let previous = config.modelConnection
+        if config.provider == .cerebras {
+            config.cerebrasModel = connection.model
+        } else {
+            config.customModel = connection
+        }
         let snapshot = agents.map { session -> SavedAgent in
             var saved = session.saved
             if session.id == config.id { saved.config = config }
@@ -505,14 +516,14 @@ final class AppModel: ObservableObject {
         try writeWithCustomModelKey(apiKey, for: config) {
             try writeAgents(snapshot, to: agentsFile)
         }
-        if previous?.baseURL != config.customModel?.baseURL || previous?.model != config.customModel?.model
+        if previous?.baseURL != config.modelConnection?.baseURL || previous?.model != config.modelConnection?.model
             || !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             invalidateModelLimits(for: agent.id)
         }
         agent.config = config
         customModelProxy.revokeToken(for: agent.id)
-        if let previous, previous.baseURL != config.customModel?.baseURL {
-            customModelKey(agentID: agent.id, baseURL: previous.baseURL).delete()
+        if let previous, previous.baseURL != config.modelConnection?.baseURL {
+            customModelKey(agentID: agent.id, provider: config.provider, baseURL: previous.baseURL).delete()
         }
     }
 
@@ -524,12 +535,19 @@ final class AppModel: ObservableObject {
         objectWillChange.send()
     }
 
-    private func customModelKey(agentID: UUID, baseURL: URL) -> KeychainKey {
-        KeychainKey(name: "Agent S · OpenAI-compatible API key · \(agentID.uuidString) · \(baseURL.absoluteString)")
+    private func customModelKey(agentID: UUID, provider: ModelProvider, baseURL: URL) -> KeychainKey {
+        if provider == .cerebras { return cerebrasModelKey(agentID: agentID) }
+        return KeychainKey(name: "Agent S · OpenAI-compatible API key · \(agentID.uuidString) · \(baseURL.absoluteString)")
+    }
+
+    private func cerebrasModelKey(agentID: UUID) -> KeychainKey {
+        KeychainKey(name: "Agent S · Cerebras API key · \(agentID.uuidString)")
     }
 
     private func customModelCredential(for session: AgentSession) -> KeychainKey? {
-        session.config.customModel.map { customModelKey(agentID: session.modelCredentialID, baseURL: $0.baseURL) }
+        session.config.modelConnection.map {
+            customModelKey(agentID: session.modelCredentialID, provider: session.config.provider, baseURL: $0.baseURL)
+        }
     }
 
     private func invalidateModelLimits(for agentID: UUID) {
@@ -540,7 +558,7 @@ final class AppModel: ObservableObject {
 
     private func discoverCustomModelMetadata(for session: AgentSession, force: Bool = false) async
         -> OpenAICompatibleModelCatalog.Metadata {
-        guard let config = session.config.customModel, let route = ModelLimitRoute(session: session) else { return .init() }
+        guard let config = session.config.modelConnection, let route = ModelLimitRoute(session: session) else { return .init() }
         switch modelLimitLookups[route] {
         case let .loading(_, request): return await request.value
         case let .loaded(metadata, expiresAt) where !force && expiresAt > Date(): return metadata
@@ -559,14 +577,14 @@ final class AppModel: ObservableObject {
 
     private func modelLimitResolver(for session: AgentSession, proxyToken: String) -> (() async -> ModelTokenLimits?)? {
         let config = session.config
-        guard config.provider == .openAICompatible || config.provider == .openRouter else { return nil }
+        guard config.provider.usesOpenAICompatibleProxy || config.provider == .openRouter else { return nil }
         return { [weak self, weak session] in
             guard let self, let session, !Task.isCancelled else { return nil }
             switch config.provider {
-            case .openAICompatible:
+            case .openAICompatible, .cerebras:
                 let discovered = await self.discoverCustomModelMetadata(for: session).limits
                 guard !Task.isCancelled else { return nil }
-                let manual = config.customModel?.limits
+                let manual = config.modelConnection?.limits
                 let limits = ModelTokenLimits(contextTokens: manual?.contextTokens ?? discovered.contextTokens,
                                               outputTokens: manual?.outputTokens ?? discovered.outputTokens)
                 if config.harness == .codex {
@@ -597,14 +615,14 @@ final class AppModel: ObservableObject {
             guard let self, let session, !Task.isCancelled else { return false }
             let current = session.config
             guard current.provider == config.provider, self.activeModel(for: current) == model,
-                  current.customModel?.baseURL == config.customModel?.baseURL else { return false }
+                  current.modelConnection?.baseURL == config.modelConnection?.baseURL else { return false }
             switch config.provider {
             case .openRouter:
                 let published = self.openRouterModels.first { $0.id == config.openRouterModel }?.acceptsImages
                 // These model IDs are vision-capable even if the public catalog is temporarily unavailable.
                 let knownFlash = ["deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash-1017"]
                 return published ?? knownFlash.contains(config.openRouterModel)
-            case .openAICompatible:
+            case .openAICompatible, .cerebras:
                 let metadata = await self.discoverCustomModelMetadata(for: session)
                 return metadata.acceptsImages == true
             case .ollama:
@@ -617,9 +635,10 @@ final class AppModel: ObservableObject {
 
     /// Store a secret separately from the configuration and restore it if the agent fails to save.
     private func writeWithCustomModelKey(_ apiKey: String, for config: AgentConfig, write: () throws -> Void) throws {
-        guard config.provider == .openAICompatible || config.customModel != nil else { try write(); return }
-        guard let connection = config.customModel else { throw EndpointKeyError.missing }
-        let credential = customModelKey(agentID: config.id, baseURL: connection.baseURL)
+        guard config.provider.usesOpenAICompatibleProxy || config.customModel != nil else { try write(); return }
+        let activeConnection = config.provider.usesOpenAICompatibleProxy ? config.modelConnection : config.customModel
+        guard let connection = activeConnection else { throw EndpointKeyError.missing }
+        let credential = customModelKey(agentID: config.id, provider: config.provider, baseURL: connection.baseURL)
         let entered = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !entered.isEmpty else {
             guard credential.exists else { throw EndpointKeyError.missing }
@@ -773,7 +792,10 @@ final class AppModel: ObservableObject {
         openRouterProxy.revokeToken(for: session.id)
         customModelProxy.revokeToken(for: session.id)
         invalidateModelLimits(for: session.id)
-        customModelCredential(for: session)?.delete()
+        if let custom = session.config.customModel {
+            customModelKey(agentID: session.id, provider: .openAICompatible, baseURL: custom.baseURL).delete()
+        }
+        cerebrasModelKey(agentID: session.id).delete()
         macTurnPanel.remove(session)
         agents.removeAll { $0.id == session.id }
         taskChats.agentWasDeleted(session.id)
@@ -1245,7 +1267,7 @@ final class AppModel: ObservableObject {
         return AgentMemoryRoute(privacy: config.privacy, harness: config.harness, provider: config.provider,
                                 computer: config.computer, boxName: config.boxName, saiMachine: config.saiMachine,
                                 ollamaInference: inference, model: activeModel(for: config), endpoint: config.endpoint,
-                                modelEndpoint: config.customModel?.baseURL.absoluteString,
+                                modelEndpoint: config.modelConnection?.baseURL.absoluteString,
                                 codexWorkspacePath: config.codexWorkspacePath)
     }
 
@@ -1284,6 +1306,7 @@ final class AppModel: ObservableObject {
 
         switch config.provider {
         case .openRouter: return ("Hosted inference", "cloud", "OpenRouter · \(config.openRouterModel)")
+        case .cerebras: return ("Hosted inference", "cloud", "Cerebras (ZDR) · \(activeModel(for: config))")
         case .openAICompatible:
             let title = config.customModel.map { "OpenAI-compatible · \($0.model) · \($0.baseURL.absoluteString)" }
             return ("Custom inference", "server.rack", title ?? "OpenAI-compatible")
@@ -1567,7 +1590,8 @@ final class AppModel: ObservableObject {
 
     var hasWorkToFinishBeforeUpdate: Bool {
         if case .preparing = phase { return true }
-        return isSavingSandbox || sandboxIsBusyForSave || agents.contains(where: \.isRunning)
+        return macOSVM.activity != nil || macOSVM.isRunning
+            || isSavingSandbox || sandboxIsBusyForSave || agents.contains(where: \.isRunning)
             || taskChats.hasActiveRuns || groupComputerControl != nil
     }
 
@@ -1692,7 +1716,7 @@ final class AppModel: ObservableObject {
         switch config.provider {
         case .ollama: return config.ollamaModel
         case .openRouter: return config.openRouterModel
-        case .openAICompatible: return config.customModel?.model ?? ""
+        case .openAICompatible, .cerebras: return config.modelConnection?.model ?? ""
         case .claudeAccount, .codexAccount: return "Automatic"
         }
     }
@@ -1734,8 +1758,8 @@ final class AppModel: ObservableObject {
             if !hasOpenRouterKey { return OpenRouterAuthentication.missingKey }
             if config.openRouterModel.isEmpty { return "Choose an OpenRouter model in Settings first" }
         }
-        if provider == .openAICompatible, customModelCredential(for: session)?.exists != true {
-            return "Set up the OpenAI-compatible model in Agent Settings"
+        if provider.usesOpenAICompatibleProxy, customModelCredential(for: session)?.exists != true {
+            return "Set up \(provider == .cerebras ? "Cerebras" : "the OpenAI-compatible model") in Agent Settings"
         }
         return nil
     }
@@ -1945,6 +1969,18 @@ final class AppModel: ObservableObject {
             saiInventory[endpoint, default: SaiInventory()].status = error.localizedDescription
             return false
         }
+    }
+
+    func connectOpenRouter(replacing: Bool) async throws {
+        guard !isConnectingOpenRouter, replacing || !hasOpenRouterKey else { throw CancellationError() }
+        let revision = openRouterKeyRevision
+        isConnectingOpenRouter = true
+        defer { isConnectingOpenRouter = false }
+
+        let key = try await OpenRouterOAuth.connect()
+        try Task.checkCancellation()
+        guard revision == openRouterKeyRevision, replacing || !OpenRouter.hasKey else { throw CancellationError() }
+        guard saveOpenRouterKey(key) else { throw OpenRouterOAuth.Failure.keychain }
     }
 
     func saveOpenRouterKey(_ key: String) -> Bool {
@@ -2466,7 +2502,7 @@ final class AppModel: ObservableObject {
         }
         let draftOnDevice = HandoffDraftService.onDeviceAvailable
         guard draftOnDevice || sourceRoute.provider == .ollama || sourceRoute.provider == .openRouter && hasOpenRouterKey
-                || sourceRoute.provider == .openAICompatible && customModelCredential(for: source)?.exists == true else {
+                || sourceRoute.provider?.usesOpenAICompatibleProxy == true && customModelCredential(for: source)?.exists == true else {
             source.noticeFromApp("Connect a model for handoff drafting in Agent Settings.")
             return false
         }
@@ -2602,7 +2638,7 @@ final class AppModel: ObservableObject {
                 return
             }
             backend = .openRouter(model: model, token: openRouterProxy.token(for: source.id))
-        } else if route.provider == .openAICompatible, let model = route.model,
+        } else if route.provider?.usesOpenAICompatibleProxy == true, let model = route.model,
                   let token = customModelToken(for: source, clientID: id) {
             backend = .openAICompatible(model: model, token: token, usesResponses: route.harness == .codex)
         } else {
@@ -3002,7 +3038,7 @@ final class AppModel: ObservableObject {
         let port: UInt16? = switch provider {
         case .ollama: Ollama.port
         case .openRouter: OpenRouter.proxyPort
-        case .openAICompatible: OpenAICompatibleProxy.port
+        case .openAICompatible, .cerebras: OpenAICompatibleProxy.port
         case .claudeAccount, .codexAccount: nil
         }
         // Keep each reverse forward alive only for its own turn. These guest ports are
@@ -3236,9 +3272,9 @@ final class AppModel: ObservableObject {
                 return nil
             }
             return ("http://127.0.0.1:\(OpenRouter.proxyPort)", openRouterProxy.token(for: session.id))
-        case .openAICompatible:
+        case .openAICompatible, .cerebras:
             guard let token = customModelToken(for: session, clientID: session.id) else {
-                session.noticeFromApp("Couldn’t connect to the OpenAI-compatible model. Check the endpoint and API key in Agent Settings.")
+                session.noticeFromApp("Couldn’t connect to \(session.config.provider.displayName). Check the connection in Agent Settings.")
                 return nil
             }
             return ("http://127.0.0.1:\(OpenAICompatibleProxy.port)", token)
@@ -3248,10 +3284,11 @@ final class AppModel: ObservableObject {
     }
 
     private func customModelToken(for session: AgentSession, clientID: UUID) -> String? {
-        guard let config = session.config.customModel, let key = customModelCredential(for: session)?.read() else { return nil }
+        guard let config = session.config.modelConnection, let key = customModelCredential(for: session)?.read() else { return nil }
         do { try customModelProxy.start() }
         catch { return nil }
-        return customModelProxy.token(for: clientID, baseURL: config.baseURL, model: config.model, apiKey: key)
+        return customModelProxy.token(for: clientID, baseURL: config.baseURL, model: config.model, apiKey: key,
+                                      provider: session.config.provider)
     }
 
     /// A hint about the app focused on the shared desktop.

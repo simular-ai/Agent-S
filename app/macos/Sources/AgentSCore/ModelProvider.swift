@@ -5,6 +5,7 @@ import Foundation
 public enum ModelProvider: String, CaseIterable, Identifiable, Codable, Sendable {
     case ollama
     case openRouter = "openrouter"
+    case cerebras
     case openAICompatible = "openai-compatible"
     case claudeAccount = "claude-account"
     case codexAccount = "codex-account"
@@ -15,6 +16,7 @@ public enum ModelProvider: String, CaseIterable, Identifiable, Codable, Sendable
         switch self {
         case .ollama: "Ollama (on this Mac)"
         case .openRouter: "OpenRouter (cloud)"
+        case .cerebras: "Cerebras (ZDR)"
         case .openAICompatible: "OpenAI-compatible endpoint"
         case .claudeAccount: "Use Claude Code account"
         case .codexAccount: "Use Codex account"
@@ -23,12 +25,14 @@ public enum ModelProvider: String, CaseIterable, Identifiable, Codable, Sendable
 
     public var usesAccount: Bool { self == .claudeAccount || self == .codexAccount }
 
+    public var usesOpenAICompatibleProxy: Bool { self == .openAICompatible || self == .cerebras }
+
     /// The available routes depend on both where tools run and which harness controls them.
     public static func allowed(in privacy: PrivacyMode, harness: Harness, computer: CloudComputer?) -> [Self] {
         guard Harness.allowed(in: privacy, computer: computer).contains(harness) else { return [] }
         switch harness {
-        case .claudeCode: return privacy.providers.filter { $0 != .codexAccount && $0 != .openAICompatible }
-        case .codex: return privacy == .thisMac ? [.codexAccount, .openAICompatible] : privacy.providers.filter { $0 != .claudeAccount }
+        case .claudeCode: return privacy.providers.filter { $0 != .codexAccount && !$0.usesOpenAICompatibleProxy }
+        case .codex: return privacy == .thisMac ? [.codexAccount, .openAICompatible] : privacy.providers.filter { $0 != .claudeAccount && $0 != .cerebras }
         case .deepSeek: return privacy.providers.filter { !$0.usesAccount }
         case .sai: return []
         }
@@ -62,7 +66,7 @@ public enum ModelProvider: String, CaseIterable, Identifiable, Codable, Sendable
     /// Context Claude Code may fill: small for a local model's window, large for hosted models.
     public var contextTokens: Int {
         switch self {
-        case .ollama, .openAICompatible: 32_768
+        case .ollama, .openAICompatible, .cerebras: 32_768
         case .openRouter, .claudeAccount, .codexAccount: 200_000
         }
     }
@@ -71,7 +75,7 @@ public enum ModelProvider: String, CaseIterable, Identifiable, Codable, Sendable
     /// local model needs it small (otherwise it compacts every few steps).
     public var maxOutputTokens: Int {
         switch self {
-        case .ollama, .openAICompatible: 4096
+        case .ollama, .openAICompatible, .cerebras: 4096
         case .openRouter, .claudeAccount, .codexAccount: 16_384
         }
     }
@@ -80,7 +84,7 @@ public enum ModelProvider: String, CaseIterable, Identifiable, Codable, Sendable
     public var placeholderKey: String {
         switch self {
         case .ollama: "ollama"
-        case .openRouter, .openAICompatible: "agent-s-proxy"
+        case .openRouter, .openAICompatible, .cerebras: "agent-s-proxy"
         case .claudeAccount, .codexAccount: ""
         }
     }
@@ -167,7 +171,7 @@ public enum PrivacyMode: String, CaseIterable, Identifiable, Codable, Sendable {
     public var providers: [ModelProvider] {
         switch self {
         case .fullyPrivate: [.ollama]
-        case .localVM: [.openRouter, .openAICompatible, .claudeAccount, .codexAccount]
+        case .localVM: [.openRouter, .cerebras, .openAICompatible, .claudeAccount, .codexAccount]
         case .thisMac, .remote: ModelProvider.allCases
         }
     }

@@ -56,7 +56,7 @@ public struct AgentMemoryRoute: Equatable, Codable, Sendable {
         self.model = self.provider?.usesAccount == true ? nil : Self.nonempty(model)
         self.ollamaInference = self.provider == .ollama ? ollamaInference : nil
         self.endpoint = self.computer == nil ? nil : Self.nonempty(endpoint)
-        self.modelEndpoint = self.provider == .openAICompatible ? Self.nonempty(modelEndpoint) : nil
+        self.modelEndpoint = self.provider?.usesOpenAICompatibleProxy == true ? Self.nonempty(modelEndpoint) : nil
         self.codexWorkspacePath = privacy == .thisMac && harness == .codex ? Self.nonempty(codexWorkspacePath) : nil
     }
 
@@ -74,7 +74,7 @@ public struct AgentMemoryRoute: Equatable, Codable, Sendable {
 
     public var allowsMemory: Bool {
         if harness == .sai { return privacy == .remote && computer == .sai && target != nil }
-        if provider == .openAICompatible, model == nil || modelEndpoint == nil { return false }
+        if provider?.usesOpenAICompatibleProxy == true, model == nil || modelEndpoint == nil { return false }
         guard let provider else { return false }
         return ModelProvider.allowed(in: privacy, harness: harness, computer: computer).contains(provider)
     }

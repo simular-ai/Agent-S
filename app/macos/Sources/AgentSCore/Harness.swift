@@ -218,7 +218,7 @@ public struct CodexCommand: Equatable, Sendable {
         return switch provider {
         case .ollama:
             ["-c", quote(#"model_provider="ollama""#)]
-        case .openRouter, .openAICompatible:
+        case .openRouter, .openAICompatible, .cerebras:
             ["-c", quote("model_provider=\"saige\""),
              "-c", quote(#"model_providers.saige={name="\#(name) via Agent S",base_url="http://127.0.0.1:\#(guestPort)/v1",env_key="AGENT_S_PROXY_KEY",wire_api="responses"}"#)]
         case .codexAccount:

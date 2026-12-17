@@ -105,23 +105,22 @@ struct BoxAgentSetupRow: View {
     let selected: Bool
 
     var body: some View {
-        Button { model.selectBoxAgentSetup() } label: {
+        let subtitle = model.hasBoxKey ? "Connect a harness and model" : "Claim your cloud computer"
+        SidebarRow(title: "Box Agent", selected: selected, verticalPadding: 8,
+                   accessibilityValue: subtitle, select: { model.selectBoxAgentSetup() }) {
             HStack(spacing: 12) {
                 AgentAvatar(name: "Box Agent", avatarImage: nil, avatarColor: nil, size: 36)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Box Agent").font(.body.weight(.medium)).lineLimit(1)
-                    Text(model.hasBoxKey ? "Connect a harness and model" : "Claim your cloud computer")
+                    Text(subtitle)
                         .font(.callout).foregroundStyle(.secondary).lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.horizontal, 10).padding(.vertical, 8)
-            .background(selected ? Theme.bubble.opacity(1.6) : Color.clear, in: RoundedRectangle(cornerRadius: 12))
-            .contentShape(RoundedRectangle(cornerRadius: 12))
+        } actions: {
+            EmptyView()
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
