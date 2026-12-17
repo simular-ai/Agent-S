@@ -340,6 +340,14 @@ struct GuestToolsTests {
         #expect(script.contains("Verified all ${verified} plan steps."))
     }
 
+    @Test func looksUpPlanTargetsInTheWindowTree() {
+        let script = GuestTools.uiScript
+        #expect(script.contains("AccessibilityTree.fromWindow"))
+        #expect(script.contains("tree.find(TraversalOrder.DepthFirst"))
+        #expect(!script.contains("planSnapshot"))
+        #expect(script.contains("The accessibility tree is not available for this window."))
+    }
+
     @Test func installsDesktopLauncherInTheScriptsOnlyRefresh() {
         let refresh = GuestTools.installScriptsCommand
         #expect(GuestTools.uiAction.contains(#"exec /usr/local/lib/sai/launch-desktop-app "$@""#))
