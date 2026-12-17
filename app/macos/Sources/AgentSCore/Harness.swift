@@ -162,6 +162,7 @@ public enum AgentInstructions {
         - \(run("ui click 12", "Click the window control")), \
         \(run("ui type 21 'hello' --enter", "Enter text into the window")), \
         \(run("ui key ctrl+l", "Press the keyboard shortcut"))
+        - \(run(#"ui plan '{"window":"<title from ui tree>","steps":[{"action":"click","target":{"role":"button","name":"Save"},"expect":{"role":"text","name":"Saved"}},{"action":"fill","target":{"role":"textbox","name":"Search"},"text":"hello"}]}'"#, "Run the checked screen steps"))   run 1-8 click or fill steps in one call. After each one it checks the expected result (for a click) or the typed value (for a fill) and stops before the next step when the check fails, so an unexpected dialog is not clicked through. Use the exact window title on the first line of ui tree, and exact roles and names. Keep secrets out of plans.
         - \(run("ui screenshot", "Capture the current screen"))   capture the screen; \(look) to see it.
         A native file picker, permission prompt, or system dialog can appear over Chromium without appearing in a web snapshot.
         Switch to ui tree when you expect a native dialog or a webpage stops responding after an action. If ui tree is empty or
