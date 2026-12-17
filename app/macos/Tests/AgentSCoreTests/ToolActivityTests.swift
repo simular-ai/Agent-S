@@ -18,6 +18,9 @@ struct ToolActivityTests {
     @Test func keepsKnownGuestActionsAndFileTitlesGeneric() {
         #expect(ToolActivity.title(tool: "Bash", summary: "web open 'https://example.com/private?a=1&b=2'") == "Open a webpage")
         #expect(ToolActivity.title(tool: "bash", summary: "/usr/local/bin/ui type 7 'private text'") == "Type in an app")
+        #expect(ToolActivity.title(tool: "bash",
+                                   summary: #"ui plan '{"window":"Example","steps":[{"action":"click","target":{"role":"button","name":"Save"},"expect":{"role":"text","name":"Saved"}}]}'"#)
+                == "Run checked screen steps")
         #expect(ToolActivity.title(tool: "Read", summary: "Read /private/test.txt") == "Read a file")
         #expect(ToolActivity.title(tool: "mcp__box__edit_file", summary: "private.txt") == "Edit a file")
         #expect(ToolActivity.title(tool: "Bash", summary: "cat > '/tmp/test file.txt'") == "Write a file")
