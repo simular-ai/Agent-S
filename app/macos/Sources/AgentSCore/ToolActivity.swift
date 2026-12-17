@@ -411,6 +411,7 @@ public enum ToolActivity {
                 case "click": return "Click an on-screen element"
                 case "type": return "Type in an app"
                 case "key": return "Press keys in an app"
+                case "plan": return "Run checked screen steps"
                 default: return nil
                 }
             }

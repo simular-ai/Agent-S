@@ -331,6 +331,15 @@ struct GuestToolsTests {
         #expect(GuestTools.installCommand.contains("sudo npm install -g --engine-strict @deepseek-ai/dsh@\(DeepSeekCommand.version)"))
     }
 
+    @Test func checksEachStepOfAPlanInOneCall() {
+        let script = GuestTools.uiScript
+        #expect(script.contains("ui plan '<json>'"))
+        #expect(script.contains("plan.steps.length < 1 || plan.steps.length > 8"))
+        #expect(script.contains("The expected result is already present before the click."))
+        #expect(script.contains("The expected result did not appear."))
+        #expect(script.contains("Verified all ${verified} plan steps."))
+    }
+
     @Test func installsDesktopLauncherInTheScriptsOnlyRefresh() {
         let refresh = GuestTools.installScriptsCommand
         #expect(GuestTools.uiAction.contains(#"exec /usr/local/lib/sai/launch-desktop-app "$@""#))
@@ -383,6 +392,7 @@ struct GuestToolsTests {
         #expect(GuestTools.uiAction.contains(#"AGENT_S_BROWSER_AGENT= AGENT_S_BROWSER_VISIBLE=1 exec web "$@""#))
         #expect(AgentInstructions.text(for: .codex).contains("web --visible --tab TAB_ID snapshot"))
         #expect(!AgentInstructions.baseText(for: .codex, sharedSandbox: false).contains("web --visible"))
+        #expect(AgentInstructions.text(for: .codex).contains("ui plan "))
     }
 
     @Test func webWaitsForTheBrowserWithoutKillingOrRestartingIt() {

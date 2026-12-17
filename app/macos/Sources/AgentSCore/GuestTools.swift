@@ -23,6 +23,7 @@ public enum GuestTools {
 #   ui tree [--all]                list the focused window's elements, each with [ref=N]
 #   ui click <ref>                 click an element
 #   ui type <ref> <text> [--enter] type into a text field (replacing its text)
+#   ui plan '<json>'               run 1-8 click or fill steps in one call, checking each result
 #   ui key <keys...>               press keys, e.g. ui key ctrl+l   ui key Return
 #   ui screenshot                  save a half-size screenshot and print its path
 #   ui release                     let another turn use the desktop
@@ -188,9 +189,11 @@ exit "$result"
 //   ui tree [--all]                 the focused window, one element per line with [ref=N]
 //   ui click <ref>                  press/select/toggle the element (pointer click as fallback)
 //   ui type <ref> <text> [--enter]  focus a text field, replace its text, optionally press Enter
+//   ui plan '<json>'                run 1-8 click/fill steps in one call, checking each result
 // Refs number the elements in tree order, so they stay valid until the window changes:
 // take a fresh `ui tree` after anything that changes the page.
-import { Machine, AccessibilitySnapshot } from '@simular-ai/simulang-js'
+import { Machine, AccessibilitySnapshot, ariaRoleToString } from '@simular-ai/simulang-js'
+import type { AccessibilityNode } from '@simular-ai/simulang-js'
 import { execFileSync } from 'node:child_process'
 
 const [command = 'tree', ...args] = process.argv.slice(2)
@@ -227,7 +230,172 @@ function ref(value: string | undefined): number {
   return n
 }
 
+// --- Checked plans -------------------------------------------------------------------------
+// One call runs up to eight clicks or text fills in the same window, checking the expected
+// result after each one and stopping before the next action when a check fails. The window is
+// first matched by title (and PID when given), then pinned by its X11 window ID for the plan.
+
+type Selector = { role: string; name: string; value?: string }
+type Step = { action: 'click'; target: Selector; expect: Selector }
+  | { action: 'fill'; target: Selector; text: string }
+type Plan = { window: string; pid?: number; steps: Step[] }
+
+const actionable = new Set(['button', 'link', 'textbox', 'searchbox', 'combobox', 'checkbox', 'radio',
+  'switch', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'slider', 'spinbutton'])
+
+function fields(value: unknown, required: string[], optional: string[] = []): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const keys = Object.keys(value)
+  return required.every((key) => keys.includes(key)) && keys.every((key) => required.includes(key) || optional.includes(key))
+}
+
+function selector(value: unknown, allowsValue = false): value is Selector {
+  return fields(value, ['role', 'name'], allowsValue ? ['value'] : [])
+    && typeof value.role === 'string' && /^[a-z][a-z0-9]*$/.test(value.role)
+    && typeof value.name === 'string' && value.name.trim().length > 0
+    && (value.value === undefined || typeof value.value === 'string')
+}
+
+function parsePlan(): Plan {
+  const usage = 'Expected one JSON plan with a window title, and 1-8 click or fill steps. Read the title from the first line of ui tree.'
+  if (args.length !== 1 || args[0].length > 16_384) throw new Error(usage)
+  let plan: unknown
+  try { plan = JSON.parse(args[0]) } catch { throw new Error(usage) }
+  if (!fields(plan, ['window', 'steps'], ['pid']) || typeof plan.window !== 'string' || !plan.window.trim()
+    || (plan.pid !== undefined && (typeof plan.pid !== 'number' || !Number.isSafeInteger(plan.pid) || plan.pid <= 0))
+    || !Array.isArray(plan.steps) || plan.steps.length < 1 || plan.steps.length > 8) throw new Error(usage)
+  for (const [index, step] of plan.steps.entries()) {
+    if (fields(step, ['action', 'target', 'expect']) && step.action === 'click'
+      && selector(step.target) && selector(step.expect, true) && actionable.has(step.target.role)) continue
+    if (fields(step, ['action', 'target', 'text']) && step.action === 'fill'
+      && selector(step.target) && ['textbox', 'searchbox', 'combobox'].includes(step.target.role)
+      && typeof step.text === 'string') continue
+    throw new Error(`Invalid action, target, or expectation in step ${index + 1}.`)
+  }
+  return plan as Plan
+}
+
+const clean = (text: string) => String(text || '').replace(/\s+/g, ' ').trim()
+
+function nodeMatches(node: AccessibilityNode, expected: Selector): boolean {
+  if (ariaRoleToString(node.role) !== expected.role) return false
+  const name = clean(node.name || node.description || '')
+  return name === clean(expected.name)
+}
+
+function matchingNodes(s: AccessibilitySnapshot, expected: Selector): number[] {
+  const found: number[] = []
+  for (let index = 0; index < s.len() && found.length < 2; index++) {
+    if (nodeMatches(s.node(index), expected)) found.push(index)
+  }
+  return found
+}
+
+function observed(s: AccessibilitySnapshot, expected: Selector): boolean {
+  const found = matchingNodes(s, expected)
+  if (found.length > 1) throw new Error('The expected control matches more than one element.')
+  return found.length === 1 && (expected.value === undefined || s.node(found[0]).value === expected.value)
+}
+
+function checkPlanWindow(plan: Plan, windowId?: number) {
+  const front = machine.focusedWindow()
+  const id = front?.id
+  if (!front || id == null) throw new Error('No identifiable window is focused.')
+  if (windowId !== undefined && id !== windowId) {
+    throw new Error('The focused window changed during the plan.')
+  }
+  if (clean(front.title) !== clean(plan.window)) {
+    throw new Error(`The focused window is "${clean(front.title)}", not "${clean(plan.window)}".`)
+  }
+  if (plan.pid !== undefined && front.pid !== plan.pid) {
+    throw new Error(`The focused window belongs to PID ${front.pid}, not ${plan.pid}.`)
+  }
+  return { front, id }
+}
+
+function planSnapshot(plan: Plan, windowId: number): AccessibilitySnapshot {
+  const { front } = checkPlanWindow(plan, windowId)
+  const s = AccessibilitySnapshot.fromWindow(front)
+  checkPlanWindow(plan, windowId)
+  return s
+}
+
+function fill(s: AccessibilitySnapshot, id: number, text: string) {
+  try {
+    s.setValue(id, text)
+  } catch {
+    pointerClick(s, id)
+    execFileSync('xdotool', ['key', 'ctrl+a'])
+    if (text === '') execFileSync('xdotool', ['key', 'BackSpace'])
+    else execFileSync('xdotool', ['type', '--delay', '20', '--', text])
+  }
+}
+
+async function runPlan(plan: Plan) {
+  let verified = 0
+  let windowId: number | undefined
+  // The snapshot that verified the previous step already shows the UI the next step starts
+  // from, so a plan needs one snapshot per action instead of two.
+  let current: AccessibilitySnapshot | undefined
+  for (const [index, step] of plan.steps.entries()) {
+    let attempted = false
+    try {
+      windowId ??= checkPlanWindow(plan).id
+      const s = current ?? planSnapshot(plan, windowId)
+      current = undefined
+      const found = matchingNodes(s, step.target)
+      const id = found[0]
+      const target = found.length === 1 ? s.node(id) : undefined
+      if (found.length !== 1 || !target || target.isEnabled !== true) {
+        throw new Error('The target must identify one enabled accessibility control.')
+      }
+      const expected = step.action === 'fill' ? { ...step.target, value: step.text } : step.expect
+      const already = observed(s, expected)
+      if (step.action === 'click' && already) {
+        throw new Error('The expected result is already present before the click.')
+      }
+      checkPlanWindow(plan, windowId)
+      if (!already) {
+        attempted = true
+        if (step.action === 'click') {
+          try { s.click(id) } catch { pointerClick(s, id) }
+        } else {
+          fill(s, id, step.text)
+        }
+        const deadline = performance.now() + 1500
+        while (true) {
+          const after = planSnapshot(plan, windowId)
+          if (observed(after, expected)) {
+            current = after
+            break
+          }
+          if (performance.now() >= deadline) throw new Error('The expected result did not appear.')
+          await new Promise((resolve) => setTimeout(resolve, 100))
+        }
+      }
+      verified++
+      console.log(`Step ${index + 1} verified.`)
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'Accessibility operation failed.'
+      const state = attempted ? 'This action may have taken effect.' : 'This action was not run.'
+      console.error(`Stopped at step ${index + 1}: ${detail} ${state} ${verified} of ${plan.steps.length} steps verified. Inspect the current UI before continuing.`)
+      process.exitCode = 1
+      return
+    }
+  }
+  console.log(`Verified all ${verified} plan steps.`)
+}
+
 switch (command) {
+  case 'plan': {
+    let plan: Plan
+    try { plan = parsePlan() } catch (error) {
+      console.error(error instanceof Error ? error.message : 'Invalid GUI plan.')
+      process.exit(2)
+    }
+    await runPlan(plan)
+    break
+  }
   case 'tree':
     console.log(tree(args.includes('+all')))
     break
@@ -255,7 +423,7 @@ switch (command) {
     break
   }
   default:
-    console.error(`Unknown command "${command}". Use: ui open <url> | ui launch <app> [args...] | ui tree | ui click <ref> | ui type <ref> <text> [--enter] | ui key <keys> | ui screenshot`)
+    console.error(`Unknown command "${command}". Use: ui open <url> | ui launch <app> [args...] | ui tree | ui click <ref> | ui type <ref> <text> [--enter] | ui key <keys> | ui screenshot | ui plan '<json>'`)
     process.exit(2)
 }
 """#
