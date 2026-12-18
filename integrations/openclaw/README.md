@@ -43,7 +43,7 @@ You need at least one API key for your chosen provider:
   export GEMINI_API_KEY="your-api-key-here"
   ```
 
-By default, the wrapper uses Anthropic's Claude Sonnet 4.5. You can modify `agent_s_wrapper.py` to use a different provider and model.
+By default, the wrapper uses Anthropic's Claude Sonnet 4.6 (set `AGENT_S_MODEL` to pick another Anthropic model). You can modify `agent_s_wrapper.py` to use a different provider and model.
 
 ### Grounding Model Configuration (Required)
 
@@ -54,6 +54,7 @@ Agent-S requires a grounding model for visual element detection. We recommend [U
 - **`AGENT_S_GROUNDING_WIDTH`** (Required): Output coordinate width (default: "1920")
 - **`AGENT_S_GROUNDING_HEIGHT`** (Required): Output coordinate height (default: "1080")
 - **`AGENT_S_GROUND_API_KEY`** (Optional): API key for grounding endpoint
+- **`AGENT_S_MODEL`** (Optional): Anthropic model for reasoning and planning (default: "claude-sonnet-4-6")
 
 Example configuration:
 ```bash
@@ -170,7 +171,7 @@ All configuration is done via environment variables (see Prerequisites section a
 
 ### Customizing the Provider and Model
 
-By default, the wrapper uses Anthropic's Claude Sonnet 4.5. To use a different provider or model, modify the `agent_s_wrapper.py` file:
+By default, the wrapper uses Anthropic's Claude Sonnet 4.6; set `AGENT_S_MODEL` to use another Anthropic model. To use a different provider, modify the `agent_s_wrapper.py` file:
 
 ```python
 # For OpenAI
