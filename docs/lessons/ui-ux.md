@@ -9,6 +9,7 @@ transcript, routing, saved state, and file issues.
 | User-visible problem | Expected behaviour | Regression check and current coverage |
 | --- | --- | --- |
 | The composer and scrolling became sluggish during parallel runs. | Decode native process output away from the UI thread. Batch text and progress publication and preserve event order when flushing before tools, approvals, and completion. Build the full activity transcript only when expanded. | [#454](https://github.com/simular-ai/Agent-S/pull/454), `AgentSessionStreamTests` checks publication count, text isolation, and flush order. For input latency, profile typing and scrolling in a long room with four active streams. Live input latency remains unmeasured. |
+| The composer stalled as multiple macOS group replies finished. | Prepare the run record and room snapshot off the main actor. Commit replies in completion order, refresh the snapshot after intervening edits, and route handoffs only after the save. | `TaskChatsTests.concurrentStreamedRepliesStayWithTheirRequestsInCompletionOrderAfterReload` exercises the harness callbacks and reloads the stored transcript. |
 | Streaming rows resized repeatedly and completed replies appeared above newer messages. | Keep collapsed activity to one line. Append each finished reply after existing messages, in completion order. Preserve the request it answers. | [#449](https://github.com/simular-ai/Agent-S/pull/449), `TaskChatLiveStatusTests` and `TaskChatsTests`. Stream two replies, send a newer message, finish the second run first, then reload. Assert one complete reply per run, in completion order, with its original request ID. |
 | One failed step made a completed Windows activity group look entirely failed. | Show a green check and a neutral failure count when the group has finished with at least one successful step. Keep the error status for groups with failures and no successful steps. | Run the native fixture in app/windows/scripts/smoke.ps1 with the CheckActivityStatus switch. It checks the rendered colors and visible failure counts for mixed and all-failed groups. |
 | A long transcript went blank or moved the user away from their reading position. | Restore legacy messages in stored order. Sending from history reveals the new message and live status. Streaming respects manual scrolling, and layout changes keep the viewport inside the document. | Run `app/macos/scripts/test.sh --filter TaskChatTranscriptScrollTests` locally for the native light and dark checks. GitHub Actions skips the intermittent offscreen send-and-stream test and still runs the clamping and gesture checks. `TaskChatTests.storedOrderBecomesAnExplicitOrderWithoutLosingAnything` covers legacy order. |
@@ -74,3 +75,22 @@ These scenarios describe the desired acceptance checks for a future fix.
    suite missed a bug. Reviewers should confirm the matching platform check passed for the head
    commit. Keep credentialed usage and production-computer checks separate from the deterministic
    PR suite.
+
+## 2026-12-17 — group reply completion stalled the macOS UI
+
+**Symptom.** A burst of completed replies interrupted typing and scrolling in long group chats.
+
+**Cause.** `TaskChats.complete` encoded each activity record and rewrote all saved rooms on the main
+actor before handing off the next request.
+
+**Cost.** A four-reply replay against 13.3 MB of synthetic history occupied the main thread for
+151–207 ms. JSON encoding accounted for most samples.
+
+**Rule.** Stage the files off the main actor and commit the atomic replacements in callback order.
+Check the room and routing revision before committing so an intervening edit survives. Dispatch
+dependent handoffs only after the transcript commit.
+
+**Check.** Run `app/macos/scripts/test.sh --no-parallel --filter TaskChatsTests`. The two-reply
+fixture checks that callbacks return before the save, a newer request survives, reply order and
+attribution survive reload, and existing activity and handoff tests still pass. In the four-reply
+replay, the callbacks returned in under 0.1 ms in total while the saves finished in the background.

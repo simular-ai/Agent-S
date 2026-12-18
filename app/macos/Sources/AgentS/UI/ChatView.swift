@@ -27,6 +27,7 @@ struct ChatView: View {
     @ScaledMetric(relativeTo: .callout) private var followUpRowHeight: CGFloat = 26
     @State private var followsLatest = true
     @State private var transcriptViewport: CGSize?
+    @State private var transcriptCache = ChatTranscriptCache()
     @State private var showsOpenRouterCatalog = false
     @State private var showsOpenRouterSettings = false
     @State private var showsCustomModelSettings = false
@@ -42,7 +43,7 @@ struct ChatView: View {
 
     private struct TranscriptRevision: Equatable {
         let agentID: UUID
-        let lastItem: ChatItem?
+        let lastItemID: String?
         let target: TranscriptAnchor?
     }
 
@@ -214,13 +215,9 @@ struct ChatView: View {
     }
 
     private var transcript: some View {
-        let transcript = ChatTranscript(agent.items)
+        let transcript = transcriptCache.read(agent)
         let rows = transcript.rows
         let editableEmailDraftID = transcript.editableEmailDraftID
-        let taskTranscript = IndividualTaskTranscript(agent)
-        let taskMessages = Dictionary(uniqueKeysWithValues: taskTranscript.messages.compactMap { message in
-            taskTranscript.sourceIDs[message.id].map { ($0, message) }
-        })
         let activityAtEnd: Bool
         if let last = rows.last, last.isCurrentTurn, case .activity = last.content {
             activityAtEnd = true
@@ -230,7 +227,7 @@ struct ChatView: View {
         let showsWorking = agent.isRunning && agent.pendingActionItems.isEmpty
         let showsWorkingRow = showsWorking && !activityAtEnd
         let target: TranscriptAnchor? = showsWorkingRow ? .working : rows.last.map { .row($0.id) }
-        let revision = TranscriptRevision(agentID: agent.id, lastItem: transcript.lastItem, target: target)
+        let revision = TranscriptRevision(agentID: agent.id, lastItemID: transcript.lastItem?.id, target: target)
         return ScrollViewReader { proxy in
             ScrollView {
                 VStack(spacing: 0) {
@@ -240,13 +237,18 @@ struct ChatView: View {
                             ChatTranscriptRow(row: row, isRunning: agent.isRunning,
                                               showsWorking: showsWorking && activityAtEnd && row.id == rows.last?.id,
                                               onHandoffDecision: agent.decideHandoff,
-                                              isEmailDraftEditable: row.id == editableEmailDraftID)
+                                              isEmailDraftEditable: row.id == editableEmailDraftID,
+                                              preparesMarkdownInBackground: row.id == transcript.lastItem?.id)
                                 .contextMenu {
-                                    if let message = taskMessages[row.id] {
+                                    if let message = IndividualTaskTranscript(agent, endingAt: row.id).messages.last {
                                         ChatTaskMessageMenu(index: agent.individualTaskIndex, message: message,
                                             moveToTask: agent.moveIndividualMessage,
                                             createTask: { newTask = message }, openTask: openTask)
                                     }
+                                }
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
+                                    guard row.id == rows.last?.id, followsLatest else { return }
+                                    scrollToLatest(proxy, target: target)
                                 }
                                 .id(TranscriptAnchor.row(row.id))
                         }
@@ -276,7 +278,7 @@ struct ChatView: View {
             }
             .overlay(alignment: .bottom) {
                 Group {
-                    if !followsLatest, revision.lastItem != nil {
+                    if !followsLatest, revision.lastItemID != nil {
                         CircleButton(systemImage: "arrow.down", help: "Jump to latest message") {
                             followsLatest = true
                             withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.88)) {
@@ -301,9 +303,8 @@ struct ChatView: View {
                 }
             }
             .task(id: revision) {
-                // Text can stream into the last item without changing the number of rows.
                 await Task.yield()
-                guard !Task.isCancelled, followsLatest, revision.lastItem != nil else { return }
+                guard !Task.isCancelled, followsLatest, revision.lastItemID != nil else { return }
                 scrollToLatest(proxy, target: target)
             }
         }
@@ -1663,6 +1664,8 @@ struct ChatRow: View {
     var neutralUserMessages = false
     var isEmailDraftEditable = false
 
+    var preparesMarkdownInBackground = false
+
     var body: some View {
         switch item.kind {
         case .user:
@@ -1687,7 +1690,8 @@ struct ChatRow: View {
         case .agent:
             VStack(alignment: .leading, spacing: 4) {
                 handoffAttribution
-                ChatReplyContent(text: item.text, messageID: item.id, isEmailDraftEditable: isEmailDraftEditable)
+                ChatReplyContent(text: item.text, messageID: item.id, isEmailDraftEditable: isEmailDraftEditable,
+                                 preparesMarkdownInBackground: preparesMarkdownInBackground)
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 4)

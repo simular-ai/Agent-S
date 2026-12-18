@@ -42,6 +42,37 @@ struct AgentSessionStreamTests {
         #expect(session.items.map(\.text) == ["First", "Run tests", "Second"])
     }
 
+    @Test func cachedTranscriptTracksTextDeltasAndStructuralChanges() {
+        let session = makeSession(name: "Agent")
+        let cache = ChatTranscriptCache()
+        session.receiveStreamEvent(.textSnapshot(id: "first", text: "First"))
+        let revision = session.transcriptRevision
+        #expect(cache.read(session).lastItem?.text == "First")
+
+        session.receiveStreamEvent(.textDelta(id: "first", text: " reply"))
+        session.receiveStreamEvent(.usage(input: 1, output: 1))
+        #expect(session.transcriptRevision == revision)
+        #expect(cache.read(session).lastItem?.text == "First reply")
+
+        session.receiveStreamEvent(.textSnapshot(id: "first", text: " "))
+        #expect(cache.read(session).rows.isEmpty)
+        session.receiveStreamEvent(.textDelta(id: "first", text: "Visible"))
+        session.receiveStreamEvent(.toolCall(id: "tool", name: "test", summary: "Run tests"))
+        #expect(cache.read(session).rows.count == 2)
+    }
+
+    @Test func collapsedGroupStateOnlyPublishesVisibleChanges() {
+        let session = makeSession(name: "Agent")
+        var statuses: [String] = []
+        let observation = TaskChatLiveState.updates(for: session).sink { statuses.append($0.status) }
+        defer { observation.cancel() }
+        let line = String(repeating: "a", count: TaskChatLiveStatus.limit + 1)
+        session.receiveStreamEvent(.textSnapshot(id: "reply", text: line))
+        session.receiveStreamEvent(.textSnapshot(id: "reply", text: line + " more"))
+        session.receiveStreamEvent(.toolCall(id: "tool", name: "test", summary: "Run tests"))
+        #expect(statuses.count == 3)
+    }
+
     @Test func saiProgressFlushesBeforeApprovalAndCompletion() {
         let session = makeSession(name: "Agent")
         session.receiveSaiEvent(["type": "tool-input-start", "toolCallId": "step", "toolName": "test"])

@@ -267,7 +267,8 @@ private final class CodexConnection {
     private let hidesProtocolErrors: Bool
     private let input = Pipe()
     private let output = Pipe()
-    private let lineContinuation: AsyncStream<String>.Continuation
+    private let messageContinuation: AsyncStream<[String: Any]>.Continuation
+    private let writer = DispatchQueue(label: "AgentS.CodexConnection.write", qos: .userInitiated)
     private let eventContinuation: AsyncStream<[String: Any]>.Continuation
     private var events: AsyncStream<[String: Any]>.Iterator
     private var pending: [Int: CheckedContinuation<[String: Any], Error>] = [:]
@@ -329,22 +330,26 @@ private final class CodexConnection {
     init(process: Process, hidesProtocolErrors: Bool = false) throws {
         self.process = process
         self.hidesProtocolErrors = hidesProtocolErrors
-        let lines = AsyncStream<String>.makeStream()
+        let decoded = AsyncStream<[String: Any]>.makeStream()
         let messages = AsyncStream<[String: Any]>.makeStream()
-        lineContinuation = lines.continuation
+        messageContinuation = decoded.continuation
         eventContinuation = messages.continuation
         events = messages.stream.makeAsyncIterator()
         // A server that exits during a write should report EPIPE rather than terminate Agent S.
         guard fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
             throw CodexFailure("Couldn’t open the Codex connection.")
         }
-        let reader = LineReader { line in lines.continuation.yield(line) }
+        let reader = LineReader { line in
+            if let message = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] {
+                decoded.continuation.yield(message)
+            }
+        }
         output.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
             if data.isEmpty {
                 handle.readabilityHandler = nil
                 reader.flush()
-                lines.continuation.finish()
+                decoded.continuation.finish()
             } else {
                 reader.feed(data)
             }
@@ -358,7 +363,7 @@ private final class CodexConnection {
         }
         // Keep receiving replies while the turn is waiting for a tool or a Mac approval.
         Task { @MainActor [weak self] in
-            for await line in lines.stream { self?.receive(line) }
+            for await message in decoded.stream { self?.receive(message) }
             self?.close()
         }
     }
@@ -366,8 +371,9 @@ private final class CodexConnection {
     deinit {
         guard !closed else { return }
         output.fileHandleForReading.readabilityHandler = nil
-        try? input.fileHandleForWriting.close()
         if process.isRunning { process.terminate() }
+        let handle = input.fileHandleForWriting
+        writer.async { try? handle.close() }
         if tracksFilesystemGrants {
             let id = id
             Task { @MainActor in CodexFilesystemAccess.shared.expire(connectionID: id) }
@@ -389,7 +395,7 @@ private final class CodexConnection {
                 throw CodexFailure("Update Codex to 0.172.0 or later to use filesystem access on this Mac.")
             }
         }
-        try write(["method": "initialized"])
+        try await write(["method": "initialized"])
     }
 
     func request(_ method: String, _ params: [String: Any], timeout duration: Duration = .seconds(20)) async throws -> [String: Any] {
@@ -403,8 +409,11 @@ private final class CodexConnection {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { reply in
                 pending[id] = reply
-                do { try write(["id": id, "method": method, "params": params]) }
-                catch { resolve(id, with: .failure(error)) }
+                enqueueWrite(["id": id, "method": method, "params": params]) { [weak self] result in
+                    if case let .failure(error) = result {
+                        Task { @MainActor in self?.resolve(id, with: .failure(error)) }
+                    }
+                }
             }
         } onCancel: {
             Task { @MainActor [weak self] in self?.resolve(id, with: .failure(CancellationError())) }
@@ -423,8 +432,8 @@ private final class CodexConnection {
         return message
     }
 
-    private func receive(_ line: String) {
-        guard !closed, let message = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { return }
+    private func receive(_ message: [String: Any]) {
+        guard !closed else { return }
         if message["method"] != nil {
             eventContinuation.yield(message)
         } else if let id = message["id"] as? Int {
@@ -445,27 +454,44 @@ private final class CodexConnection {
         pending.removeValue(forKey: id)?.resume(with: result)
     }
 
-    func write(_ message: [String: Any]) throws {
+    func write(_ message: [String: Any]) async throws {
         try Task.checkCancellation()
-        guard !closed else { throw CancellationError() }
-        var data = try JSONSerialization.data(withJSONObject: message)
-        data.append(0x0A)
-        try input.fileHandleForWriting.write(contentsOf: data)
+        try await withCheckedThrowingContinuation { reply in
+            enqueueWrite(message) { reply.resume(with: $0) }
+        }
+    }
+
+    private func enqueueWrite(_ message: [String: Any],
+                              completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
+        guard !closed, !Task.isCancelled else {
+            completion(.failure(CancellationError()))
+            return
+        }
+        let handle = input.fileHandleForWriting
+        // Dispatch here, before any suspension, so replies and requests retain submission order.
+        writer.async {
+            completion(Result {
+                var data = try JSONSerialization.data(withJSONObject: message)
+                data.append(0x0A)
+                try handle.write(contentsOf: data)
+            })
+        }
     }
 
     func close(pendingError: Error = CodexFailure("The Codex connection closed before it finished.")) {
         guard !closed else { return }
         closed = true
         output.fileHandleForReading.readabilityHandler = nil
-        lineContinuation.finish()
+        messageContinuation.finish()
         eventContinuation.finish()
         let waiting = pending.values
         pending.removeAll()
         for reply in waiting {
             reply.resume(throwing: pendingError)
         }
-        try? input.fileHandleForWriting.close()
         if process.isRunning { process.terminate() }
+        let handle = input.fileHandleForWriting
+        writer.async { try? handle.close() }
         if tracksFilesystemGrants { CodexFilesystemAccess.shared.expire(connectionID: id) }
     }
 
@@ -800,7 +826,7 @@ final class CodexAccountTurn {
                 if method == "item/tool/call", params["threadId"] as? String == thread.id, params["turnId"] as? String == turnID {
                     let result = await handleTool(params, target: target, onEvent: onEvent)
                     try checkRunning()
-                    try connection.write(["id": requestID, "result": result])
+                    try await connection.write(["id": requestID, "result": result])
                 } else if method == "item/permissions/requestApproval" {
                     guard let id = ApprovalRequestID(requestID), workspaceApprovals.insert(id).inserted else { continue }
                     let request = CodexFilesystemRequest(params)
@@ -808,7 +834,7 @@ final class CodexAccountTurn {
                                                               workspace: workspace, filesystemAccess: filesystemAccess)
                     try checkRunning()
                     let result = request?.response(scope: scope) ?? ["permissions": [:], "scope": "turn"]
-                    try connection.write(["id": requestID, "result": result])
+                    try await connection.write(["id": requestID, "result": result])
                     if let scope, let request, let filesystemAccess {
                         connection.tracksFilesystemGrants = true
                         if scope == .session { hasSessionGrants = true }
@@ -826,9 +852,9 @@ final class CodexAccountTurn {
                         approved = workspace.commandApproval(params) == prompt
                     }
                     try checkRunning()
-                    try connection.write(["id": requestID, "result": ["decision": approved ? "accept" : "decline"]])
+                    try await connection.write(["id": requestID, "result": ["decision": approved ? "accept" : "decline"]])
                 } else {
-                    try connection.write(["id": requestID, "error": ["code": -32601, "message": "Agent S does not allow this request."]])
+                    try await connection.write(["id": requestID, "error": ["code": -32601, "message": "Agent S does not allow this request."]])
                 }
                 continue
             }

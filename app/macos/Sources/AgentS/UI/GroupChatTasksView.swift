@@ -467,19 +467,13 @@ struct ChatTaskWorker: Identifiable {
 }
 
 private struct ChatTaskWorkerRow: View {
-    private let worker: ChatTaskWorker
-    @ObservedObject private var session: AgentSession
-
-    init(worker: ChatTaskWorker) {
-        self.worker = worker
-        session = worker.session
-    }
+    let worker: ChatTaskWorker
+    @State private var status = String(localized: "Thinking…")
 
     var body: some View {
-        let status = TaskChatLiveStatus.status(for: session, needsApproval: !session.pendingActionItems.isEmpty)
         let identification = worker.name == worker.label ? worker.name : "\(worker.name) (\(worker.label))"
         HStack(spacing: 5) {
-            AgentAvatar(config: session.config, size: 16)
+            AgentAvatar(config: worker.session.config, size: 16)
                 .accessibilityHidden(true)
             SwiftUI.Text(verbatim: worker.label)
                 .fontWeight(.medium)
@@ -491,6 +485,9 @@ private struct ChatTaskWorkerRow: View {
         .lineLimit(1)
         .help("\(identification)\n\(status)")
         .accessibilityElement(children: .combine)
+        .onReceive(TaskChatLiveState.updates(for: worker.session)) { state in
+            if status != state.status { status = state.status }
+        }
     }
 }
 

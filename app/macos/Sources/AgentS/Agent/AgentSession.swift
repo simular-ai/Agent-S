@@ -236,7 +236,13 @@ final class AgentSession: ObservableObject, Identifiable {
             onChange?()
         }
     }
-    @Published private(set) var items: [ChatItem] = []
+    @Published private(set) var items: [ChatItem] = [] {
+        didSet {
+            if !updatingLastReply { transcriptRevision &+= 1 }
+        }
+    }
+    private(set) var transcriptRevision = 0
+    private var updatingLastReply = false
     @Published private(set) var individualTaskIndex = GroupChatTaskIndex()
     /// How many saved task titles this chat had recovered from their own requests on load.
     private(set) var retitledLegacyTasks = 0
@@ -2390,7 +2396,10 @@ final class AgentSession: ObservableObject, Identifiable {
         let id = "\(turn)/text/\(id)"
         if let index = items.lastIndex(where: { $0.id == id }) {
             if append {
-                if !text.isEmpty { items[index].text += text }
+                guard !text.isEmpty else { return }
+                updatingLastReply = index == items.count - 1 && !items[index].isBlankAssistantMessage
+                defer { updatingLastReply = false }
+                items[index].text += text
             } else if text.isEmpty {
                 items.remove(at: index)
             } else if items[index].text != text {

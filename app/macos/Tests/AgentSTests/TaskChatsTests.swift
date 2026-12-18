@@ -39,7 +39,7 @@ struct TaskChatsTests {
         #expect(!room.includesAgent(UUID(), on: .thisMac))
     }
 
-    @Test func taskCardsTrackOnlyLiveRunsForTheirRequests() throws {
+    @Test func taskCardsTrackOnlyLiveRunsForTheirRequests() async throws {
         let roomID = UUID()
         let peer = AgentConfig(name: "Peer agent", privacy: .thisMac, harness: .deepSeek,
                                provider: .ollama, ollamaModel: "", openRouterModel: "")
@@ -64,6 +64,7 @@ struct TaskChatsTests {
 
         let finished = try #require(runs.first { $0.member.id == agent.id }?.session)
         finished.onTurnEnded?(finished, true)
+        await chats.completionTask?.value
         let updated = try #require(chats.rooms.first)
         #expect(chats.activeTaskRuns(task, in: updated).map(\.member.handle) == ["peer-agent"])
         #expect(chats.activeTaskRuns(otherTask, in: updated).isEmpty)
@@ -160,7 +161,7 @@ struct TaskChatsTests {
         #expect(TaskChats(files: files).rooms.isEmpty)
     }
 
-    @Test func completedActivityIsSharedWithAnotherMemberAfterReloadAndDeletedWithTheRoom() throws {
+    @Test func completedActivityIsSharedWithAnotherMemberAfterReloadAndDeletedWithTheRoom() async throws {
         let roomID = UUID()
         let otherRoomID = UUID()
         let peer = AgentConfig(name: "Peer agent", privacy: .thisMac, harness: .codex,
@@ -178,6 +179,7 @@ struct TaskChatsTests {
         let session = try #require(running)
         session.noticeFromApp("private tool output")
         session.onTurnEnded?(session, true)
+        await chats.completionTask?.value
 
         let reloaded = TaskChats(files: files)
         let room = try #require(reloaded.rooms.first { $0.id == roomID })
@@ -266,7 +268,7 @@ struct TaskChatsTests {
         #expect(chats.replyQueue(in: id, excluding: []).count == 0)
     }
 
-    @Test func aMemberThatStopsHandsTheRequestToAnotherMember() throws {
+    @Test func aMemberThatStopsHandsTheRequestToAnotherMember() async throws {
         let id = UUID()
         // A different harness, so the group does not repeat the stop on the same setup.
         let peer = AgentConfig(name: "Peer agent", privacy: .thisMac, harness: .deepSeek,
@@ -286,6 +288,7 @@ struct TaskChatsTests {
 
         session.noticeFromApp("Codex stopped: workspace routing discovery timed out")
         session.onTurnEnded?(session, false)
+        await chats.completionTask?.value
 
         // The stop is on the record and the same request waits for another member.
         #expect(chats.rooms.first?.messages.contains { $0.text.contains("couldn’t finish") } == true)
@@ -308,7 +311,7 @@ struct TaskChatsTests {
         #expect(prompt.contains("workspace routing discovery timed out"))
     }
 
-    @Test func aMemberTheUserAddressedKeepsItsOwnStop() throws {
+    @Test func aMemberTheUserAddressedKeepsItsOwnStop() async throws {
         let id = UUID()
         let peer = AgentConfig(name: "Peer agent", privacy: .thisMac, harness: .deepSeek,
                                provider: .ollama, ollamaModel: "", openRouterModel: "")
@@ -324,12 +327,13 @@ struct TaskChatsTests {
         let session = try #require(running)
         session.noticeFromApp("Codex stopped: workspace routing discovery timed out")
         session.onTurnEnded?(session, false)
+        await chats.completionTask?.value
 
         #expect(chats.replyQueue(in: id, excluding: []).count == 0)
         #expect(chats.rooms.first?.messages.contains { $0.text.contains("is taking over") } == false)
     }
 
-    @Test func aFailureTheUserHasToClearDoesNotMoveTheRequest() throws {
+    @Test func aFailureTheUserHasToClearDoesNotMoveTheRequest() async throws {
         let id = UUID()
         let peer = AgentConfig(name: "Peer agent", privacy: .thisMac, harness: .deepSeek,
                                provider: .ollama, ollamaModel: "", openRouterModel: "")
@@ -346,12 +350,13 @@ struct TaskChatsTests {
         // The user has to send the request again, so another member would only repeat the stop.
         session.noticeFromApp("The model route changed. Send the files again to use the new route.")
         session.onTurnEnded?(session, false)
+        await chats.completionTask?.value
 
         #expect(chats.replyQueue(in: id, excluding: []).count == 0)
         #expect(chats.rooms.first?.messages.contains { $0.text.contains("is taking over") } == false)
     }
 
-    @Test func aRunThatEndsLandsUnderRequestsThatArrivedWhileItRan() throws {
+    @Test func aRunThatEndsLandsUnderRequestsThatArrivedWhileItRan() async throws {
         let id = UUID()
         let files = try makeFixture([id])
         defer { try? FileManager.default.removeItem(at: files.root) }
@@ -368,6 +373,7 @@ struct TaskChatsTests {
 
         session.noticeFromApp("Codex stopped: workspace routing discovery timed out")
         session.onTurnEnded?(session, false)
+        await chats.completionTask?.value
 
         // The end of the run is written under the request that arrived while it was working, so the
         // reader is never pulled up to a line that appeared above the one they were watching.
@@ -376,7 +382,7 @@ struct TaskChatsTests {
         #expect(messages.dropLast().last?.text == "Review the follow-up")
     }
 
-    @Test func concurrentStreamedRepliesStayWithTheirRequestsInCompletionOrderAfterReload() throws {
+    @Test func concurrentStreamedRepliesStayWithTheirRequestsInCompletionOrderAfterReload() async throws {
         let id = UUID()
         let peer = AgentConfig(name: "Peer agent", privacy: .thisMac, harness: .codex,
                                provider: .codexAccount, ollamaModel: "", openRouterModel: "")
@@ -416,6 +422,11 @@ struct TaskChatsTests {
         first.receiveStreamEvent(.finished(result: nil, isError: false, costUSD: nil))
         let finishFirst = try #require(first.onTurnEnded)
         finishFirst(first, true)
+        // A native input callback can run while completions are pending. Its save must survive
+        // either completion, and the reply order still follows the harness callbacks.
+        #expect(TaskChats(files: files).rooms.first?.messages.filter { $0.agentAuthorID != nil }.isEmpty == true)
+        try #require(chats.send("Another request during completion", to: id))
+        await chats.completionTask?.value
 
         let restored = TaskChats(files: files)
         let room = try #require(restored.rooms.first)
@@ -423,35 +434,38 @@ struct TaskChatsTests {
         let messages = room.messages.filter { $0.author == .user || $0.agentAuthorID != nil }
             .sorted { $0.orderInTranscript < $1.orderInTranscript }
         #expect(messages.map(\.text) ==
-                [firstRequest.text, secondRequest.text, "A newer request", "Second answer", "First answer"])
+                [firstRequest.text, secondRequest.text, "A newer request", "Another request during completion",
+                 "Second answer", "First answer"])
         let replies = messages.filter { $0.agentAuthorID != nil }
         #expect(replies.map(\.agentAuthorID) == [peer.id, agent.id])
         #expect(replies.map(\.originalUserMessageID) == [secondRequest.id, firstRequest.id])
     }
 
-    @Test func trajectoryRetentionRemovesOldFilesWithoutRemovingMessages() throws {
+    @Test func trajectoryRetentionRemovesOldFilesWithoutRemovingMessages() async throws {
         let id = UUID()
-        try withRooms([id]) { chats, files in
-            let agentSession = AgentSession(config: agent)
-            let count = TaskChatRunRecord.retainedRuns + 1
-            for index in 0..<count {
-                try #require(chats.send("Review request \(index)", to: id))
-                var running: AgentSession?
-                chats.advance(agents: [agentSession]) { _, session, _ in
-                    running = session
-                    return .started
-                }
-                let session = try #require(running)
-                session.noticeFromApp("Run activity")
-                session.onTurnEnded?(session, true)
+        let files = try makeFixture([id])
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+        let agentSession = AgentSession(config: agent)
+        let count = TaskChatRunRecord.retainedRuns + 1
+        for index in 0..<count {
+            try #require(chats.send("Review request \(index)", to: id))
+            var running: AgentSession?
+            chats.advance(agents: [agentSession]) { _, session, _ in
+                running = session
+                return .started
             }
-            let messages = try #require(TaskChats(files: files).rooms.first?.messages)
-            let notices = messages.filter { $0.author == .notice }
-            #expect(notices.count == count)
-            let folder = files.root.appendingPathComponent("task-chat-runs").appendingPathComponent(id.uuidString)
-            let storedNames = try FileManager.default.contentsOfDirectory(atPath: folder.path)
-            #expect(Set(storedNames) == Set(notices.dropFirst().map { $0.id.uuidString + ".json" }))
+            let session = try #require(running)
+            session.noticeFromApp("Run activity")
+            session.onTurnEnded?(session, true)
+            await chats.completionTask?.value
         }
+        let messages = try #require(TaskChats(files: files).rooms.first?.messages)
+        let notices = messages.filter { $0.author == .notice }
+        #expect(notices.count == count)
+        let folder = files.root.appendingPathComponent("task-chat-runs").appendingPathComponent(id.uuidString)
+        let storedNames = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        #expect(Set(storedNames) == Set(notices.dropFirst().map { $0.id.uuidString + ".json" }))
     }
 
     @Test func trajectoryCapturesBoundedActivityWithoutRawToolContent() throws {
@@ -475,7 +489,7 @@ struct TaskChatsTests {
         #expect(!String(decoding: encoded, as: UTF8.self).contains(secret))
     }
 
-    @Test func aFailedRunCoolsDownTheSetupThatRanAndThePanelCanReadIt() throws {
+    @Test func aFailedRunCoolsDownTheSetupThatRanAndThePanelCanReadIt() async throws {
         let id = UUID()
         let peer = AgentConfig(name: "Peer agent", privacy: .thisMac, harness: .deepSeek,
                                provider: .ollama, ollamaModel: "", openRouterModel: "")
@@ -491,6 +505,7 @@ struct TaskChatsTests {
         let session = try #require(running)
         session.noticeFromApp("Codex stopped: workspace routing discovery timed out")
         session.onTurnEnded?(session, false)
+        await chats.completionTask?.value
 
         // The record keeps what the stop was and where it happened, so health is not a guess.
         let folder = files.root.appendingPathComponent("task-chat-runs").appendingPathComponent(id.uuidString)
@@ -782,7 +797,7 @@ struct TaskChatsTests {
         #expect(secondPaths.count == 1)
     }
 
-    @Test func aSaiFollowUpGetsTheRoomsFiles() throws {
+    @Test func aSaiFollowUpGetsTheRoomsFiles() async throws {
         let roomID = UUID()
         let sai = AgentConfig(name: "Sai agent", privacy: .remote, harness: .sai,
                               provider: .openRouter, ollamaModel: "", openRouterModel: "")
@@ -803,6 +818,7 @@ struct TaskChatsTests {
         }
         let running = try #require(first)
         running.onTurnEnded?(running, true)
+        await chats.completionTask?.value
 
         try #require(chats.send("@sai-agent Now run it", to: roomID))
         chats.advance(agents: [AgentSession(config: sai)]) { _, _, attachments in
@@ -812,7 +828,7 @@ struct TaskChatsTests {
         #expect(uploads == 2)
     }
 
-    @Test func theKeepListUsesTheStagedFolderNotTheUploadId() throws {
+    @Test func theKeepListUsesTheStagedFolderNotTheUploadId() async throws {
         let roomID = UUID()
         let guest = AgentConfig(name: "Guest agent", privacy: .localVM, harness: .deepSeek,
                                 provider: .openRouter, ollamaModel: "", openRouterModel: "")
@@ -836,6 +852,7 @@ struct TaskChatsTests {
         session.restoreConversationAttachments(
             ["/home/sai/work/agent-s-attachments/\(batch.uuidString)/0/notes.txt"], isLocal: false, batchIDs: [batch])
         session.onTurnEnded?(session, true)
+        await chats.completionTask?.value
 
         // The folder staging created is what the sweep must keep; the Mac upload id names another one.
         #expect(chats.attachmentBatchesInUse.contains(batch))
@@ -956,7 +973,7 @@ struct TaskChatsTests {
         #expect(try String(contentsOfFile: try #require(reused.files.first?.path), encoding: .utf8) == "Notes")
     }
 
-    @Test func aRememberedCopyKeepsTheRoomsFilesAvailableForRestaging() throws {
+    @Test func aRememberedCopyKeepsTheRoomsFilesAvailableForRestaging() async throws {
         let roomID = UUID()
         let guest = AgentConfig(name: "Guest agent", privacy: .localVM, harness: .deepSeek,
                                 provider: .openRouter, ollamaModel: "", openRouterModel: "")
@@ -977,6 +994,7 @@ struct TaskChatsTests {
         let first = try #require(running)
         first.onStagedAttachments?([path], false, [batch])
         first.onTurnEnded?(first, true)
+        await chats.completionTask?.value
 
         try #require(chats.send("@guest-agent Now run it", to: roomID))
         var followUp: AgentSession?
@@ -1030,7 +1048,7 @@ struct TaskChatsTests {
         #expect(waiting.conversationAttachmentPaths == [path])
     }
 
-    @Test func aFollowUpStillWorksAfterTheTurnEndsThroughItsOwnCallback() throws {
+    @Test func aFollowUpStillWorksAfterTheTurnEndsThroughItsOwnCallback() async throws {
         let roomID = UUID()
         let files = try makeFixture([roomID])
         defer { try? FileManager.default.removeItem(at: files.root) }
@@ -1052,6 +1070,7 @@ struct TaskChatsTests {
         // rather than a launch closure that never finishes.
         let running = try #require(session)
         running.onTurnEnded?(running, true)
+        await chats?.completionTask?.value
         #expect(FileManager.default.fileExists(atPath: path))
 
         chats = nil

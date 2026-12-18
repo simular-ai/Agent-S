@@ -268,7 +268,7 @@ final class TaskChatDraft {
 /// Owns task transcripts and dispatches work using fresh, separate agent sessions.
 @MainActor
 final class TaskChats: ObservableObject {
-    @Published private(set) var rooms: [TaskChatRoom] = []
+    @Published private(set) var rooms: [TaskChatRoom] = [] { didSet { completionRevision &+= 1 } }
     @Published private(set) var selectedID: UUID?
     private var drafts: [UUID: TaskChatDraft] = [:]
     @Published private var running: [RunningRequest] = []
@@ -361,8 +361,12 @@ final class TaskChats: ObservableObject {
     private var normalizedTranscript = false
     /// How many saved task titles were recovered from their own requests on this launch.
     private var retitledLegacyTasks = 0
-    @Published private var queue: [Request] = []
-    private var rounds: [UUID: Round] = [:]
+    @Published private var queue: [Request] = [] { didSet { completionRevision &+= 1 } }
+    private var rounds: [UUID: Round] = [:] { didSet { completionRevision &+= 1 } }
+    private var completionRevision = 0
+    private var isStoppingAll = false
+    private var pendingCompletions: [UUID: Request] = [:]
+    private(set) var completionTask: Task<Void, Never>?
     @Published private var responderSelections: [UUID: ResponderSelection] = [:]
     private var nextCloneNumber: [UUID: Int] = [:]
     private var transcriptOrder = 0
@@ -1168,7 +1172,7 @@ final class TaskChats: ObservableObject {
         return current.run
     }
 
-    var hasActiveRuns: Bool { !running.isEmpty || !responderSelections.isEmpty }
+    var hasActiveRuns: Bool { !running.isEmpty || !responderSelections.isEmpty || !pendingCompletions.isEmpty }
 
     var activeRunSessions: AnyPublisher<[AgentSession], Never> {
         $running.map { $0.map(\.run.session) }.eraseToAnyPublisher()
@@ -1215,6 +1219,8 @@ final class TaskChats: ObservableObject {
     }
 
     func stopAll() {
+        isStoppingAll = true
+        completionRevision &+= 1
         cancelQueued { _ in true }
         waitingReasons.removeAll()
         for current in running { stopRun(current.run.session) }
@@ -1297,7 +1303,11 @@ final class TaskChats: ObservableObject {
     }
 
     func advance(agents: [AgentSession], launch: (String, AgentSession, ChatAttachments?) -> TaskChatLaunchResult) {
-        var waiting: [UUID: String] = [:]
+        guard !isStoppingAll else { return }
+        // A saved reply can redirect an already queued request. Wait for its commit before
+        // choosing the next recipient so that request cannot start with an obsolete prompt.
+        let savingRooms = Set(pendingCompletions.values.map(\.taskID))
+        var waiting = waitingReasons.filter { savingRooms.contains($0.key) }
         var blockedRooms = Set<UUID>()
         var choosingResponders = Set<UUID>()
         var waitingMembers: [UUID: Set<UUID>] = [:]
@@ -1305,7 +1315,7 @@ final class TaskChats: ObservableObject {
         var pending = Array(queue.reversed())
         while let queued = pending.popLast() {
             var request = queued
-            if request.steering != nil { continue }
+            if request.steering != nil || savingRooms.contains(request.taskID) { continue }
             guard let room = rooms.first(where: { $0.id == request.taskID }) else {
                 skip(request, note: "This group is no longer available.")
                 continue
@@ -1614,7 +1624,25 @@ final class TaskChats: ObservableObject {
         // A turn that ends without staging still has to free its reservation, or the next reply on
         // that computer waits for a transfer that is never coming.
         releaseStaging(ownedBy: request.id)
-        if let index = rooms.firstIndex(where: { $0.id == request.taskID }) {
+        pendingCompletions[request.id] = request
+        let previous = completionTask
+        completionTask = Task { [weak self] in
+            await previous?.value
+            guard let self else { return }
+            await self.saveCompletion(current, session: session, success: success, canceled: canceled)
+            self.pendingCompletions.removeValue(forKey: request.id)
+            self.closeRoundIfFinished(request.rootID)
+            if self.pendingCompletions.isEmpty { self.completionTask = nil }
+            self.advance()
+        }
+    }
+
+    private func saveCompletion(_ current: RunningRequest, session: AgentSession,
+                                success: Bool, canceled: Bool) async {
+        let request = current.request
+        let active = current.run
+        while let index = rooms.firstIndex(where: { $0.id == request.taskID }) {
+            let revision = completionRevision
             var updated = rooms
             updated[index].unfinishedRuns = max(0, updated[index].unfinishedRuns - 1)
             // The staging callback already recorded this copy. Recording again with the turn's final
@@ -1654,7 +1682,9 @@ final class TaskChats: ObservableObject {
                         requestMessageID: request.rootID)
                 }
                 updated[index].messages.insertInTranscript(message)
-                if !persist(updated, recording: record(for: message), in: index) { rooms = updated }
+                let result = await persistCompletion(updated, recording: record(for: message), in: index, revision: revision)
+                if result == .retry { continue }
+                if result == .failed { rooms = updated }
             } else if success, let text = session.taskReply {
                 let reply = makeMessage(author: author,
                     text: text, originalUserMessageID: active.originalUserMessageID,
@@ -1664,7 +1694,7 @@ final class TaskChats: ObservableObject {
                 updated[index].messages.insertInTranscript(reply)
                 let round = rounds[request.rootID]
                 let members = updated[index].members.filter {
-                    round?.routes[$0.id] != nil && round?.contributors.contains($0.id) == false
+                    !isStoppingAll && round?.routes[$0.id] != nil && round?.contributors.contains($0.id) == false
                 }
                 let queued = queue.filter { $0.rootID == request.rootID && $0.isUserRequest && $0.steering == nil }
                 let plan = TaskChatRouting.followUps(in: text, from: active.member.id, members: members,
@@ -1699,7 +1729,9 @@ final class TaskChats: ObservableObject {
                        condition: condition, memory: updated[index].assignmentMemory ?? []) {
                     updated[index].assignmentMemory = memory
                 }
-                if persist(updated, recording: record(for: reply), in: index) {
+                let result = await persistCompletion(updated, recording: record(for: reply), in: index, revision: revision)
+                if result == .retry { continue }
+                if result == .saved {
                     for id in plan.enqueue { rounds[request.rootID]?.scheduledReplies[id, default: 0] += 1 }
                     // A pending bot request keeps its original trigger.
                     for queued in queue.indices where queue[queued].rootID == request.rootID
@@ -1736,7 +1768,10 @@ final class TaskChats: ObservableObject {
                 // The assignment could not know about this stop, so another member takes the request.
                 let recovery = self.recovery(after: failure, for: request, from: active, in: updated[index])
                 if recovery != nil { updated[index].unfinishedRuns += 1 }
-                if !persist(updated, recording: record(for: notice, failure: failure), in: index) {
+                let result = await persistCompletion(updated, recording: record(for: notice, failure: failure),
+                                                     in: index, revision: revision)
+                if result == .retry { continue }
+                if result == .failed {
                     if recovery != nil { updated[index].unfinishedRuns -= 1 }
                     rooms = updated
                 } else if let recovery {
@@ -1747,10 +1782,8 @@ final class TaskChats: ObservableObject {
                                          addressed: false, recovery: recovery))
                 }
             }
+            return
         }
-        closeRoundIfFinished(request.rootID)
-        // Let AppModel complete teardown before dispatching the next member.
-        Task { @MainActor [weak self] in self?.advance() }
     }
 
     /// Whether another member should take over this request: the member stopped for a reason the
@@ -1758,7 +1791,7 @@ final class TaskChats: ObservableObject {
     private func recovery(after failure: ChatItem?, for request: Request, from run: TaskChatRun,
                           in room: TaskChatRoom) -> Recovery? {
         // A clone is a second copy of work that is still running, so its stop is not a takeover.
-        guard let failure, !request.addressed, request.cloneNumber == nil,
+        guard !isStoppingAll, let failure, !request.addressed, request.cloneNumber == nil,
               TaskChatRecovery.canHandOver(after: failure.text,
                                            needsOpenRouterKey: failure.needsOpenRouterKey == true),
               let round = rounds[request.rootID], round.handovers == 0,
@@ -1786,7 +1819,8 @@ final class TaskChats: ObservableObject {
 
     private func closeRoundIfFinished(_ id: UUID) {
         guard !running.contains(where: { $0.request.rootID == id }),
-              !queue.contains(where: { $0.rootID == id }) else { return }
+              !queue.contains(where: { $0.rootID == id }),
+              !pendingCompletions.values.contains(where: { $0.rootID == id }) else { return }
         rounds.removeValue(forKey: id)
     }
 
@@ -1987,30 +2021,84 @@ final class TaskChats: ObservableObject {
         return TaskChatHealth.status(of: memberID, setup: setup, from: healthSamples(in: room))
     }
 
-    private func persist(_ updated: [TaskChatRoom], recording record: TaskChatRunRecord, in index: Int) -> Bool {
-        guard storageReadable, !GuestFiles.legacyAppRunning else { return persist(updated) }
+    private enum CompletionSaveResult { case saved, failed, retry }
+
+    private func persistCompletion(_ updated: [TaskChatRoom], recording record: TaskChatRunRecord,
+                                   in index: Int, revision: Int) async -> CompletionSaveResult {
+        guard storageReadable else { return .failed }
+        guard !GuestFiles.legacyAppRunning else {
+            error = "Quit the other copy of Agent S before changing group chats."
+            return .failed
+        }
         let room = updated[index]
-        let url = runURL(record.messageID, in: room.id)
-        do {
-            try FileManager.default.createDirectory(at: runFolder(in: room.id), withIntermediateDirectories: true)
-            try JSONEncoder().encode(record).write(to: url, options: .atomic)
-        } catch {
-            // A transcript reply and its handoffs still work when the activity file fails to save.
-            let saved = persist(updated)
-            if saved { self.error = "Couldn’t save group chat activity. \(error.localizedDescription)" }
-            return saved
-        }
-        var indexed = updated
         let ids = (room.runIndex ?? []) + [record.messageID]
+        var indexed = updated
         indexed[index].runIndex = Array(ids.suffix(TaskChatRunRecord.retainedRuns))
-        guard persist(indexed) else {
-            try? FileManager.default.removeItem(at: url)
-            return false
+        let recordURL = runURL(record.messageID, in: room.id)
+        let stagedRooms = storageURL.deletingLastPathComponent().appendingPathComponent(".chat-" + UUID().uuidString)
+        let stagedRecord = recordURL.deletingLastPathComponent()
+            .appendingPathComponent("." + recordURL.lastPathComponent + ".pending")
+        defer {
+            try? FileManager.default.removeItem(at: stagedRooms)
+            try? FileManager.default.removeItem(at: stagedRecord)
         }
-        for id in ids.dropLast(TaskChatRunRecord.retainedRuns) {
-            try? FileManager.default.removeItem(at: runURL(id, in: room.id))
+        do {
+            let activityError = try await Self.stageCompletion(
+                updated, indexed: indexed, record: record, recordFolder: recordURL.deletingLastPathComponent(),
+                files: files, stagedRooms: stagedRooms, stagedRecord: stagedRecord)
+            // Another UI action can save while encoding is in flight. Discard the staged snapshot
+            // and recompute against current rooms and routing before replacing anything.
+            guard revision == completionRevision else { return .retry }
+            guard !GuestFiles.legacyAppRunning else {
+                error = "Quit the other copy of Agent S before changing group chats."
+                return .failed
+            }
+            if activityError == nil {
+                try Self.installStagedFile(stagedRecord, at: recordURL)
+            }
+            do {
+                try Self.installStagedFile(stagedRooms, at: storageURL)
+            } catch {
+                if activityError == nil { try? FileManager.default.removeItem(at: recordURL) }
+                throw error
+            }
+            rooms = activityError == nil ? indexed : updated
+            error = activityError.map { "Couldn’t save group chat activity. \($0)" }
+            if activityError == nil {
+                for id in ids.dropLast(TaskChatRunRecord.retainedRuns) {
+                    try? FileManager.default.removeItem(at: runURL(id, in: room.id))
+                }
+            }
+            return .saved
+        } catch {
+            guard revision == completionRevision else { return .retry }
+            self.error = "Couldn’t save group chats. \(error.localizedDescription)"
+            return .failed
         }
-        return true
+    }
+
+    @concurrent
+    private static func stageCompletion(_ updated: [TaskChatRoom], indexed: [TaskChatRoom],
+                                        record: TaskChatRunRecord, recordFolder: URL, files: GuestFiles,
+                                        stagedRooms: URL, stagedRecord: URL) async throws -> String? {
+        try files.ensureFolders()
+        let activityError: String?
+        do {
+            try FileManager.default.createDirectory(at: recordFolder, withIntermediateDirectories: true)
+            try JSONEncoder().encode(record).write(to: stagedRecord, options: .atomic)
+            activityError = nil
+        } catch {
+            activityError = error.localizedDescription
+        }
+        try JSONEncoder().encode(activityError == nil ? indexed : updated).write(to: stagedRooms, options: .atomic)
+        return activityError
+    }
+
+    private static func installStagedFile(_ staged: URL, at destination: URL) throws {
+        // Both paths are under the same storage root. Replacing a directory entry is atomic.
+        guard rename(staged.path, destination.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
     }
 
     /// Two members that share a harness and computer usually stop the same way, so a takeover

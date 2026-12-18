@@ -1551,7 +1551,7 @@ final class AppModel: ObservableObject {
 
     func prepareToQuit() async -> Bool {
         guard vm.machine != nil || vm.state == .starting || vm.state == .stopping else {
-            stopAppWork()
+            await stopAppWork()
             return true
         }
 
@@ -1592,7 +1592,7 @@ final class AppModel: ObservableObject {
             }
         }
 
-        stopAppWork()
+        await stopAppWork()
         return true
     }
 
@@ -1615,7 +1615,7 @@ final class AppModel: ObservableObject {
         var errorDescription: String? { "Sandbox work is still in progress." }
     }
 
-    func stopAppWork() {
+    private func stopAppWork() async {
         macTurnPanel.suppressAutomaticChatRestoration()
         cancelSandboxStartup()
         accountSignIns.values.forEach { $0.cancel() }
@@ -1627,6 +1627,7 @@ final class AppModel: ObservableObject {
         agents.forEach { $0.stop() }
         releaseGroupComputerControl(resumeWork: false)
         DeepSeekRuntime.stopAll()
+        while let completion = taskChats.completionTask { await completion.value }
     }
 
     func refreshOllama(timeout: TimeInterval = 10) async {

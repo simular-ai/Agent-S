@@ -1,4 +1,27 @@
+import Combine
 import Foundation
+
+struct TaskChatLiveState: Equatable {
+    let approvals: [ChatItem]
+    let isRunning: Bool
+    let isStopping: Bool
+    let status: String
+
+    @MainActor
+    static func updates(for session: AgentSession) -> AnyPublisher<Self, Never> {
+        Publishers.CombineLatest3(session.$items, session.$isRunning, session.$isStopping)
+            .compactMap { [weak session] items, running, stopping in
+                guard let session else { return nil }
+                let approvals = session.pendingActionItems(in: items)
+                let status = if stopping { String(localized: "Stopping…") }
+                    else if !approvals.isEmpty { String(localized: "Needs approval") }
+                    else { TaskChatLiveStatus.status(in: items, isRunning: running) }
+                return Self(approvals: approvals, isRunning: running, isStopping: stopping, status: status)
+            }
+            .removeDuplicates()
+            .eraseToAnyPublisher()
+    }
+}
 
 /// The one line a group-chat member's row shows while it writes.
 ///
@@ -7,13 +30,6 @@ import Foundation
 enum TaskChatLiveStatus {
     /// Longer lines are cut, because the row shows a single line.
     static let limit = 120
-
-    @MainActor
-    static func status(for session: AgentSession, needsApproval: Bool) -> String {
-        if session.isStopping { return String(localized: "Stopping…") }
-        if needsApproval { return String(localized: "Needs approval") }
-        return status(in: session.items, isRunning: session.isRunning)
-    }
 
     /// Read only the end of the current turn. The expanded activity view builds the full transcript.
     static func status(in items: [ChatItem], isRunning: Bool) -> String {
