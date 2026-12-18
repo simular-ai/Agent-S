@@ -1,5 +1,6 @@
 import AgentSCore
 import Combine
+import Foundation
 import Testing
 @testable import AgentS
 
@@ -63,6 +64,32 @@ struct AgentSessionStreamTests {
         session.reset()
         try await Task.sleep(for: .milliseconds(120))
         #expect(session.items.isEmpty)
+    }
+
+    @Test func accountModelSelectionsPersistIndependentlyOfTheActiveHarness() throws {
+        let original = AgentConfig(name: "Agent", privacy: .localVM, harness: .codex, provider: .codexAccount,
+                                   ollamaModel: "local-model", openRouterModel: "test/model")
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+        var config = try decoder.decode(AgentConfig.self, from: encoder.encode(original))
+        #expect(config.accountModel.isEmpty)
+        config.accountModel = "test-codex-model"
+
+        config.harness = .claudeCode
+        config.provider = .claudeAccount
+        #expect(config.accountModel.isEmpty)
+        config.accountModel = "sonnet"
+        config = try decoder.decode(AgentConfig.self, from: encoder.encode(config))
+        #expect(config.accountModel == "sonnet")
+
+        config.harness = .codex
+        config.provider = .codexAccount
+        #expect(config.accountModel == "test-codex-model")
+        config.accountModel = ""
+        #expect(config.accountModel.isEmpty)
+        config.harness = .claudeCode
+        config.provider = .claudeAccount
+        #expect(config.accountModel == "sonnet")
     }
 
     private func makeSession(name: String) -> AgentSession {

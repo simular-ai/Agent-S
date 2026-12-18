@@ -468,7 +468,9 @@ public struct MacClaudeCommand: Equatable, Sendable {
             "--no-chrome",
             "--system-prompt", MacAgent.instructions(macToolPath: macToolPath, projectCard: projectCard),
         ]
-        if usesAccount { args += ["--settings", ModelProvider.claudeAccountSettings] }
+        if usesAccount {
+            args += ["--model", model.isEmpty ? "default" : model, "--settings", ModelProvider.claudeAccountSettings]
+        }
         if let resume { args += ["--resume", resume] }
         args += streamInput ? ["--input-format", "stream-json"] : ["--", prompt]
         return args

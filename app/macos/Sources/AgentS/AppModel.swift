@@ -470,6 +470,14 @@ final class AppModel: ObservableObject {
         get { agent.config.ollamaModel }
         set { update { $0.ollamaModel = newValue } }
     }
+    var accountModel: String {
+        get { agent.config.accountModel }
+        set {
+            guard !agent.isRunning, provider.usesAccount else { return }
+            update { $0.accountModel = newValue }
+        }
+    }
+
     var openRouterModel: String {
         get { agent.config.openRouterModel }
         set { update { $0.openRouterModel = newValue } }
@@ -1709,7 +1717,10 @@ final class AppModel: ObservableObject {
     // MARK: Model provider
 
     /// The model the next message runs on, for the chosen harness and provider.
-    var activeModel: String { activeModel(for: agent.config) }
+    var activeModel: String {
+        let model = activeModel(for: agent.config)
+        return harness != .sai && provider.usesAccount ? AccountModelChoices.title(for: model) : model
+    }
 
     private func activeModel(for config: AgentConfig) -> String {
         if config.harness == .sai { return config.saiModel }
@@ -1717,7 +1728,7 @@ final class AppModel: ObservableObject {
         case .ollama: return config.ollamaModel
         case .openRouter: return config.openRouterModel
         case .openAICompatible, .cerebras: return config.modelConnection?.model ?? ""
-        case .claudeAccount, .codexAccount: return "Automatic"
+        case .claudeAccount, .codexAccount: return config.accountModel
         }
     }
 

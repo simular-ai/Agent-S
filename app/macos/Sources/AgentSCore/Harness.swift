@@ -251,7 +251,8 @@ public struct CodexCommand: Equatable, Sendable {
         var environment = usesAccount ? SandboxAccount.profileEnvironment(for: provider) + "DISPLAY=:0 "
             : "DISPLAY=:0 AGENT_S_PROXY_KEY=\(quote(apiKey)) "
         if provider == .ollama { environment += "CODEX_OSS_BASE_URL=http://127.0.0.1:\(guestPort)/v1 " }
-        let bridge = ["exec", "node", "-e", quote(SandboxCodexBridge.source), "--", quote(resume ?? ""), quote(prompt)]
+        let bridge = ["exec", "node", "-e", quote(SandboxCodexBridge.source), "--",
+                      quote(resume ?? ""), quote(prompt), quote(model)]
         return "cd ~/work && " + environment + (bridge + options).joined(separator: " ")
     }
 
@@ -279,7 +280,7 @@ public enum CodexStream {
             return [.steeringUnconfirmed(id: id)]
         case "thread.started":
             guard let id = object["thread_id"] as? String else { return [] }
-            return [.started(sessionId: id, model: nil)]
+            return [.started(sessionId: id, model: object["model"] as? String)]
 
         case "item.started", "item.completed":
             guard let item = object["item"] as? [String: Any],

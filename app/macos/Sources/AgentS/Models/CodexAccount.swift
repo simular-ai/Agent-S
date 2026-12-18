@@ -240,11 +240,6 @@ private enum CodexInference: Equatable {
         }
     }
 
-    var model: String? {
-        if case let .proxy(_, _, model, _, _) = self { return model }
-        return nil
-    }
-
     var options: [String] {
         switch self {
         case .account:
@@ -701,7 +696,8 @@ final class CodexAccountTurn {
         let access = FilesystemAccess(session: permissionSession, ownerID: grantOwnerID, sessionLabel: grantSessionLabel,
                                       approve: approveFilesystem)
         try await run(prompt: prompt, resume: resume, dataFolder: dataFolder, agentID: agentID,
-                      inference: inference, target: .mac(approve: approve, workspace: local, contextTool: contextTool), filesystemAccess: access,
+                      inference: inference, selectedModel: model, target: .mac(approve: approve, workspace: local, contextTool: contextTool),
+                      filesystemAccess: access,
                       onSteeringReady: onSteeringReady, onEvent: onEvent)
     }
 
@@ -715,11 +711,11 @@ final class CodexAccountTurn {
                                            modelLimits: modelLimits)
         let tools = try await CodexBoxTools.load(boxName: boxName, endpoint: boxEndpoint)
         try await run(prompt: prompt, resume: resume, dataFolder: dataFolder, agentID: agentID,
-                      inference: inference, target: .box(tools), onSteeringReady: onSteeringReady, onEvent: onEvent)
+                      inference: inference, selectedModel: model, target: .box(tools), onSteeringReady: onSteeringReady, onEvent: onEvent)
     }
 
     private func run(prompt: String, resume: String?, dataFolder: URL, agentID: UUID,
-                     inference: CodexInference, target: Target, filesystemAccess: FilesystemAccess? = nil,
+                     inference: CodexInference, selectedModel: String, target: Target, filesystemAccess: FilesystemAccess? = nil,
                      onSteeringReady: @escaping (Bool) -> Void,
                      onEvent: (ClaudeEvent) -> Void) async throws {
         try checkRunning()
@@ -752,11 +748,20 @@ final class CodexAccountTurn {
         if case .account = inference, try await CodexAccount.accountPlan(on: connection) == nil {
             throw CodexFailure("Sign in to Codex in Agent Settings.")
         }
+        let model: String?
+        if !selectedModel.isEmpty {
+            model = selectedModel
+        } else if resume != nil, case .account = inference {
+            // A resumed thread can remember a previous override. Resolve Automatic from the profile.
+            model = try await defaultModel(on: connection, cwd: work.path)
+        } else {
+            model = nil
+        }
         let thread: (id: String, model: String?)
         if let retained {
             thread = (retained.threadID, retained.model)
         } else {
-            thread = try await openThread(connection, resume: resume, work: work, inference: inference, target: target)
+            thread = try await openThread(connection, resume: resume, work: work, inference: inference, model: model, target: target)
         }
 
         var turnParams: [String: Any] = [
@@ -776,12 +781,12 @@ final class CodexAccountTurn {
             turnParams["approvalPolicy"] = "never"
             turnParams["sandboxPolicy"] = ["type": "readOnly", "networkAccess": false]
         }
-        if let model = inference.model { turnParams["model"] = model }
+        if let model { turnParams["model"] = model }
         let result = try await connection.request("turn/start", turnParams)
         guard let turnID = (result["turn"] as? [String: Any])?["id"] as? String else {
             throw CodexFailure("Codex didn’t start a turn.")
         }
-        onEvent(.started(sessionId: thread.id, model: thread.model))
+        onEvent(.started(sessionId: thread.id, model: model ?? thread.model))
         try checkRunning()
         steering = (thread.id, turnID, onSteeringReady)
         onSteeringReady(true)
@@ -909,8 +914,22 @@ final class CodexAccountTurn {
         return scope
     }
 
+    private func defaultModel(on connection: CodexConnection, cwd: String) async throws -> String {
+        let settings = try await connection.request("config/read", ["cwd": cwd])
+        if let config = settings["config"] as? [String: Any],
+           let model = config["model"] as? String, !model.isEmpty {
+            return model
+        }
+        let catalog = try await connection.request("model/list", [:])
+        if let rows = catalog["data"] as? [[String: Any]],
+           let model = rows.first(where: { $0["isDefault"] as? Bool == true })?["model"] as? String, !model.isEmpty {
+            return model
+        }
+        throw CodexFailure("Codex didn’t report a default model. Choose a model ID in Agent Settings.")
+    }
+
     private func openThread(_ connection: CodexConnection, resume: String?, work: URL,
-                            inference: CodexInference, target: Target) async throws -> (id: String, model: String?) {
+                            inference: CodexInference, model: String?, target: Target) async throws -> (id: String, model: String?) {
         var params: [String: Any] = ["modelProvider": inference.providerID]
         let workspace = target.workspace
         if let workspace {
@@ -926,7 +945,7 @@ final class CodexAccountTurn {
             params["approvalPolicy"] = "never"
             params["sandbox"] = "read-only"
         }
-        if let model = inference.model { params["model"] = model }
+        if let model { params["model"] = model }
         let response: [String: Any]
         let thread: [String: Any]?
         if let resume {

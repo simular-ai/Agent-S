@@ -1,7 +1,7 @@
 import Foundation
 
 /// How an agent reaches its model. Account providers let the official harness manage sign-in
-/// and model selection in its own profile.
+/// and use its default model unless the agent selects one.
 public enum ModelProvider: String, CaseIterable, Identifiable, Codable, Sendable {
     case ollama
     case openRouter = "openrouter"

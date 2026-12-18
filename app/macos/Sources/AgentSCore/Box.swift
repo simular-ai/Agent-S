@@ -159,7 +159,7 @@ public struct BoxClaudeCommand: Equatable, Sendable {
             "--system-prompt", Box.instructions(boxName: boxName),
         ]
         if usesAccount {
-            args += ["--no-chrome", "--settings", ModelProvider.claudeAccountSettings,
+            args += ["--model", model.isEmpty ? "default" : model, "--no-chrome", "--settings", ModelProvider.claudeAccountSettings,
                      "--allowedTools", Box.accountToolRule]
         }
         if let resume { args += ["--resume", resume] }

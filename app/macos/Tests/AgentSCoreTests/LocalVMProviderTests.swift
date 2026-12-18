@@ -57,7 +57,7 @@ struct LocalVMProviderTests {
     func nativeClaudeCodeUsesTheSandboxLogin(_ resumes: Bool) {
         let environment = SandboxAccount.profileEnvironment(for: .claudeAccount)
         let shell = Harness.claudeCode.remoteShell(prompt: "--help", resume: resumes ? "session-id" : nil,
-                                                  model: "unused-model", ollamaURL: "http://127.0.0.1:11435",
+                                                  model: resumes ? "selected-model" : "", ollamaURL: "http://127.0.0.1:11435",
                                                   provider: .claudeAccount, apiKey: "unused-token")
         #expect(!environment.isEmpty)
         #expect(shell.contains(environment + "DISPLAY=:0 ENABLE_TOOL_SEARCH=false claude -p"))
@@ -65,10 +65,10 @@ struct LocalVMProviderTests {
         #expect(!shell.contains("rm -f AGENTS.md"))
         #expect(shell.contains("--output-format stream-json --verbose --include-partial-messages"))
         #expect(shell.contains("--tools Bash,Read,Write,Edit"))
-        #expect(shell.contains("--strict-mcp-config --no-chrome"))
+        #expect(shell.contains(resumes ? "--strict-mcp-config --model 'selected-model' --no-chrome"
+                                       : "--strict-mcp-config --model 'default' --no-chrome"))
         #expect(!shell.contains("ANTHROPIC_BASE_URL="))
         #expect(!shell.contains("ANTHROPIC_MODEL="))
-        #expect(!shell.contains("unused-model"))
         #expect(!shell.contains("unused-token"))
         #expect(shell.hasSuffix(resumes ? "--resume 'session-id' -- '--help'" : "-- '--help'"))
     }
@@ -77,7 +77,7 @@ struct LocalVMProviderTests {
     func nativeCodexUsesTheSandboxLogin(_ resumes: Bool) {
         let environment = SandboxAccount.profileEnvironment(for: .codexAccount)
         let shell = Harness.codex.remoteShell(prompt: "--help", resume: resumes ? "session-id" : nil,
-                                             model: "unused-model", ollamaURL: "http://127.0.0.1:11435",
+                                             model: resumes ? "selected-model" : "", ollamaURL: "http://127.0.0.1:11435",
                                              provider: .codexAccount, apiKey: "unused-token")
         #expect(!environment.isEmpty)
         #expect(shell.contains(environment + "DISPLAY=:0 exec node -e"))
@@ -86,8 +86,7 @@ struct LocalVMProviderTests {
         #expect(shell.contains(#"-c 'cli_auth_credentials_store="file"'"#))
         #expect(!shell.contains("--oss"))
         #expect(!shell.contains("AGENT_S_PROXY_KEY="))
-        #expect(!shell.contains("unused-model"))
         #expect(!shell.contains("unused-token"))
-        #expect(shell.contains(resumes ? " -- 'session-id' '--help' app-server" : " -- '' '--help' app-server"))
+        #expect(shell.contains(resumes ? " -- 'session-id' '--help' 'selected-model' app-server" : " -- '' '--help' '' app-server"))
     }
 }

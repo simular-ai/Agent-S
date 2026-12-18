@@ -5,7 +5,7 @@ enum SandboxCodexBridge {
     const { spawn } = require("node:child_process");
     const { createInterface } = require("node:readline");
 
-    const [resume, prompt, ...args] = process.argv.slice(1);
+    const [resume, prompt, selectedModel, ...args] = process.argv.slice(1);
     const server = spawn("codex", args, { stdio: ["pipe", "pipe", "inherit"] });
     const commands = createInterface({ input: process.stdin });
     const replies = createInterface({ input: server.stdout });
@@ -162,24 +162,35 @@ enum SandboxCodexBridge {
       if (!closed) fail(new Error("Codex App Server exited before finishing the turn."));
     });
 
+    async function defaultModel(cwd) {
+      const settings = await result("config/read", { cwd });
+      if (settings?.config?.model) return settings.config.model;
+      const catalog = await result("model/list", {});
+      const model = catalog?.data?.find(row => row.isDefault)?.model;
+      if (!model) throw new Error("Codex didn’t report a default model. Choose a model ID in Agent Settings.");
+      return model;
+    }
+
     async function start() {
       await result("initialize", { clientInfo: { name: "agent_s", version: "1.0" } });
       write({ method: "initialized" });
       // The Linux guest is already the sandbox and needs access to its own desktop.
       const policy = { cwd: process.cwd(), approvalPolicy: "never" };
-      const settings = { ...policy, sandbox: "danger-full-access" };
+      // A resumed thread can remember a previous override. Resolve Automatic from the profile.
+      const model = selectedModel || (resume ? await defaultModel(policy.cwd) : undefined);
+      const settings = { ...policy, model, sandbox: "danger-full-access" };
       const opened = resume
         ? await result("thread/resume", { ...settings, threadId: resume, excludeTurns: true })
         : await result("thread/start", settings);
       threadID = opened?.thread?.id;
       if (!threadID || (resume && threadID !== resume)) throw new Error("Codex didn’t open the expected thread.");
       const started = await result("turn/start", {
-        ...policy, threadId: threadID, sandboxPolicy: { type: "dangerFullAccess" },
+        ...policy, model, threadId: threadID, sandboxPolicy: { type: "dangerFullAccess" },
         input: [{ type: "text", text: prompt, text_elements: [] }]
       });
       turnID = started?.turn?.id;
       if (!turnID) throw new Error("Codex didn’t start a turn.");
-      emit("thread.started", { thread_id: threadID });
+      emit("thread.started", { thread_id: threadID, model: model ?? opened.model });
       for (const [method, params] of earlyEvents) event(method, params);
       if (!completion) emit("agent_s_steer_ready");
     }

@@ -1068,7 +1068,7 @@ struct ConversationRow<Actions: View>: View {
         let config = session.config
         let model: String
         if config.harness == .sai { model = config.saiModel }
-        else if config.provider.usesAccount { model = "Automatic" }
+        else if config.provider.usesAccount { model = AccountModelChoices.title(for: config.accountModel) }
         else if config.provider.usesOpenAICompatibleProxy { model = config.modelConnection?.model ?? config.provider.displayName }
         else { model = config.provider == .ollama ? config.ollamaModel : config.openRouterModel }
         return "\(config.harness.displayName) · \(model)"

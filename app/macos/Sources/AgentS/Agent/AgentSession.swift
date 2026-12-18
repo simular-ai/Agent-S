@@ -97,6 +97,17 @@ struct AgentConfig: Codable, Identifiable, Equatable {
     var endpoint: String?
     var customModel: OpenAICompatibleModel?
     var cerebrasModel: String?
+    var accountModels: [String: String]?
+
+    var accountModel: String {
+        get { provider.usesAccount ? accountModels?[provider.rawValue] ?? "" : "" }
+        set {
+            guard provider.usesAccount else { return }
+            var selections = accountModels ?? [:]
+            selections[provider.rawValue] = newValue.isEmpty ? nil : newValue
+            accountModels = selections.isEmpty ? nil : selections
+        }
+    }
 
     var modelConnection: OpenAICompatibleModel? {
         switch provider {

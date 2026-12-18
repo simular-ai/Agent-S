@@ -9,7 +9,7 @@ public struct ClaudeCommand: Equatable, Sendable {
     public var prompt: String
     /// The session to continue; nil starts one.
     public var resume: String?
-    /// The Ollama model Claude Code runs on (also used for its background work).
+    /// The selected model. An empty account selection uses Claude Code’s default.
     public var model: String
     /// Ollama as the guest reaches it: `http://127.0.0.1:11435`, tunnelled back over the turn's SSH.
     public var ollamaURL: String
@@ -76,7 +76,7 @@ public struct ClaudeCommand: Equatable, Sendable {
             "--strict-mcp-config",
         ]
         if usesAccount {
-            args += ["--no-chrome", "--setting-sources", quote(""), "--settings", quote(ModelProvider.claudeAccountSettings)]
+            args += ["--model", quote(model.isEmpty ? "default" : model), "--no-chrome", "--setting-sources", quote(""), "--settings", quote(ModelProvider.claudeAccountSettings)]
         }
         if let resume { args += ["--resume", quote(resume)] }
         if usesAccount { args += ["--", quote(prompt)] }

@@ -201,7 +201,7 @@ struct CodexTests {
         #expect(shell.contains("view_image"))
         #expect(shell.contains(#"exec_command(cmd: \"web snapshot\")"#))
         #expect(shell.contains(#"-c 'web_search="disabled"'"#))
-        #expect(shell.contains(" -- '' 'hi' app-server"))
+        #expect(shell.contains(" -- '' 'hi' 'gemma4' app-server"))
     }
 
     @Test func reachesOpenRouterThroughTheTunnelWithoutAKey() {
@@ -220,7 +220,7 @@ struct CodexTests {
 
     @Test func resumesTheThread() {
         let shell = CodexCommand(prompt: "next", resume: "t-1", model: "m").remoteShell
-        #expect(shell.contains(" -- 't-1' 'next' app-server"))
+        #expect(shell.contains(" -- 't-1' 'next' 'm' app-server"))
     }
 
     @Test func parsesSandboxCodexSteeringEvents() {
