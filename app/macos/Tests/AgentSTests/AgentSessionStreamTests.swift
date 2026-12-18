@@ -1,5 +1,6 @@
 import AgentSCore
 import Combine
+import Foundation
 import Testing
 @testable import AgentS
 
@@ -41,6 +42,37 @@ struct AgentSessionStreamTests {
         #expect(session.items.map(\.text) == ["First", "Run tests", "Second"])
     }
 
+    @Test func cachedTranscriptTracksTextDeltasAndStructuralChanges() {
+        let session = makeSession(name: "Agent")
+        let cache = ChatTranscriptCache()
+        session.receiveStreamEvent(.textSnapshot(id: "first", text: "First"))
+        let revision = session.transcriptRevision
+        #expect(cache.read(session).lastItem?.text == "First")
+
+        session.receiveStreamEvent(.textDelta(id: "first", text: " reply"))
+        session.receiveStreamEvent(.usage(input: 1, output: 1))
+        #expect(session.transcriptRevision == revision)
+        #expect(cache.read(session).lastItem?.text == "First reply")
+
+        session.receiveStreamEvent(.textSnapshot(id: "first", text: " "))
+        #expect(cache.read(session).rows.isEmpty)
+        session.receiveStreamEvent(.textDelta(id: "first", text: "Visible"))
+        session.receiveStreamEvent(.toolCall(id: "tool", name: "test", summary: "Run tests"))
+        #expect(cache.read(session).rows.count == 2)
+    }
+
+    @Test func collapsedGroupStateOnlyPublishesVisibleChanges() {
+        let session = makeSession(name: "Agent")
+        var statuses: [String] = []
+        let observation = TaskChatLiveState.updates(for: session).sink { statuses.append($0.status) }
+        defer { observation.cancel() }
+        let line = String(repeating: "a", count: TaskChatLiveStatus.limit + 1)
+        session.receiveStreamEvent(.textSnapshot(id: "reply", text: line))
+        session.receiveStreamEvent(.textSnapshot(id: "reply", text: line + " more"))
+        session.receiveStreamEvent(.toolCall(id: "tool", name: "test", summary: "Run tests"))
+        #expect(statuses.count == 3)
+    }
+
     @Test func saiProgressFlushesBeforeApprovalAndCompletion() {
         let session = makeSession(name: "Agent")
         session.receiveSaiEvent(["type": "tool-input-start", "toolCallId": "step", "toolName": "test"])
@@ -63,6 +95,43 @@ struct AgentSessionStreamTests {
         session.reset()
         try await Task.sleep(for: .milliseconds(120))
         #expect(session.items.isEmpty)
+    }
+
+    @Test func accountModelSelectionsPersistIndependentlyOfTheActiveHarness() throws {
+        let original = AgentConfig(name: "Agent", privacy: .localVM, harness: .codex, provider: .codexAccount,
+                                   ollamaModel: "local-model", openRouterModel: "test/model")
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+        var config = try decoder.decode(AgentConfig.self, from: encoder.encode(original))
+        #expect(config.accountModel.isEmpty)
+        #expect(config.accountThinkingLevel.isEmpty)
+        config.accountModel = "test-codex-model"
+        config.accountThinkingLevel = "ultra"
+
+        config.harness = .claudeCode
+        config.provider = .claudeAccount
+        #expect(config.accountModel.isEmpty)
+        config.accountModel = "sonnet"
+        #expect(config.accountThinkingLevel.isEmpty)
+        config.accountThinkingLevel = "high"
+        config = try decoder.decode(AgentConfig.self, from: encoder.encode(config))
+        #expect(config.accountModel == "sonnet")
+
+        config.harness = .codex
+        config.provider = .codexAccount
+        #expect(config.accountModel == "test-codex-model")
+        #expect(config.accountThinkingLevel == "ultra")
+        config.accountModel = ""
+        #expect(config.accountThinkingLevel.isEmpty)
+        config.accountModel = "test-codex-model"
+        config.accountThinkingLevel = ""
+        #expect(config.accountThinkingLevel.isEmpty)
+        config.accountModel = ""
+        #expect(config.accountModel.isEmpty)
+        config.harness = .claudeCode
+        config.provider = .claudeAccount
+        #expect(config.accountModel == "sonnet")
+        #expect(config.accountThinkingLevel == "high")
     }
 
     private func makeSession(name: String) -> AgentSession {

@@ -138,7 +138,7 @@ public enum ToolActivity {
         guard let description, description.utf8.count <= 240 else { return nil }
         let kind = toolKind(tool)
         let sensitive = #"(?i)(?:password|passwd|passphrase|credential|secret|authorization|(?:api|private)[ _-]?key|token|cookie|clipboard)"#
-        let entersText = #"(?i)(?:\b(?:mac|web|ui)\s+(?:type|fill)\b|\bxdotool\s+type\b)"#
+        let entersText = #"(?i)(?:\b(?:mac|web|ui)\s+(?:type|fill|gui_plan)\b|\bxdotool\s+type\b)"#
         guard !kind.hasSuffix("_type"), !kind.hasSuffix("_fill"),
               !["computer_act", "desk", "gui_plan"].contains(kind),
               kind.range(of: sensitive, options: .regularExpression) == nil,
@@ -390,6 +390,7 @@ public enum ToolActivity {
             case "click": return "Click a Mac control"
             case "type": return "Type in a Mac app"
             case "key": return "Press keys on the Mac"
+            case "gui_plan": return "Run a Mac UI plan"
             default: return nil
             }
         }
@@ -410,6 +411,7 @@ public enum ToolActivity {
                 case "click": return "Click an on-screen element"
                 case "type": return "Type in an app"
                 case "key": return "Press keys in an app"
+                case "plan": return "Run checked screen steps"
                 default: return nil
                 }
             }

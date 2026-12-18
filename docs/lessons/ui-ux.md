@@ -9,6 +9,7 @@ transcript, routing, saved state, and file issues.
 | User-visible problem | Expected behaviour | Regression check and current coverage |
 | --- | --- | --- |
 | The composer and scrolling became sluggish during parallel runs. | Decode native process output away from the UI thread. Batch text and progress publication and preserve event order when flushing before tools, approvals, and completion. Build the full activity transcript only when expanded. | [#454](https://github.com/simular-ai/Agent-S/pull/454), `AgentSessionStreamTests` checks publication count, text isolation, and flush order. For input latency, profile typing and scrolling in a long room with four active streams. Live input latency remains unmeasured. |
+| The composer stalled as multiple macOS group replies finished. | Prepare the run record and room snapshot off the main actor. Commit replies in completion order, refresh the snapshot after intervening edits, and route handoffs only after the save. | `TaskChatsTests.concurrentStreamedRepliesStayWithTheirRequestsInCompletionOrderAfterReload` exercises the harness callbacks and reloads the stored transcript. |
 | Streaming rows resized repeatedly and completed replies appeared above newer messages. | Keep collapsed activity to one line. Append each finished reply after existing messages, in completion order. Preserve the request it answers. | [#449](https://github.com/simular-ai/Agent-S/pull/449), `TaskChatLiveStatusTests` and `TaskChatsTests`. Stream two replies, send a newer message, finish the second run first, then reload. Assert one complete reply per run, in completion order, with its original request ID. |
 | One failed step made a completed Windows activity group look entirely failed. | Show a green check and a neutral failure count when the group has finished with at least one successful step. Keep the error status for groups with failures and no successful steps. | Run the native fixture in app/windows/scripts/smoke.ps1 with the CheckActivityStatus switch. It checks the rendered colors and visible failure counts for mixed and all-failed groups. |
 | A long transcript went blank or moved the user away from their reading position. | Restore legacy messages in stored order. Sending from history reveals the new message and live status. Streaming respects manual scrolling, and layout changes keep the viewport inside the document. | Run `app/macos/scripts/test.sh --filter TaskChatTranscriptScrollTests` locally for the native light and dark checks. GitHub Actions skips the intermittent offscreen send-and-stream test and still runs the clamping and gesture checks. `TaskChatTests.storedOrderBecomesAnExplicitOrderWithoutLosingAnything` covers legacy order. |
@@ -19,8 +20,13 @@ transcript, routing, saved state, and file issues.
 | The colored Codex mark clashed with its avatar background. | Render the OpenAI knot in whichever of black and white has higher contrast against the avatar color. | `AgentAvatarTests` renders the production avatar on orange and black backgrounds in both macOS appearances. |
 | An answer to an older request could lose the context that explains it. | Show the explicit reply target when present. Otherwise show the original request for an agent reply or live activity. | `TaskChatReply.quotedMessageID` chooses the target for completed messages. In a native room, send A, send B while A is active, then finish A. Check the quote and click it to reveal A. Repeat with an explicit reply target. `TaskChatTests.replyQuotePrefersTheChosenMessageOverTheRound` covers quote selection in the model. Native quote display still needs an automated check. |
 | The sidebar duplicated controls and mixed tabs with a modal sheet. | Use one Computer control in the conversation header. Inside the panel, keep Computer and Tasks, plus Memory for group assignment where supported. Keep Close beside the tabs. | [macOS #450](https://github.com/simular-ai/Agent-S/pull/450), `SidebarTabsTests`. [Windows #452](https://github.com/simular-ai/Agent-S/pull/452), native `smoke.ps1 -CheckChatLayout` verifies actual sidebar controls and ordering. |
+| Sidebar rows gave no pointer feedback, and row actions were only in a context menu. | In the macOS conversation sidebar, highlight unselected rows on hover and show the ellipsis for agent and group chat rows on hover or keyboard focus. Keep the selection highlight stronger. | In Agent S Dev, move the pointer from a selected row to an unselected agent and group chat. Open each ellipsis menu and check the same actions are available on right-click. With macOS Keyboard navigation on, move the pointer away, Tab to a row and its menu, and open the menu with Space. |
+| The **Runs** menu called the Linux VM **Sandbox on This Mac** and hid the macOS choice in a second control. | List **Linux Sandbox** and **macOS Sandbox** directly in **Runs** on compatible hosts. Selecting **macOS Sandbox** starts provisioning and opens the desktop. | Open **Runs** in **New Agent** and verify both options appear together. Verify **Linux Sandbox** shows the agent form. Repeat in first-run setup. During macOS setup, check download progress, restore, and first boot. `MacOSVMTests` checks that a failed restore leaves no installed guest and the next attempt can complete. |
+| OpenRouter setup required creating and copying a key by hand. | In first-run setup, New Agent, settings, and chat recovery, offer **Connect OpenRouter** to create and save a key after browser approval. Keep manual entry available. | `OpenRouterOAuthTests` drives the loopback callback and mocked key exchange. In the macOS app, test browser approval, cancellation, and manual entry, then reopen settings to confirm the key was saved. Live account approval is pending. |
 | Computer open work lived below the screen and was missing from a group's Action Items tab. | Put computer approvals and open work in the existing Action Items tab in individual and group chats. Keep work tied to its owner and use the same open count in the tab and list. | `ActionItemsTests` exercises the merged presentation and count. In the app, compare the Computer and Action Items tabs before and after switching from an individual chat to a group with that agent. |
 | Saved task rows copied the classifier's example title. | Derive titles from the source request. Recover affected older records on load and preserve unrelated titles. Cover both rooms and individual chat. | [#451](https://github.com/simular-ai/Agent-S/pull/451), `GroupChatTasksTests` and both saved-title recovery tests in `TaskChatsTests`. |
+| The account model picker hid the available Claude Code and Codex models. | Load the harness catalog for the agent’s computer and account in creation, Agent Settings, and the chat model menu. Show names, exact IDs, descriptions and the reported default. Keep Automatic and manual entry available, and apply changes to the next turn in the same account session. | `HarnessModelCatalogTests` checks selectable Codex rows and Claude defaults, aliases and older models. `AgentSessionStreamTests.accountModelSelectionsPersistIndependentlyOfTheActiveHarness` checks persisted choices. Open the picker on This Mac and in a running sandbox, search by ID, select a model, then reopen it to check the selection. |
+| Account model choices include a thinking level. | Show the selected model’s reported levels in the same picker. Require a specific model for a Codex override because the profile or workspace can set the model when it is Automatic. Remember the level per model and apply it to the next reply, including on a resumed thread. Automatic uses the harness settings. | Open the picker from New Agent, Agent Settings, and chat on This Mac and a running Linux Sandbox. Switch between models with different levels, set a level, then return to Automatic and send again in the same conversation. Catalog, persistence, and sandbox command construction are covered by Swift tests. |
 | Claude weekly usage could stay on “Waiting for usage” until a live turn supplied an event. | Refresh when the usage surface opens for an eligible subscription route. Only use the CLI's advertised built-in usage command and select the all-models weekly window. Keep account and computer routes separate. | [#455](https://github.com/simular-ai/Agent-S/pull/455), `WeeklySubscriptionLimitTests` covers CLI gating and parsing. Smoke-test the panel and group usage before a turn on This Mac and on a signed-in sandbox. The live sandbox lookup remains unverified. |
 | A stopped sandbox ended a group request with a plain notice. | Offer **Turn on sandbox** or **Resume sandbox** in that notice. Automatically assigned requests move to an available member on another computer. Direct mentions keep their intended recipient. | `TaskChatsTests.offlineSandboxReassignsAutomaticRequestsButKeepsDirectMentions` and `offlineSandboxWithOnlySandboxMembersOffersPowerWithoutRetrying`. In a native group with a stopped sandbox, mention its agent and click the inline button. Check that startup begins and the button clears. Repeat with an automatically assigned sandbox request and an available member on another computer. Verify that the original request starts once on the replacement. |
 | A quoted reply could ignore explicitly mentioned members. | Retain the quoted member and include resolved mentions. | [#468](https://github.com/simular-ai/Agent-S/pull/468), `TaskChatTests.aQuotedReplyReachesTheQuotedAgentAndAnyoneItNames`. |
@@ -70,3 +76,55 @@ These scenarios describe the desired acceptance checks for a future fix.
    suite missed a bug. Reviewers should confirm the matching platform check passed for the head
    commit. Keep credentialed usage and production-computer checks separate from the deterministic
    PR suite.
+
+## 2026-12-17 — signed-out Codex hid its model catalog
+
+**Symptom.** The Linux Sandbox Codex picker showed only Automatic while Codex could report a catalog.
+
+**Cause.** The picker asked for `model/list` only after `account/read` reported a ChatGPT account.
+
+**Cost.** Users could not browse model names, IDs, or descriptions before signing in.
+
+**Rule.** Query the harness catalog independently of authentication. Show ChatGPT sign-in
+status alongside the models Codex reports.
+
+**Check.** `CodexAccountModelCatalogTests` drives the app's subprocess connection with signed-in,
+signed-out, and failing account responses. Each case must load both pages of models. To check the
+native picker, open New Agent, select Linux Sandbox and the Codex account on a running sandbox,
+and open Model. A signed-out profile should show the catalog and a signed-out status together.
+
+## 2026-12-17 — signed-out Claude Code hid its model catalog
+
+**Symptom.** The Claude Code picker showed only Automatic before sign-in.
+
+**Cause.** The model parser required a subscription plan from Claude Code initialization, which
+returns first-party model aliases even when the profile is signed out.
+
+**Cost.** Users could not browse Claude Code’s available aliases before connecting an account.
+
+**Rule.** Read the first-party catalog independently of sign-in and show the account status beside
+it. Keep the subscription requirement for weekly usage.
+
+**Check.** `HarnessModelCatalogTests.listsClaudeModelsBeforeSignInWithoutEnablingSubscriptionUsage`
+replays signed-out initialization. In New Agent or Agent Settings, open Model for a signed-out
+Claude Code account on This Mac and on a running Linux Sandbox. Check that the picker shows
+Automatic and the reported aliases alongside the signed-out status.
+
+## 2026-12-17 — group reply completion stalled the macOS UI
+
+**Symptom.** A burst of completed replies interrupted typing and scrolling in long group chats.
+
+**Cause.** `TaskChats.complete` encoded each activity record and rewrote all saved rooms on the main
+actor before handing off the next request.
+
+**Cost.** A four-reply replay against 13.3 MB of synthetic history occupied the main thread for
+151–207 ms. JSON encoding accounted for most samples.
+
+**Rule.** Stage the files off the main actor and commit the atomic replacements in callback order.
+Check the room and routing revision before committing so an intervening edit survives. Dispatch
+dependent handoffs only after the transcript commit.
+
+**Check.** Run `app/macos/scripts/test.sh --no-parallel --filter TaskChatsTests`. The two-reply
+fixture checks that callbacks return before the save, a newer request survives, reply order and
+attribution survive reload, and existing activity and handoff tests still pass. In the four-reply
+replay, the callbacks returned in under 0.1 ms in total while the saves finished in the background.

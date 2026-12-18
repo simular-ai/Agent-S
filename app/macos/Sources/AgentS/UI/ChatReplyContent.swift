@@ -15,6 +15,7 @@ struct ChatReplyContent: View {
     var mentionFormatting: ChatMentionFormatting? = nil
     var latestBlockOnly = false
     var isEmailDraftEditable = false
+    var preparesMarkdownInBackground = false
 
     var body: some View {
         if !latestBlockOnly, let suggestions = ActionItem.suggestions(in: text) {
@@ -37,7 +38,8 @@ struct ChatReplyContent: View {
     }
 
     private func markdown(_ source: String) -> some View {
-        ChatMarkdown(markdown: source, mentionFormatting: mentionFormatting, latestBlockOnly: latestBlockOnly)
+        ChatMarkdown(markdown: source, mentionFormatting: mentionFormatting, latestBlockOnly: latestBlockOnly,
+                     preparesInBackground: preparesMarkdownInBackground)
     }
 }
 

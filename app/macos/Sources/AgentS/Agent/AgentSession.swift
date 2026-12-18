@@ -96,6 +96,39 @@ struct AgentConfig: Codable, Identifiable, Equatable {
     var boxName: String?
     var endpoint: String?
     var customModel: OpenAICompatibleModel?
+    var cerebrasModel: String?
+    var accountModels: [String: String]?
+    var accountThinkingLevels: [String: [String: String]]?
+
+    var accountModel: String {
+        get { provider.usesAccount ? accountModels?[provider.rawValue] ?? "" : "" }
+        set {
+            guard provider.usesAccount else { return }
+            var selections = accountModels ?? [:]
+            selections[provider.rawValue] = newValue.isEmpty ? nil : newValue
+            accountModels = selections.isEmpty ? nil : selections
+        }
+    }
+
+    var accountThinkingLevel: String {
+        get { provider.usesAccount ? accountThinkingLevels?[provider.rawValue]?[accountModel] ?? "" : "" }
+        set {
+            guard provider.usesAccount else { return }
+            var levels = accountThinkingLevels ?? [:]
+            var models = levels[provider.rawValue] ?? [:]
+            models[accountModel] = newValue.isEmpty ? nil : newValue
+            levels[provider.rawValue] = models.isEmpty ? nil : models
+            accountThinkingLevels = levels.isEmpty ? nil : levels
+        }
+    }
+
+    var modelConnection: OpenAICompatibleModel? {
+        switch provider {
+        case .cerebras: try? Cerebras.connection(model: cerebrasModel ?? Cerebras.defaultModel)
+        case .openAICompatible: customModel
+        default: nil
+        }
+    }
     var codexWorkspacePath: String? = nil
     var codexSandboxMode: CodexSandboxMode? = nil
     /// What the agent says about itself: what it can do, what it is good at, what it can access.
@@ -209,14 +242,20 @@ final class AgentSession: ObservableObject, Identifiable {
             if config.privacy != oldValue.privacy || config.harness != oldValue.harness
                 || config.provider != oldValue.provider || config.codexWorkspacePath != oldValue.codexWorkspacePath
                 || config.localCodexSandboxMode != oldValue.localCodexSandboxMode
-                || config.customModel != oldValue.customModel || config.ollamaModel != oldValue.ollamaModel
+                || config.modelConnection != oldValue.modelConnection || config.ollamaModel != oldValue.ollamaModel
                 || config.openRouterModel != oldValue.openRouterModel {
                 codexPermissionSession.close()
             }
             onChange?()
         }
     }
-    @Published private(set) var items: [ChatItem] = []
+    @Published private(set) var items: [ChatItem] = [] {
+        didSet {
+            if !updatingLastReply { transcriptRevision &+= 1 }
+        }
+    }
+    private(set) var transcriptRevision = 0
+    private var updatingLastReply = false
     @Published private(set) var individualTaskIndex = GroupChatTaskIndex()
     /// How many saved task titles this chat had recovered from their own requests on load.
     private(set) var retitledLegacyTasks = 0
@@ -1195,7 +1234,7 @@ final class AgentSession: ObservableObject, Identifiable {
         let command = harness.remoteShell(prompt: prompt, resume: resume, model: model, ollamaURL: ollamaURL,
                                           provider: provider, apiKey: apiKey, allowsSteering: steering != nil,
                                           modelLimits: modelLimits, acceptsImages: acceptsImages, guestImages: guestImages,
-                                          agentID: sandboxRunID)
+                                          agentID: sandboxRunID, thinkingLevel: config.accountThinkingLevel)
         guard !command.isEmpty else {
             notice("This harness and provider combination is unavailable in the sandbox.", isError: true)
             finishMemoryTurn(success: false)
@@ -1854,14 +1893,14 @@ final class AgentSession: ObservableObject, Identifiable {
                 try await runner.runOnBox(prompt: promptForModel, resume: resume, dataFolder: dataFolder, agentID: config.id,
                                           model: model, provider: config.provider, baseURL: baseURL, apiKey: apiKey,
                                           boxName: config.boxName, boxEndpoint: config.boxEndpoint,
-                                          modelLimits: limits,
+                                          modelLimits: limits, thinkingLevel: config.accountThinkingLevel,
                                           onSteeringReady: readiness, onEvent: onEvent)
             } else {
                 let sandboxMode = config.localCodexSandboxMode ?? .sandbox
                 let workspace = try config.codexWorkspacePath.map(CodexWorkspace.verify)
                 try await runner.run(prompt: promptForModel, resume: resume, dataFolder: dataFolder, agentID: config.id,
                                      model: model, provider: config.provider, baseURL: baseURL, apiKey: apiKey,
-                                     modelLimits: limits, workspace: workspace, sandboxMode: sandboxMode,
+                                     modelLimits: limits, thinkingLevel: config.accountThinkingLevel, workspace: workspace, sandboxMode: sandboxMode,
                                      permissionSession: permissionSession,
                                      grantOwnerID: grantOwnerID, grantSessionLabel: grantSessionLabel,
                                      contextTool: self?.contextHandler(slack: slack, github: github),
@@ -2370,7 +2409,10 @@ final class AgentSession: ObservableObject, Identifiable {
         let id = "\(turn)/text/\(id)"
         if let index = items.lastIndex(where: { $0.id == id }) {
             if append {
-                if !text.isEmpty { items[index].text += text }
+                guard !text.isEmpty else { return }
+                updatingLastReply = index == items.count - 1 && !items[index].isBlankAssistantMessage
+                defer { updatingLastReply = false }
+                items[index].text += text
             } else if text.isEmpty {
                 items.remove(at: index)
             } else if items[index].text != text {

@@ -3,6 +3,24 @@ import AgentSCore
 
 /// Agent configuration for first launch, cloud onboarding, and the + button.
 struct NewAgentSheet: View {
+    private enum RunChoice: Hashable {
+        case agent(AgentLocation)
+        case macOSSandbox
+
+        var location: AgentLocation {
+            if case let .agent(location) = self { return location }
+            return .linuxVM
+        }
+
+        var label: String {
+            switch self {
+            case .agent(.linuxVM): "Linux Sandbox"
+            case let .agent(location): location.displayName
+            case .macOSSandbox: "macOS Sandbox"
+            }
+        }
+    }
+
     enum CloudSetup {
         case sai
         case box(harness: Harness, provider: ModelProvider?)
@@ -37,11 +55,13 @@ struct NewAgentSheet: View {
         return false
     }
     private var isBoxOnboarding: Bool { isCloudOnboarding && computer == .box }
+    private var showsMacOSSandbox: Bool { runChoice == .macOSSandbox }
+    private var location: AgentLocation { runChoice.location }
     @State private var name: String
     @State private var handoffText: String = ""
     @State private var handoffAgentID: UUID?
     @State private var setupError: String?
-    @State private var location: AgentLocation
+    @State private var runChoice: RunChoice
     @State private var harness: Harness
     @State private var providerOverride: ModelProvider?
     @State private var codexSandboxMode: CodexSandboxMode = .fullAccess
@@ -49,8 +69,11 @@ struct NewAgentSheet: View {
     @State private var sandboxMemory: LinuxVM.MemoryAllocation?
     @State private var showsOllamaCatalog = false
     @State private var openRouterModel = OpenRouter.suggested[0]
+    @State private var accountModels: [String: String] = [:]
+    @State private var accountThinkingLevels: [String: [String: String]] = [:]
     @State private var openRouterZDR: Bool?
     @State private var customModel = OpenAICompatibleDraft()
+    @State private var cerebras = OpenAICompatibleDraft(provider: .cerebras)
     @State private var saiMachine = ""
     @State private var saiModel = "auto"
     @State private var computer: CloudComputer
@@ -69,12 +92,12 @@ struct NewAgentSheet: View {
         self.mode = mode
         switch mode {
         case .firstAgent:
-            _location = State(initialValue: .linuxVM)
+            _runChoice = State(initialValue: .agent(.linuxVM))
             _computer = State(initialValue: .sai)
             _harness = State(initialValue: .deepSeek)
             _name = State(initialValue: "Agent")
         case let .cloudOnboarding(choice, _, _):
-            _location = State(initialValue: .cloud)
+            _runChoice = State(initialValue: .agent(.cloud))
             switch choice {
             case .sai:
                 _computer = State(initialValue: .sai)
@@ -87,17 +110,17 @@ struct NewAgentSheet: View {
                 _name = State(initialValue: "Box Agent")
             }
         case .boxAgent:
-            _location = State(initialValue: .cloud)
+            _runChoice = State(initialValue: .agent(.cloud))
             _computer = State(initialValue: .box)
             _harness = State(initialValue: .claudeCode)
             _name = State(initialValue: "Box Agent")
         case let .newAgent(location):
-            _location = State(initialValue: location)
+            _runChoice = State(initialValue: .agent(location))
             _computer = State(initialValue: .sai)
             _harness = State(initialValue: location == .cloud ? .sai : .claudeCode)
             _name = State(initialValue: "Sai")
         case let .handoff(prompt, computer, suggestedName):
-            _location = State(initialValue: .cloud)
+            _runChoice = State(initialValue: .agent(.cloud))
             _computer = State(initialValue: computer)
             _harness = State(initialValue: computer == .sai ? .sai : .claudeCode)
             _name = State(initialValue: suggestedName)
@@ -130,7 +153,20 @@ struct NewAgentSheet: View {
                 if !isDefaultBoxSetup, !isHandoff || configuresHandoffAgent {
                     Section {
                         if isFirstAgent {
-                            Label(location.displayName, systemImage: location.symbol)
+                            if model.macOSVM.supportsSetup {
+                                runsPicker
+                            } else {
+                                Label(runChoice.label, systemImage: location.symbol)
+                            }
+                        } else {
+                            if !showsMacOSSandbox { TextField("Name", text: $name) }
+                            if !isCloudOnboarding && !isHandoff {
+                                runsPicker
+                            }
+                        }
+                        if showsMacOSSandbox {
+                            MacOSVMSetup(vm: model.macOSVM)
+                        } else if isFirstAgent {
                             Text("Your agent gets a separate desktop that runs on this Mac.")
                                 .font(.caption).foregroundStyle(.secondary)
                             Picker("Sandbox memory", selection: Binding(
@@ -141,24 +177,15 @@ struct NewAgentSheet: View {
                                     Text(SystemMemory.format(allocation.bytes)).tag(allocation)
                                 }
                             }
-                        } else {
-                            TextField("Name", text: $name)
-                            if !isCloudOnboarding && !isHandoff {
-                                Picker("Runs", selection: $location) {
-                                    ForEach(AgentLocation.allCases) { location in
-                                        Label(location.displayName, systemImage: location.symbol).tag(location)
-                                    }
-                                }
-                                .pickerStyle(.menu)
-                                Text(configuresNativeCodex
-                                     ? "Works in your Mac apps, Terminal, and files."
-                                     : location.summary)
-                                    .font(.caption).foregroundStyle(.secondary)
-                                if location == .thisMac {
-                                    Label(configuresNativeCodex ? "Review desktop actions before approving them."
-                                          : "Review each action before approving it.", systemImage: "exclamationmark.shield")
-                                        .font(.caption).foregroundStyle(.orange)
-                                }
+                        } else if !isCloudOnboarding && !isHandoff {
+                            Text(configuresNativeCodex
+                                 ? "Works in your Mac apps, Terminal, and files."
+                                 : location.summary)
+                                .font(.caption).foregroundStyle(.secondary)
+                            if location == .thisMac {
+                                Label(configuresNativeCodex ? "Review desktop actions before approving them."
+                                      : "Review each action before approving it.", systemImage: "exclamationmark.shield")
+                                    .font(.caption).foregroundStyle(.orange)
                             }
                         }
                     }
@@ -174,7 +201,7 @@ struct NewAgentSheet: View {
                 }
                 if isDefaultBoxSetup {
                     defaultBoxComputerSection
-                } else if setsUpComputer, location == .cloud, computer == .box || (!isCloudOnboarding && !isHandoff) {
+                } else if !showsMacOSSandbox, setsUpComputer, location == .cloud, computer == .box || (!isCloudOnboarding && !isHandoff) {
                     Section("Computer") {
                         if !isBoxOnboarding, !isHandoff {
                             Picker("Computer", selection: $computer) {
@@ -215,10 +242,10 @@ struct NewAgentSheet: View {
                         }
                     }
                 }
-                if setsUpComputer, harness == .sai {
+                if !showsMacOSSandbox, setsUpComputer, harness == .sai {
                     saiSection
                 }
-                if cloudComputer != .sai, !isHandoff || configuresHandoffAgent {
+                if !showsMacOSSandbox, cloudComputer != .sai, !isHandoff || configuresHandoffAgent {
                     Section("Harness") {
                         Picker("Harness", selection: Binding(get: { harness }, set: selectHarness)) {
                             ForEach(availableHarnesses) { Text($0.displayName).tag($0) }
@@ -241,7 +268,7 @@ struct NewAgentSheet: View {
                         }
                     }
                 }
-                if harness != .sai, !isHandoff || configuresHandoffAgent {
+                if !showsMacOSSandbox, harness != .sai, !isHandoff || configuresHandoffAgent {
                     Section("Model") {
                         if availableProviders.count > 1 {
                             Picker("Provider", selection: Binding(
@@ -283,20 +310,29 @@ struct NewAgentSheet: View {
                             ), appliesOnCreate: true)
                             OpenRouterModelSearch(selection: $openRouterModel, showsSelectedInput: false)
                             if !isFirstAgent { KeySetup.openRouter(model) }
+                        } else if selectedProvider == .cerebras {
+                            CerebrasFields(draft: $cerebras)
                         } else if selectedProvider == .openAICompatible {
                             OpenAICompatibleFields(draft: $customModel, harness: harness)
                             DisclosureGroup("Advanced") { OpenAICompatibleTokenFields(draft: $customModel) }
                         } else if let notice = selectedProvider.accountDataNotice {
-                            LabeledContent("Model", value: "Automatic")
+                            let provider = selectedProvider
+                            AccountModelPicker(route: .init(provider: provider, inSandbox: location == .linuxVM), selection: Binding(
+                                get: { accountModels[provider.rawValue] ?? "" },
+                                set: { accountModels[provider.rawValue] = $0.isEmpty ? nil : $0 }
+                            ), thinkingLevel: Binding(
+                                get: { accountThinkingLevels[provider.rawValue]?[accountModels[provider.rawValue] ?? ""] ?? "" },
+                                set: { accountThinkingLevels[provider.rawValue, default: [:]][accountModels[provider.rawValue] ?? ""] = $0.isEmpty ? nil : $0 }
+                            ))
                             if let billing = selectedProvider.accountBillingLabel {
                                 LabeledContent("Billing", value: billing)
                             }
-                            Text("Sign in after creating the agent. \(notice)")
+                            Text("If needed, sign in after creating the agent. \(notice)")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }
-                if !isFirstAgent, !isCloudOnboarding, !isHandoff, !isDefaultBoxSetup {
+                if !showsMacOSSandbox, !isFirstAgent, !isCloudOnboarding, !isHandoff, !isDefaultBoxSetup {
                     Section {
                         Text("A new agent starts with its own chat and harness session.")
                             .font(.caption).foregroundStyle(.secondary)
@@ -311,28 +347,12 @@ struct NewAgentSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding([.horizontal, .bottom], 12)
             }
-            Divider()
-            HStack {
-                if case let .cloudOnboarding(_, back, _) = mode {
-                    Button("Back", action: back).keyboardShortcut(.cancelAction)
-                    Spacer()
-                } else {
-                    if isFirstAgent {
-                        Text("Next, set up the sandbox and connect your model.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if !isFirstAgent, !isDefaultBoxSetup {
-                        Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                    }
-                }
-                Button(createTitle) { create() }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!canCreate)
+            if !showsMacOSSandbox || !isFirstAgent {
+                Divider()
+                footer
             }
-            .padding(12)
         }
+
         .frame(minWidth: isDefaultBoxSetup ? nil : 520, idealWidth: 520, maxWidth: 520)
         .frame(minHeight: isDefaultBoxSetup || isFirstAgent || isCloudOnboarding ? nil : 600, idealHeight: 600,
                maxHeight: isDefaultBoxSetup ? .infinity : isFirstAgent || isCloudOnboarding ? 620 : 600)
@@ -341,6 +361,9 @@ struct NewAgentSheet: View {
         }
         .onChange(of: computer) { _, _ in fitHarness() }
         .onChange(of: location) { _, _ in fitHarness() }
+        .onChange(of: runChoice) { _, choice in
+            if choice == .macOSSandbox { model.macOSVM.open() }
+        }
         .onAppear {
             if isHandoff { handoffAgentID = savedHandoffAgents.first?.id }
             if isDefaultBoxSetup {
@@ -371,6 +394,49 @@ struct NewAgentSheet: View {
             }
         }
         .onDisappear { resetCustomSaiDiscovery() }
+    }
+
+    private var footer: some View {
+        HStack {
+            if case let .cloudOnboarding(_, back, _) = mode {
+                Button("Back", action: back).keyboardShortcut(.cancelAction)
+                Spacer()
+            } else {
+                if isFirstAgent {
+                    Text("Next, set up the sandbox and connect your model.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if !isFirstAgent, !isDefaultBoxSetup {
+                    Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                }
+            }
+            if !showsMacOSSandbox {
+                Button(createTitle) { create() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!canCreate)
+            }
+        }
+        .padding(12)
+    }
+
+    private var runsPicker: some View {
+        Picker("Runs", selection: $runChoice) {
+            runOption(.agent(.linuxVM))
+            if model.macOSVM.supportsSetup {
+                runOption(.macOSSandbox)
+            }
+            if !isFirstAgent {
+                runOption(.agent(.thisMac))
+                runOption(.agent(.cloud))
+            }
+        }
+        .pickerStyle(.menu)
+    }
+
+    private func runOption(_ choice: RunChoice) -> some View {
+        Label(choice.label, systemImage: choice.location.symbol).tag(choice)
     }
 
     private var defaultBoxComputerSection: some View {
@@ -482,14 +548,15 @@ struct NewAgentSheet: View {
     private var handoffBrief: String { handoffText.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private var canCreate: Bool {
+        guard !showsMacOSSandbox else { return false }
         if isHandoff {
             guard !handoffBrief.isEmpty else { return false }
             if let handoffAgentID { return savedHandoffAgents.contains { $0.id == handoffAgentID } }
             if matchingHandoffAgent != nil { return true }
         }
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        if selectedProvider == .openAICompatible,
-           customModel.configuration == nil || customModel.enteredKey.isEmpty { return false }
+        if selectedProvider.usesOpenAICompatibleProxy,
+           selectedConnection.configuration == nil || selectedConnection.enteredKey.isEmpty { return false }
         if isDefaultBoxSetup {
             return model.defaultBoxAgent == nil && model.hasBoxKey && model.boxComputer != nil
                 && installedBoxHarnesses.contains(harness) && BoxAccount.installedHarnesses.contains(harness)
@@ -704,6 +771,10 @@ struct NewAgentSheet: View {
 
     private var availableProviders: [ModelProvider] { ModelProvider.allowed(at: location, harness: harness, computer: cloudComputer) }
 
+    private var selectedConnection: OpenAICompatibleDraft {
+        selectedProvider == .cerebras ? cerebras : customModel
+    }
+
     private var selectedProvider: ModelProvider {
         let preferred: ModelProvider = switch harness {
         case .claudeCode: .claudeAccount
@@ -747,8 +818,7 @@ struct NewAgentSheet: View {
             return
         }
         let usesCustomSai = cloudComputer == .sai && endpoint != nil
-        let usesCustomModel = harness != .sai && selectedProvider == .openAICompatible
-        let customKey = usesCustomModel ? customModel.enteredKey : ""
+        let customKey = selectedProvider.usesOpenAICompatibleProxy ? selectedConnection.enteredKey : ""
         let config = AgentConfig(
             name: name.trimmingCharacters(in: .whitespacesAndNewlines), privacy: location.mode(for: selectedProvider), harness: harness,
             provider: selectedProvider,
@@ -758,7 +828,10 @@ struct NewAgentSheet: View {
             boxName: boxName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? nil : boxName.trimmingCharacters(in: .whitespacesAndNewlines),
             endpoint: endpoint,
-            customModel: usesCustomModel ? customModel.configuration : nil,
+            customModel: selectedProvider == .openAICompatible ? customModel.configuration : nil,
+            cerebrasModel: selectedProvider == .cerebras ? cerebras.configuration?.model : nil,
+            accountModels: accountModels.isEmpty ? nil : accountModels,
+            accountThinkingLevels: accountThinkingLevels.isEmpty ? nil : accountThinkingLevels,
             codexSandboxMode: configuresNativeCodex ? codexSandboxMode : nil,
             isDefaultBoxAgent: isDefaultBoxSetup ? true : nil)
         let newAgent: AgentSession?

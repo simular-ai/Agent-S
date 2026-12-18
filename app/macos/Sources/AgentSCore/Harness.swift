@@ -37,17 +37,17 @@ public enum Harness: String, CaseIterable, Identifiable, Codable, Sendable {
     public func remoteShell(prompt: String, resume: String?, model: String, ollamaURL: String,
                             provider: ModelProvider = .ollama, apiKey: String? = nil, allowsSteering: Bool = false,
                             modelLimits: ModelTokenLimits? = nil, acceptsImages: Bool = false,
-                            guestImages: [DeepSeekGuestImage] = [], agentID: UUID? = nil) -> String {
+                            guestImages: [DeepSeekGuestImage] = [], agentID: UUID? = nil, thinkingLevel: String = "") -> String {
         let mode = AgentLocation.linuxVM.mode(for: provider)
         guard ModelProvider.allowed(in: mode, harness: self, computer: nil).contains(provider) else { return "" }
         let guestPort = URLComponents(string: ollamaURL)?.port.flatMap { UInt16(exactly: $0) } ?? 11434
         return switch self {
         case .claudeCode:
             ClaudeCommand(prompt: prompt, resume: resume, model: model, ollamaURL: ollamaURL, provider: provider,
-                          apiKey: apiKey, modelLimits: modelLimits).remoteShell
+                          apiKey: apiKey, modelLimits: modelLimits, thinkingLevel: thinkingLevel).remoteShell
         case .codex:
             CodexCommand(prompt: prompt, resume: resume, model: model, provider: provider,
-                         apiKey: apiKey, guestPort: guestPort, modelLimits: modelLimits).remoteShell
+                         apiKey: apiKey, guestPort: guestPort, modelLimits: modelLimits, thinkingLevel: thinkingLevel).remoteShell
         case .deepSeek:
             DeepSeekCommand(prompt: prompt, resume: resume, model: model, provider: provider,
                             apiKey: apiKey, guestPort: guestPort, allowsSteering: allowsSteering,
@@ -162,6 +162,7 @@ public enum AgentInstructions {
         - \(run("ui click 12", "Click the window control")), \
         \(run("ui type 21 'hello' --enter", "Enter text into the window")), \
         \(run("ui key ctrl+l", "Press the keyboard shortcut"))
+        - \(run(#"ui plan '{"window":"<title from ui tree>","steps":[{"action":"click","target":{"role":"button","name":"Save"},"expect":{"role":"text","name":"Saved"}},{"action":"fill","target":{"role":"textbox","name":"Search"},"text":"hello"}]}'"#, "Run the checked screen steps"))   run 1-8 click or fill steps in one call. After each one it checks the expected result (for a click) or the typed value (for a fill) and stops before the next step when the check fails, so an unexpected dialog is not clicked through. Use the exact window title on the first line of ui tree, and exact roles and names. Keep secrets out of plans.
         - \(run("ui screenshot", "Capture the current screen"))   capture the screen; \(look) to see it.
         A native file picker, permission prompt, or system dialog can appear over Chromium without appearing in a web snapshot.
         Switch to ui tree when you expect a native dialog or a webpage stops responding after an action. If ui tree is empty or
@@ -196,6 +197,7 @@ public struct CodexCommand: Equatable, Sendable {
     public var prompt: String
     public var resume: String?
     public var model: String
+    public var thinkingLevel: String
     public var provider: ModelProvider
     /// For hosted models, the Mac proxy's token.
     public var apiKey: String
@@ -203,10 +205,12 @@ public struct CodexCommand: Equatable, Sendable {
     private let modelLimits: ModelTokenLimits?
 
     public init(prompt: String, resume: String?, model: String, provider: ModelProvider = .ollama,
-                apiKey: String? = nil, guestPort: UInt16 = 11434, modelLimits: ModelTokenLimits? = nil) {
+                apiKey: String? = nil, guestPort: UInt16 = 11434, modelLimits: ModelTokenLimits? = nil,
+                thinkingLevel: String = "") {
         self.prompt = prompt
         self.resume = resume
         self.model = model
+        self.thinkingLevel = thinkingLevel
         self.provider = provider
         self.apiKey = apiKey ?? provider.placeholderKey
         self.guestPort = guestPort
@@ -218,7 +222,7 @@ public struct CodexCommand: Equatable, Sendable {
         return switch provider {
         case .ollama:
             ["-c", quote(#"model_provider="ollama""#)]
-        case .openRouter, .openAICompatible:
+        case .openRouter, .openAICompatible, .cerebras:
             ["-c", quote("model_provider=\"saige\""),
              "-c", quote(#"model_providers.saige={name="\#(name) via Agent S",base_url="http://127.0.0.1:\#(guestPort)/v1",env_key="AGENT_S_PROXY_KEY",wire_api="responses"}"#)]
         case .codexAccount:
@@ -250,7 +254,9 @@ public struct CodexCommand: Equatable, Sendable {
         var environment = usesAccount ? SandboxAccount.profileEnvironment(for: provider) + "DISPLAY=:0 "
             : "DISPLAY=:0 AGENT_S_PROXY_KEY=\(quote(apiKey)) "
         if provider == .ollama { environment += "CODEX_OSS_BASE_URL=http://127.0.0.1:\(guestPort)/v1 " }
-        let bridge = ["exec", "node", "-e", quote(SandboxCodexBridge.source), "--", quote(resume ?? ""), quote(prompt)]
+        let bridge = ["exec", "node", "-e", quote(SandboxCodexBridge.source), "--",
+                      quote(resume ?? ""), quote(prompt), quote(model),
+                      quote(usesAccount ? thinkingLevel : ""), quote(usesAccount ? "account" : "")]
         return "cd ~/work && " + environment + (bridge + options).joined(separator: " ")
     }
 
@@ -278,7 +284,7 @@ public enum CodexStream {
             return [.steeringUnconfirmed(id: id)]
         case "thread.started":
             guard let id = object["thread_id"] as? String else { return [] }
-            return [.started(sessionId: id, model: nil)]
+            return [.started(sessionId: id, model: object["model"] as? String)]
 
         case "item.started", "item.completed":
             guard let item = object["item"] as? [String: Any],
