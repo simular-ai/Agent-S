@@ -2,6 +2,20 @@
 
 Mistakes about how a change is verified, reviewed and merged, rather than about the product.
 
+## 2026-12-17 — CI accepted the invalid-password fixture
+
+**Symptom.** The macOS CI runner kept the password that `MacOSVMTests` expected it to replace.
+
+**Cause.** `replacesAnInvalidGuestPasswordAndKeepsTheValidatedPassword` relied on Virtualization's
+password composition rules, which differed between the developer Mac and the CI runner.
+
+**Cost.** The test failed in CI even though Agent S correctly kept a password the host accepted.
+
+**Rule.** Exercise the replacement path with a password beyond the framework's byte limit.
+
+**Check.** `swift test` verifies that the replacement passes validation, is written to disk, and
+is reused when provisioning options are read again.
+
 ## 2026-12-07 — merging past the review requirement
 
 **Symptom.** Two PRs in a row were merged by the author with the admin override, because `main`

@@ -4,6 +4,20 @@ A group chat is a room of members, a transcript, and a queue of requests. A repl
 `AgentSession` each time, so anything that has to outlive one reply belongs to the room, not the
 session.
 
+## 2026-12-17 — the deletion test checked for idle before reply cleanup finished
+
+**Symptom.** The active-reply deletion test intermittently found work still active after the session stopped.
+
+**Cause.** `TaskChatsTests.deletingRoomStopsActiveReplyWithoutRestoringHistory` waited for the session
+to stop. `TaskChats.hasActiveRuns` also tracks pending completion work.
+
+**Cost.** The test failed in macOS CI before checking the final persisted state.
+
+**Rule.** Wait for the stopped session's completion task before checking that a deleted room stays deleted.
+
+**Check.** `swift test` verifies that the room is absent both in memory and when reloaded from disk
+after completion settles.
+
 ## 2026-12-15 — review routing blocked a named agent
 
 **Symptom.** A person could not send a review request to an agent that had worked on the pull request.

@@ -13,11 +13,14 @@ struct MacOSVMTests {
         try files.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? files.removeItem(at: folder) }
         let passwordFile = folder.appendingPathComponent("password")
-        try "AAaa12345678!".write(to: passwordFile, atomically: true, encoding: .utf8)
+        // Virtualization caps password size at 511 bytes. Composition rules vary by host.
+        let oversizedPassword = String(repeating: "Aa1!", count: 256)
+        try oversizedPassword.write(to: passwordFile, atomically: true, encoding: .utf8)
 
         let options = try MacOSVM.provisioningOptions(passwordFile: passwordFile)
         try options.validate()
-        #expect(options.password != "AAaa12345678!")
+        #expect(options.password != oversizedPassword)
+        #expect(try String(contentsOf: passwordFile, encoding: .utf8) == options.password)
         #expect(options.logsInAutomatically)
         #expect(try MacOSVM.provisioningOptions(passwordFile: passwordFile).password == options.password)
     }

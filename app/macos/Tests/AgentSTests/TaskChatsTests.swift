@@ -156,8 +156,10 @@ struct TaskChatsTests {
         while session.isRunning && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
-        #expect(!session.isRunning)
+        try #require(!session.isRunning)
+        await chats.completionTask?.value
         #expect(!chats.hasActiveRuns)
+        #expect(chats.rooms.isEmpty)
         #expect(TaskChats(files: files).rooms.isEmpty)
     }
 
