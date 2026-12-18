@@ -4,12 +4,12 @@ import Combine
 import AgentSCore
 
 struct AccountModelCatalog {
-    enum CodexSignIn: Equatable {
+    enum SignIn: Equatable {
         case signedIn, signedOut, unknown
     }
 
     let modelCatalog: HarnessModelCatalog
-    var codexSignIn: CodexSignIn? = nil
+    let signIn: SignIn
 }
 
 /// The app's state and the order things happen in: prepare the guest, boot it, find it, relay
@@ -2102,9 +2102,20 @@ final class AppModel: ObservableObject {
         switch route.provider {
         case .codexAccount: return try await CodexAccount.modelCatalog(dataFolder: files.root, sandbox: sandbox)
         case .claudeAccount:
-            return try await ClaudeAccount.modelCatalog(dataFolder: files.root, sandbox: sandbox)
-                .map { AccountModelCatalog(modelCatalog: $0) }
+            async let signIn = claudeCatalogSignIn(for: route)
+            guard let catalog = try await ClaudeAccount.modelCatalog(dataFolder: files.root, sandbox: sandbox) else {
+                return nil
+            }
+            return await AccountModelCatalog(modelCatalog: catalog, signIn: signIn)
         default: return nil
+        }
+    }
+
+    private func claudeCatalogSignIn(for route: AccountRoute) async -> AccountModelCatalog.SignIn {
+        do {
+            return try await accountPlan(route) == nil ? .signedOut : .signedIn
+        } catch {
+            return .unknown
         }
     }
 

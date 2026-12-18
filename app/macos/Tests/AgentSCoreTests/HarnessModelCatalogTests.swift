@@ -26,4 +26,12 @@ struct HarnessModelCatalogTests {
         #expect(ClaudeUsageCheck.modelCatalog(from: line.replacingOccurrences(of: "firstParty", with: "bedrock")) == nil)
         #expect(ClaudeUsageCheck.modelCatalog(from: line.replacingOccurrences(of: "agent-s-usage", with: "other")) == nil)
     }
+
+    @Test func listsClaudeModelsBeforeSignInWithoutEnablingSubscriptionUsage() throws {
+        let line = #"{"type":"control_response","response":{"subtype":"success","request_id":"agent-s-usage","response":{"account":{"apiProvider":"firstParty"},"models":[{"value":"default","resolvedModel":"claude-current","displayName":"Default (recommended)"},{"value":"opus","resolvedModel":"claude-current","displayName":"Opus"},{"value":"fable","displayName":"Fable"},{"value":"sonnet","displayName":"Sonnet"},{"value":"haiku","displayName":"Haiku"}],"commands":[{"name":"usage","builtin":true}]}}}"#
+        let catalog = try #require(ClaudeUsageCheck.modelCatalog(from: line))
+        #expect(catalog.models.map(\.id) == ["opus", "fable", "sonnet", "haiku"])
+        #expect(catalog.defaultModel?.modelID == "claude-current")
+        #expect(ClaudeUsageCheck.canRequestUsage(from: line) == false)
+    }
 }

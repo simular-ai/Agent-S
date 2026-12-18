@@ -92,6 +92,23 @@ signed-out, and failing account responses. Each case must load both pages of mod
 native picker, open New Agent, select Linux Sandbox and the Codex account on a running sandbox,
 and open Model. A signed-out profile should show the catalog and a signed-out status together.
 
+## 2026-12-17 — signed-out Claude Code hid its model catalog
+
+**Symptom.** The Claude Code picker showed only Automatic before sign-in.
+
+**Cause.** The model parser required a subscription plan from Claude Code initialization, which
+returns first-party model aliases even when the profile is signed out.
+
+**Cost.** Users could not browse Claude Code’s available aliases before connecting an account.
+
+**Rule.** Read the first-party catalog independently of sign-in and show the account status beside
+it. Keep the subscription requirement for weekly usage.
+
+**Check.** `HarnessModelCatalogTests.listsClaudeModelsBeforeSignInWithoutEnablingSubscriptionUsage`
+replays signed-out initialization. In New Agent or Agent Settings, open Model for a signed-out
+Claude Code account on This Mac and on a running Linux Sandbox. Check that the picker shows
+Automatic and the reported aliases alongside the signed-out status.
+
 ## 2026-12-17 — group reply completion stalled the macOS UI
 
 **Symptom.** A burst of completed replies interrupted typing and scrolling in long group chats.

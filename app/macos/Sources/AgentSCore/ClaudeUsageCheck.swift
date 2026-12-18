@@ -27,7 +27,7 @@ public enum ClaudeUsageCheck {
     }
 
     public static func modelCatalog(from line: String) -> HarnessModelCatalog? {
-        guard let reply = initializationReply(from: line), let response = accountMetadata(from: reply),
+        guard let reply = initializationReply(from: line), let response = firstPartyMetadata(from: reply),
               let models = response["models"] as? [[String: Any]] else { return nil }
         return .claude(models)
     }
@@ -40,11 +40,17 @@ public enum ClaudeUsageCheck {
     }
 
     private static func accountMetadata(from reply: [String: Any]) -> [String: Any]? {
+        guard let response = firstPartyMetadata(from: reply),
+              let account = response["account"] as? [String: Any],
+              let plan = account["subscriptionType"] as? String, !plan.isEmpty else { return nil }
+        return response
+    }
+
+    private static func firstPartyMetadata(from reply: [String: Any]) -> [String: Any]? {
         guard reply["subtype"] as? String == "success",
               let response = reply["response"] as? [String: Any],
               let account = response["account"] as? [String: Any],
-              account["apiProvider"] as? String == "firstParty",
-              let plan = account["subscriptionType"] as? String, !plan.isEmpty else { return nil }
+              account["apiProvider"] as? String == "firstParty" else { return nil }
         return response
     }
 

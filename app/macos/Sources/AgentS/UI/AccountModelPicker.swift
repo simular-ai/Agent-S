@@ -56,11 +56,12 @@ struct AccountModelCatalogSheet: View {
     }
 
     private var signInDescription: String? {
-        guard case let .loaded(catalog) = state, let signIn = catalog.codexSignIn else { return nil }
-        switch signIn {
-        case .signedIn: return "Signed in to ChatGPT."
-        case .signedOut: return "Signed out of ChatGPT. Sign in to check which models your account can use."
-        case .unknown: return "Couldn’t check ChatGPT sign-in."
+        guard case let .loaded(catalog) = state else { return nil }
+        let account = route.provider == .codexAccount ? "ChatGPT" : "Claude"
+        switch catalog.signIn {
+        case .signedIn: return "Signed in to \(account)."
+        case .signedOut: return "Signed out of \(account). Sign in to check which models your account can use."
+        case .unknown: return "Couldn’t check \(account) sign-in."
         }
     }
 

@@ -41,11 +41,11 @@ struct CodexAccountModelCatalogTests {
 
         #expect(result.modelCatalog.models.map(\.id) == ["first-model", "second-model"])
         #expect(result.modelCatalog.defaultModel?.id == "first-model")
-        let expectedStatus: AccountModelCatalog.CodexSignIn = switch scenario {
+        let expectedStatus: AccountModelCatalog.SignIn = switch scenario {
         case "signed-out": .signedOut
         case "signed-in": .signedIn
         default: .unknown
         }
-        #expect(result.codexSignIn == expectedStatus)
+        #expect(result.signIn == expectedStatus)
     }
 }

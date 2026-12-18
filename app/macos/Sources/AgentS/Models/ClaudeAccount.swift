@@ -34,7 +34,15 @@ enum ClaudeAccount {
 
     @MainActor
     static func modelCatalog(dataFolder: URL, sandbox: (shell: GuestShell, ip: String)?) async throws -> HarnessModelCatalog? {
-        try await withMetadataProcess(dataFolder: dataFolder, sandbox: sandbox) { writer, output in
+        if sandbox == nil {
+            guard BoxAccount.claude != nil else { return nil }
+            let directory = profile(in: dataFolder)
+            if !FileManager.default.fileExists(atPath: directory.path) {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                        attributes: [.posixPermissions: 0o700])
+            }
+        }
+        return try await withMetadataProcess(dataFolder: dataFolder, sandbox: sandbox) { writer, output in
             // EOF after initialization is sufficient. No message or slash command is sent.
             try writer.close()
             for await event in output.lines {

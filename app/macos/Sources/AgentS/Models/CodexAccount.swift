@@ -103,10 +103,10 @@ enum CodexAccount {
                 throw CodexFailure("Codex repeated a page in its model list.")
             }
         } while cursor != nil
-        return await AccountModelCatalog(modelCatalog: .codex(rows), codexSignIn: signIn)
+        return await AccountModelCatalog(modelCatalog: .codex(rows), signIn: signIn)
     }
 
-    private static func catalogSignIn(on connection: CodexConnection) async -> AccountModelCatalog.CodexSignIn {
+    private static func catalogSignIn(on connection: CodexConnection) async -> AccountModelCatalog.SignIn {
         do {
             let result = try await connection.request("account/read", ["refreshToken": false], timeout: .seconds(3))
             if result["account"] is NSNull { return .signedOut }
