@@ -6,6 +6,28 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Agent S</title>
         <item>
+            <title>0.3.21</title>
+            <pubDate>Thu, 17 Dec 2026 20:58:11 -0800</pubDate>
+            <sparkle:version>19</sparkle:version>
+            <sparkle:shortVersionString>0.3.21</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[## macOS
+
+- Browse the models reported by Codex and Claude Code in the chat model menu and Agent Settings. Search by name or model ID, see the default and sign-in status, and set thinking levels for models that support them.
+- Choose Linux Sandbox or macOS Sandbox when setting up agents. macOS Sandbox setup shows download progress on supported Apple silicon Macs.
+- Connect OpenRouter in the browser or add a key manually. DeepSeek Harness also supports Cerebras (ZDR).
+- Agents can run short sequences of clicks and text entry with a check after each step. Group replies and streaming chat keep the app responsive while it saves activity.
+
+## Windows
+
+- Enable Auto approve for group chats and choose whether an agent brings its memory when joining another group.
+- Group chat assigns tasks using agent names, fit, and current load.
+- Connect GitHub from the sidebar and create a token for an organization from the connection flow.
+]]></description>
+            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.21/Agent-S-macOS-0.3.21-arm64.dmg" length="191903279" type="application/octet-stream" sparkle:edSignature="YWtydVU6l4pZvBcshNs6+2SGcjlsGUru5C3Fo7v3e6bfu+mSvA3eyN4zVLHvSHooOdm18Waq6UpruAd3LIu6Dw=="/>
+        </item>
+        <item>
             <title>0.3.20</title>
             <pubDate>Sun, 13 Dec 2026 15:17:30 -0800</pubDate>
             <sparkle:version>18</sparkle:version>
@@ -183,6 +205,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: CZ7o3tMtqVH33NUxg7IWfhf48Qdt+DWYNsWCTHnLDIw56kSi61LQbxDbwVFMMBLRL4ascjD07XVMgfa+9YhUDw==
-length: 15261
+edSignature: s6eFCYdTfhHfvJeR2mpz+D/uNSbNdHlRoFubK7MoeswXK9kdOBP5xPkweVctpKSOPnp6PodqtoaOjihVy22+AA==
+length: 16973
 -->
