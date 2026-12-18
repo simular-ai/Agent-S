@@ -33,7 +33,7 @@ struct AccountModelCatalogSheet: View {
     @Binding var selection: String
     private enum LoadState {
         case loading, unavailable, failed
-        case loaded(HarnessModelCatalog)
+        case loaded(AccountModelCatalog)
     }
 
     @State private var state: LoadState = .loading
@@ -51,8 +51,17 @@ struct AccountModelCatalogSheet: View {
     }
 
     private var catalog: HarnessModelCatalog? {
-        if case let .loaded(catalog) = state { return catalog }
+        if case let .loaded(catalog) = state { return catalog.modelCatalog }
         return nil
+    }
+
+    private var signInDescription: String? {
+        guard case let .loaded(catalog) = state, let signIn = catalog.codexSignIn else { return nil }
+        switch signIn {
+        case .signedIn: return "Signed in to ChatGPT."
+        case .signedOut: return "Signed out of ChatGPT. Sign in to check which models your account can use."
+        case .unknown: return "Couldn’t check ChatGPT sign-in."
+        }
     }
 
     private var loading: Bool {
@@ -83,6 +92,9 @@ struct AccountModelCatalogSheet: View {
                 Text("\(harnessName) models").font(.headline)
                 Text(route.inSandbox ? "Linux Sandbox account" : "This Mac account")
                     .font(.caption).foregroundStyle(.secondary)
+                if let signInDescription {
+                    Text(signInDescription).font(.caption).foregroundStyle(.secondary)
+                }
             }
             TextField("Search by name or model ID", text: $query)
                 .textFieldStyle(.roundedBorder)
@@ -110,7 +122,7 @@ struct AccountModelCatalogSheet: View {
                         Text("No model list available. Check that \(harnessName) is installed and signed in.")
                             .foregroundStyle(.secondary)
                     case let .loaded(catalog):
-                        if catalog.models.isEmpty {
+                        if catalog.modelCatalog.models.isEmpty {
                             Text("\(harnessName) reported no selectable models.").foregroundStyle(.secondary)
                         } else if models.isEmpty {
                             Text("No matching models.").foregroundStyle(.secondary)

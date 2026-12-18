@@ -76,6 +76,22 @@ These scenarios describe the desired acceptance checks for a future fix.
    commit. Keep credentialed usage and production-computer checks separate from the deterministic
    PR suite.
 
+## 2026-12-17 — signed-out Codex hid its model catalog
+
+**Symptom.** The Linux Sandbox Codex picker showed only Automatic while Codex could report a catalog.
+
+**Cause.** The picker asked for `model/list` only after `account/read` reported a ChatGPT account.
+
+**Cost.** Users could not browse model names, IDs, or descriptions before signing in.
+
+**Rule.** Query the harness catalog independently of authentication. Show ChatGPT sign-in
+status alongside the models Codex reports.
+
+**Check.** `CodexAccountModelCatalogTests` drives the app's subprocess connection with signed-in,
+signed-out, and failing account responses. Each case must load both pages of models. To check the
+native picker, open New Agent, select Linux Sandbox and the Codex account on a running sandbox,
+and open Model. A signed-out profile should show the catalog and a signed-out status together.
+
 ## 2026-12-17 — group reply completion stalled the macOS UI
 
 **Symptom.** A burst of completed replies interrupted typing and scrolling in long group chats.

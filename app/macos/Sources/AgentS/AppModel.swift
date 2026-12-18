@@ -3,6 +3,15 @@ import AppKit
 import Combine
 import AgentSCore
 
+struct AccountModelCatalog {
+    enum CodexSignIn: Equatable {
+        case signedIn, signedOut, unknown
+    }
+
+    let modelCatalog: HarnessModelCatalog
+    var codexSignIn: CodexSignIn? = nil
+}
+
 /// The app's state and the order things happen in: prepare the guest, boot it, find it, relay
 /// Ollama to it, wait for its first-boot setup, then chat.
 @MainActor
@@ -2083,16 +2092,18 @@ final class AppModel: ObservableObject {
 
     func accountCatalogUnavailableReason(for route: AccountRoute) -> String? {
         if !accountComputerReady(for: route) { return "Turn on the Linux Sandbox to load its models." }
-        if accountSignIns[route] != nil { return "Finish signing in to load the model list." }
+        if route.provider == .claudeAccount, accountSignIns[route] != nil { return "Finish signing in to load the model list." }
         return nil
     }
 
-    func accountModelCatalog(for route: AccountRoute) async throws -> HarnessModelCatalog? {
+    func accountModelCatalog(for route: AccountRoute) async throws -> AccountModelCatalog? {
         guard accountCatalogUnavailableReason(for: route) == nil else { return nil }
         let sandbox = route.inSandbox ? guestIP.map { (shell: shell, ip: $0) } : nil
         switch route.provider {
         case .codexAccount: return try await CodexAccount.modelCatalog(dataFolder: files.root, sandbox: sandbox)
-        case .claudeAccount: return try await ClaudeAccount.modelCatalog(dataFolder: files.root, sandbox: sandbox)
+        case .claudeAccount:
+            return try await ClaudeAccount.modelCatalog(dataFolder: files.root, sandbox: sandbox)
+                .map { AccountModelCatalog(modelCatalog: $0) }
         default: return nil
         }
     }

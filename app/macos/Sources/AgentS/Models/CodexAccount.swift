@@ -70,15 +70,21 @@ enum CodexAccount {
         return WeeklySubscriptionLimit.codex(from: limits)
     }
 
-    static func modelCatalog(dataFolder: URL, sandbox: (shell: GuestShell, ip: String)?) async throws -> HarnessModelCatalog? {
-        let connection = if let sandbox {
-            try CodexConnection(process: sandboxProcess(shell: sandbox.shell, ip: sandbox.ip), hidesProtocolErrors: true)
-        } else {
-            try connect(dataFolder: dataFolder)
+    static func modelCatalog(dataFolder: URL, sandbox: (shell: GuestShell, ip: String)?) async throws -> AccountModelCatalog {
+        if let sandbox {
+            return try await modelCatalog(process: sandboxProcess(shell: sandbox.shell, ip: sandbox.ip))
         }
+        return try await modelCatalog(on: connect(dataFolder: dataFolder))
+    }
+
+    static func modelCatalog(process: Process) async throws -> AccountModelCatalog {
+        try await modelCatalog(on: CodexConnection(process: process, hidesProtocolErrors: true))
+    }
+
+    private static func modelCatalog(on connection: CodexConnection) async throws -> AccountModelCatalog {
         defer { connection.close() }
         try await connection.initialize()
-        guard try await accountPlan(on: connection) != nil else { return nil }
+        async let signIn = catalogSignIn(on: connection)
 
         var rows: [[String: Any]] = []
         var cursors = Set<String>()
@@ -97,7 +103,19 @@ enum CodexAccount {
                 throw CodexFailure("Codex repeated a page in its model list.")
             }
         } while cursor != nil
-        return .codex(rows)
+        return await AccountModelCatalog(modelCatalog: .codex(rows), codexSignIn: signIn)
+    }
+
+    private static func catalogSignIn(on connection: CodexConnection) async -> AccountModelCatalog.CodexSignIn {
+        do {
+            let result = try await connection.request("account/read", ["refreshToken": false], timeout: .seconds(3))
+            if result["account"] is NSNull { return .signedOut }
+            guard let account = result["account"] as? [String: Any],
+                  let type = account["type"] as? String else { return .unknown }
+            return type == "chatgpt" ? .signedIn : .signedOut
+        } catch {
+            return .unknown
+        }
     }
 
     static func signIn(dataFolder: URL) async throws -> HarnessAccountPlan {
