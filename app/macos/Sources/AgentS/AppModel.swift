@@ -487,6 +487,14 @@ final class AppModel: ObservableObject {
         }
     }
 
+    var accountThinkingLevel: String {
+        get { agent.config.accountThinkingLevel }
+        set {
+            guard !agent.isRunning, provider.usesAccount else { return }
+            update { $0.accountThinkingLevel = newValue }
+        }
+    }
+
     var openRouterModel: String {
         get { agent.config.openRouterModel }
         set { update { $0.openRouterModel = newValue } }
@@ -3182,7 +3190,8 @@ final class AppModel: ObservableObject {
         case .claudeCode:
             guard let claude = BoxAccount.claude else { return false }
             let command = BoxClaudeCommand(prompt: prompt, resume: nil, model: model, provider: config.provider, apiKey: apiKey,
-                                           boxName: config.boxName, baseURL: baseURL, boxEndpoint: config.boxEndpoint)
+                                           boxName: config.boxName, baseURL: baseURL, boxEndpoint: config.boxEndpoint,
+                                           thinkingLevel: config.accountThinkingLevel)
             session.sendOnBox(prompt, command: command, claude: claude, dataFolder: files.root,
                               memoryRoute: memoryRoute, verifyRoute: verifyRoute, resolveModelLimits: resolveLimits)
         case .codex:
@@ -3305,7 +3314,8 @@ final class AppModel: ObservableObject {
             return await session.runClaudeMacCommand(command, turn: turn)
         }
         let command = MacClaudeCommand(prompt: prompt, resume: nil, model: model, provider: config.provider, apiKey: apiKey,
-                                       baseURL: baseURL, macToolPath: MacAccess.macTool)
+                                       baseURL: baseURL, macToolPath: MacAccess.macTool,
+                                       thinkingLevel: config.accountThinkingLevel)
         session.sendOnMac(prompt, command: command, claude: claude, dataFolder: files.root,
                           path: MacAccess.path, approvalPort: approvals.port, approvalToken: approvals.token,
                           memoryRoute: memoryRoute, verifyRoute: verifyRoute, resolveModelLimits: resolveLimits)

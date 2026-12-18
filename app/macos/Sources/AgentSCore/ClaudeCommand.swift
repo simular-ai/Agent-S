@@ -11,6 +11,7 @@ public struct ClaudeCommand: Equatable, Sendable {
     public var resume: String?
     /// The selected model. An empty account selection uses Claude Code’s default.
     public var model: String
+    public var thinkingLevel: String
     /// Ollama as the guest reaches it: `http://127.0.0.1:11435`, tunnelled back over the turn's SSH.
     public var ollamaURL: String
     public var provider: ModelProvider
@@ -22,10 +23,11 @@ public struct ClaudeCommand: Equatable, Sendable {
     public var apiKey: String
 
     public init(prompt: String, resume: String?, model: String, ollamaURL: String, provider: ModelProvider = .ollama,
-                apiKey: String? = nil, modelLimits: ModelTokenLimits? = nil) {
+                apiKey: String? = nil, modelLimits: ModelTokenLimits? = nil, thinkingLevel: String = "") {
         self.prompt = prompt
         self.resume = resume
         self.model = model
+        self.thinkingLevel = thinkingLevel
         self.ollamaURL = ollamaURL
         self.provider = provider
         self.apiKey = apiKey ?? provider.placeholderKey
@@ -78,6 +80,7 @@ public struct ClaudeCommand: Equatable, Sendable {
         if usesAccount {
             args += ["--model", quote(model.isEmpty ? "default" : model), "--no-chrome", "--setting-sources", quote(""), "--settings", quote(ModelProvider.claudeAccountSettings)]
         }
+        if usesAccount, !thinkingLevel.isEmpty { args += ["--effort", quote(thinkingLevel)] }
         if let resume { args += ["--resume", quote(resume)] }
         if usesAccount { args += ["--", quote(prompt)] }
         return "cd ~/work && " + SandboxAccount.profileEnvironment(for: provider)

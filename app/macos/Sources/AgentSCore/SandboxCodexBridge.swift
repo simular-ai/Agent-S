@@ -5,7 +5,7 @@ enum SandboxCodexBridge {
     const { spawn } = require("node:child_process");
     const { createInterface } = require("node:readline");
 
-    const [resume, prompt, selectedModel, ...args] = process.argv.slice(1);
+    const [resume, prompt, selectedModel, thinkingLevel, account, ...args] = process.argv.slice(1);
     const server = spawn("codex", args, { stdio: ["pipe", "pipe", "inherit"] });
     const commands = createInterface({ input: process.stdin });
     const replies = createInterface({ input: server.stdout });
@@ -162,13 +162,35 @@ enum SandboxCodexBridge {
       if (!closed) fail(new Error("Codex App Server exited before finishing the turn."));
     });
 
-    async function defaultModel(cwd) {
-      const settings = await result("config/read", { cwd });
-      if (settings?.config?.model) return settings.config.model;
-      const catalog = await result("model/list", {});
-      const model = catalog?.data?.find(row => row.isDefault)?.model;
-      if (!model) throw new Error("Codex didn’t report a default model. Choose a model ID in Agent Settings.");
-      return model;
+    async function modelCatalog() {
+      const models = [], cursors = new Set();
+      let cursor;
+      do {
+        const page = await result("model/list", { includeHidden: false, cursor });
+        models.push(...page.data);
+        cursor = page.nextCursor;
+        if (cursor && cursors.has(cursor)) throw new Error("Codex repeated a page in its model list.");
+        if (cursor) cursors.add(cursor);
+      } while (cursor);
+      return models;
+    }
+
+    async function turnSettings(cwd) {
+      let model = selectedModel || undefined;
+      let effort = thinkingLevel || undefined;
+      if (account && resume && (!model || !effort)) {
+        // Codex retains turn overrides in the thread. Reapply the profile when using Automatic.
+        const settings = await result("config/read", { cwd });
+        model ||= settings?.config?.model;
+        effort ||= settings?.config?.model_reasoning_effort;
+        if (!model || !effort) {
+          const catalog = await modelCatalog();
+          model ||= catalog.find(row => row.isDefault)?.model;
+          effort ||= catalog.find(row => row.model === model)?.defaultReasoningEffort;
+        }
+        if (!model) throw new Error("Codex didn’t report a default model. Choose a model ID in Agent Settings.");
+      }
+      return { model, effort };
     }
 
     async function start() {
@@ -176,8 +198,7 @@ enum SandboxCodexBridge {
       write({ method: "initialized" });
       // The Linux guest is already the sandbox and needs access to its own desktop.
       const policy = { cwd: process.cwd(), approvalPolicy: "never" };
-      // A resumed thread can remember a previous override. Resolve Automatic from the profile.
-      const model = selectedModel || (resume ? await defaultModel(policy.cwd) : undefined);
+      const { model, effort } = await turnSettings(policy.cwd);
       const settings = { ...policy, model, sandbox: "danger-full-access" };
       const opened = resume
         ? await result("thread/resume", { ...settings, threadId: resume, excludeTurns: true })
@@ -185,7 +206,7 @@ enum SandboxCodexBridge {
       threadID = opened?.thread?.id;
       if (!threadID || (resume && threadID !== resume)) throw new Error("Codex didn’t open the expected thread.");
       const started = await result("turn/start", {
-        ...policy, model, threadId: threadID, sandboxPolicy: { type: "dangerFullAccess" },
+        ...policy, model, effort, threadId: threadID, sandboxPolicy: { type: "dangerFullAccess" },
         input: [{ type: "text", text: prompt, text_elements: [] }]
       });
       turnID = started?.turn?.id;

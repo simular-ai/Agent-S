@@ -104,23 +104,34 @@ struct AgentSessionStreamTests {
         let decoder = JSONDecoder()
         var config = try decoder.decode(AgentConfig.self, from: encoder.encode(original))
         #expect(config.accountModel.isEmpty)
+        #expect(config.accountThinkingLevel.isEmpty)
         config.accountModel = "test-codex-model"
+        config.accountThinkingLevel = "ultra"
 
         config.harness = .claudeCode
         config.provider = .claudeAccount
         #expect(config.accountModel.isEmpty)
         config.accountModel = "sonnet"
+        #expect(config.accountThinkingLevel.isEmpty)
+        config.accountThinkingLevel = "high"
         config = try decoder.decode(AgentConfig.self, from: encoder.encode(config))
         #expect(config.accountModel == "sonnet")
 
         config.harness = .codex
         config.provider = .codexAccount
         #expect(config.accountModel == "test-codex-model")
+        #expect(config.accountThinkingLevel == "ultra")
+        config.accountModel = ""
+        #expect(config.accountThinkingLevel.isEmpty)
+        config.accountModel = "test-codex-model"
+        config.accountThinkingLevel = ""
+        #expect(config.accountThinkingLevel.isEmpty)
         config.accountModel = ""
         #expect(config.accountModel.isEmpty)
         config.harness = .claudeCode
         config.provider = .claudeAccount
         #expect(config.accountModel == "sonnet")
+        #expect(config.accountThinkingLevel == "high")
     }
 
     private func makeSession(name: String) -> AgentSession {

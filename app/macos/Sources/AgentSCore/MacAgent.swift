@@ -430,6 +430,7 @@ public struct MacClaudeCommand: Equatable, Sendable {
     public var prompt: String
     public var resume: String?
     public var model: String
+    public var thinkingLevel: String
     public var provider: ModelProvider
     public var apiKey: String
     /// The loopback endpoint when Agent S supplies the model provider.
@@ -442,10 +443,11 @@ public struct MacClaudeCommand: Equatable, Sendable {
 
     public init(prompt: String, resume: String?, model: String, provider: ModelProvider, apiKey: String,
                 baseURL: String, macToolPath: String, modelLimits: ModelTokenLimits? = nil,
-                projectCard: WorkspaceCard? = nil) {
+                projectCard: WorkspaceCard? = nil, thinkingLevel: String = "") {
         self.prompt = prompt
         self.resume = resume
         self.model = model
+        self.thinkingLevel = thinkingLevel
         self.provider = provider
         self.apiKey = apiKey
         self.baseURL = baseURL
@@ -471,6 +473,7 @@ public struct MacClaudeCommand: Equatable, Sendable {
         if usesAccount {
             args += ["--model", model.isEmpty ? "default" : model, "--settings", ModelProvider.claudeAccountSettings]
         }
+        if usesAccount, !thinkingLevel.isEmpty { args += ["--effort", thinkingLevel] }
         if let resume { args += ["--resume", resume] }
         args += streamInput ? ["--input-format", "stream-json"] : ["--", prompt]
         return args

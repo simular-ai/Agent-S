@@ -123,6 +123,7 @@ public struct BoxClaudeCommand: Equatable, Sendable {
     public var prompt: String
     public var resume: String?
     public var model: String
+    public var thinkingLevel: String
     public var provider: ModelProvider
     public var apiKey: String
     public var boxName: String?
@@ -132,10 +133,11 @@ public struct BoxClaudeCommand: Equatable, Sendable {
     public var baseURL: String
 
     public init(prompt: String, resume: String?, model: String, provider: ModelProvider, apiKey: String,
-                boxName: String?, baseURL: String, boxEndpoint: URL? = nil, modelLimits: ModelTokenLimits? = nil) {
+                boxName: String?, baseURL: String, boxEndpoint: URL? = nil, modelLimits: ModelTokenLimits? = nil, thinkingLevel: String = "") {
         self.prompt = prompt
         self.resume = resume
         self.model = model
+        self.thinkingLevel = thinkingLevel
         self.provider = provider
         self.apiKey = apiKey
         self.boxName = boxName
@@ -162,6 +164,7 @@ public struct BoxClaudeCommand: Equatable, Sendable {
             args += ["--model", model.isEmpty ? "default" : model, "--no-chrome", "--settings", ModelProvider.claudeAccountSettings,
                      "--allowedTools", Box.accountToolRule]
         }
+        if usesAccount, !thinkingLevel.isEmpty { args += ["--effort", thinkingLevel] }
         if let resume { args += ["--resume", resume] }
         if usesAccount { args += ["--", prompt] }
         return args

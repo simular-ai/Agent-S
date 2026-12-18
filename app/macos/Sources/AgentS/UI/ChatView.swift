@@ -126,7 +126,8 @@ struct ChatView: View {
                 .frame(width: 520, height: 400)
             }
             .sheet(isPresented: $showsAccountModelCatalog) {
-                AccountModelCatalogSheet(route: AppModel.AccountRoute(agent.config), selection: $model.accountModel)
+                AccountModelCatalogSheet(route: AppModel.AccountRoute(agent.config), selection: $model.accountModel,
+                                           thinkingLevel: $model.accountThinkingLevel)
             }
             .sheet(item: $newTask) { message in
                 let requestID = agent.individualTaskIndex.requestID(for: message)
@@ -487,7 +488,7 @@ struct ChatView: View {
                         if let custom = model.customModel { Text(custom.model) }
                         Button("Configure connection…") { showsCustomModelSettings = true }
                     } else if let notice = model.provider.accountDataNotice {
-                        Button("Browse \(model.harness.displayName) models…") {
+                        Button("\(model.harness.displayName) model and thinking…") {
                             showsAccountModelCatalog = true
                         }
                         if let billing = model.provider.accountBillingLabel { Text(billing) }

@@ -70,6 +70,7 @@ struct NewAgentSheet: View {
     @State private var showsOllamaCatalog = false
     @State private var openRouterModel = OpenRouter.suggested[0]
     @State private var accountModels: [String: String] = [:]
+    @State private var accountThinkingLevels: [String: [String: String]] = [:]
     @State private var openRouterZDR: Bool?
     @State private var customModel = OpenAICompatibleDraft()
     @State private var cerebras = OpenAICompatibleDraft(provider: .cerebras)
@@ -319,6 +320,9 @@ struct NewAgentSheet: View {
                             AccountModelPicker(route: .init(provider: provider, inSandbox: location == .linuxVM), selection: Binding(
                                 get: { accountModels[provider.rawValue] ?? "" },
                                 set: { accountModels[provider.rawValue] = $0.isEmpty ? nil : $0 }
+                            ), thinkingLevel: Binding(
+                                get: { accountThinkingLevels[provider.rawValue]?[accountModels[provider.rawValue] ?? ""] ?? "" },
+                                set: { accountThinkingLevels[provider.rawValue, default: [:]][accountModels[provider.rawValue] ?? ""] = $0.isEmpty ? nil : $0 }
                             ))
                             if let billing = selectedProvider.accountBillingLabel {
                                 LabeledContent("Billing", value: billing)
@@ -827,6 +831,7 @@ struct NewAgentSheet: View {
             customModel: selectedProvider == .openAICompatible ? customModel.configuration : nil,
             cerebrasModel: selectedProvider == .cerebras ? cerebras.configuration?.model : nil,
             accountModels: accountModels.isEmpty ? nil : accountModels,
+            accountThinkingLevels: accountThinkingLevels.isEmpty ? nil : accountThinkingLevels,
             codexSandboxMode: configuresNativeCodex ? codexSandboxMode : nil,
             isDefaultBoxAgent: isDefaultBoxSetup ? true : nil)
         let newAgent: AgentSession?

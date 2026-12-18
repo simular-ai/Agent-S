@@ -87,6 +87,6 @@ struct LocalVMProviderTests {
         #expect(!shell.contains("--oss"))
         #expect(!shell.contains("AGENT_S_PROXY_KEY="))
         #expect(!shell.contains("unused-token"))
-        #expect(shell.contains(resumes ? " -- 'session-id' '--help' 'selected-model' app-server" : " -- '' '--help' '' app-server"))
+        #expect(shell.contains(resumes ? " -- 'session-id' '--help' 'selected-model' '' 'account' app-server" : " -- '' '--help' '' '' 'account' app-server"))
     }
 }

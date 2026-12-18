@@ -2119,6 +2119,7 @@ final class TaskChats: ObservableObject {
         let accountModel = config.accountModel
         config.accountModels = nil
         config.accountModel = accountModel
+        config.accountThinkingLevels = nil
         if config.codexSandboxMode == .sandbox { config.codexSandboxMode = nil }
         if let model = config.customModel, model.limits != nil {
             // Token settings affect generation, while membership approves the endpoint and model.

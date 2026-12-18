@@ -4,20 +4,27 @@ import AgentSCore
 struct AccountModelPicker: View {
     let route: AppModel.AccountRoute
     @Binding var selection: String
+    @Binding var thinkingLevel: String
     @State private var showsCatalog = false
 
     var body: some View {
-        LabeledContent("Model") {
+        LabeledContent("Model and thinking") {
             Button { showsCatalog = true } label: {
                 HStack {
-                    Text(AccountModelPicker.title(for: selection))
+                    Text(selectionTitle)
                     Image(systemName: "chevron.up.chevron.down").font(.caption)
                 }
             }
-            .accessibilityLabel("Model")
-            .accessibilityValue(Self.title(for: selection))
+            .accessibilityLabel("Model and thinking")
+            .accessibilityValue(selectionTitle)
         }
-        .sheet(isPresented: $showsCatalog) { AccountModelCatalogSheet(route: route, selection: $selection) }
+        .sheet(isPresented: $showsCatalog) { AccountModelCatalogSheet(route: route, selection: $selection, thinkingLevel: $thinkingLevel) }
+    }
+
+    private var selectionTitle: String {
+        let model = Self.title(for: selection)
+        if thinkingLevel.isEmpty { return model }
+        return "\(model) · \(HarnessModelCatalog.Effort.name(for: thinkingLevel))"
     }
 
     static func title(for model: String) -> String {
@@ -31,6 +38,7 @@ struct AccountModelCatalogSheet: View {
     @Environment(\.dismiss) private var dismiss
     let route: AppModel.AccountRoute
     @Binding var selection: String
+    @Binding var thinkingLevel: String
     private enum LoadState {
         case loading, unavailable, failed
         case loaded(AccountModelCatalog)
@@ -87,10 +95,45 @@ struct AccountModelCatalogSheet: View {
         return "Uses the model configured by \(harnessName)."
     }
 
+    private var needsExplicitModel: Bool { route.provider == .codexAccount && selection.isEmpty }
+
+    private var selectedModel: HarnessModelCatalog.Model? {
+        needsExplicitModel ? nil : catalog?.model(for: selection)
+    }
+
+    private var thinkingOptions: [HarnessModelCatalog.Effort] { selectedModel?.efforts ?? [] }
+
+    @ViewBuilder
+    private var thinkingPicker: some View {
+        if needsExplicitModel, catalog != nil, thinkingLevel.isEmpty {
+            LabeledContent("Thinking level", value: "Select a Codex model to choose a level.")
+                .foregroundStyle(.secondary)
+        } else if !thinkingOptions.isEmpty || !thinkingLevel.isEmpty {
+            Picker("Thinking level", selection: $thinkingLevel) {
+                Text("Automatic").tag("")
+                if !thinkingLevel.isEmpty, !thinkingOptions.contains(where: { $0.id == thinkingLevel }) {
+                    Text(thinkingLevel).tag(thinkingLevel)
+                }
+                ForEach(thinkingOptions) { effort in
+                    Text(effort.name).tag(effort.id)
+                }
+            }
+            .pickerStyle(.menu)
+            if let effort = thinkingOptions.first(where: { $0.id == thinkingLevel }), !effort.description.isEmpty {
+                Text(effort.description).font(.caption).foregroundStyle(.secondary)
+            } else if thinkingLevel.isEmpty {
+                let reportedDefault = thinkingOptions.first { $0.id == selectedModel?.defaultEffort }
+                Text(reportedDefault.map { "Codex reports \($0.name) as the model default." }
+                     ?? "Uses \(harnessName)’s settings for this model.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text("\(harnessName) models").font(.headline)
+                Text("\(harnessName) models and thinking").font(.headline)
                 Text(route.inSandbox ? "Linux Sandbox account" : "This Mac account")
                     .font(.caption).foregroundStyle(.secondary)
                 if let signInDescription {
@@ -131,6 +174,7 @@ struct AccountModelCatalogSheet: View {
                     }
                 }
             }
+            thinkingPicker
             HStack {
                 Button("Enter model ID…") { showsEditor = true }
                 Button("Refresh") { refresh += 1 }
@@ -159,7 +203,6 @@ struct AccountModelCatalogSheet: View {
     private func modelRow(_ id: String, title: String, detail: String?, description: String) -> some View {
         Button {
             selection = id
-            dismiss()
         } label: {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {

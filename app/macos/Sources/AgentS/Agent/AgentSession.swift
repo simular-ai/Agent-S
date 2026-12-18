@@ -98,6 +98,7 @@ struct AgentConfig: Codable, Identifiable, Equatable {
     var customModel: OpenAICompatibleModel?
     var cerebrasModel: String?
     var accountModels: [String: String]?
+    var accountThinkingLevels: [String: [String: String]]?
 
     var accountModel: String {
         get { provider.usesAccount ? accountModels?[provider.rawValue] ?? "" : "" }
@@ -106,6 +107,18 @@ struct AgentConfig: Codable, Identifiable, Equatable {
             var selections = accountModels ?? [:]
             selections[provider.rawValue] = newValue.isEmpty ? nil : newValue
             accountModels = selections.isEmpty ? nil : selections
+        }
+    }
+
+    var accountThinkingLevel: String {
+        get { provider.usesAccount ? accountThinkingLevels?[provider.rawValue]?[accountModel] ?? "" : "" }
+        set {
+            guard provider.usesAccount else { return }
+            var levels = accountThinkingLevels ?? [:]
+            var models = levels[provider.rawValue] ?? [:]
+            models[accountModel] = newValue.isEmpty ? nil : newValue
+            levels[provider.rawValue] = models.isEmpty ? nil : models
+            accountThinkingLevels = levels.isEmpty ? nil : levels
         }
     }
 
@@ -1221,7 +1234,7 @@ final class AgentSession: ObservableObject, Identifiable {
         let command = harness.remoteShell(prompt: prompt, resume: resume, model: model, ollamaURL: ollamaURL,
                                           provider: provider, apiKey: apiKey, allowsSteering: steering != nil,
                                           modelLimits: modelLimits, acceptsImages: acceptsImages, guestImages: guestImages,
-                                          agentID: sandboxRunID)
+                                          agentID: sandboxRunID, thinkingLevel: config.accountThinkingLevel)
         guard !command.isEmpty else {
             notice("This harness and provider combination is unavailable in the sandbox.", isError: true)
             finishMemoryTurn(success: false)
@@ -1880,14 +1893,14 @@ final class AgentSession: ObservableObject, Identifiable {
                 try await runner.runOnBox(prompt: promptForModel, resume: resume, dataFolder: dataFolder, agentID: config.id,
                                           model: model, provider: config.provider, baseURL: baseURL, apiKey: apiKey,
                                           boxName: config.boxName, boxEndpoint: config.boxEndpoint,
-                                          modelLimits: limits,
+                                          modelLimits: limits, thinkingLevel: config.accountThinkingLevel,
                                           onSteeringReady: readiness, onEvent: onEvent)
             } else {
                 let sandboxMode = config.localCodexSandboxMode ?? .sandbox
                 let workspace = try config.codexWorkspacePath.map(CodexWorkspace.verify)
                 try await runner.run(prompt: promptForModel, resume: resume, dataFolder: dataFolder, agentID: config.id,
                                      model: model, provider: config.provider, baseURL: baseURL, apiKey: apiKey,
-                                     modelLimits: limits, workspace: workspace, sandboxMode: sandboxMode,
+                                     modelLimits: limits, thinkingLevel: config.accountThinkingLevel, workspace: workspace, sandboxMode: sandboxMode,
                                      permissionSession: permissionSession,
                                      grantOwnerID: grantOwnerID, grantSessionLabel: grantSessionLabel,
                                      contextTool: self?.contextHandler(slack: slack, github: github),
