@@ -2,47 +2,165 @@ import SwiftUI
 import AgentSCore
 
 struct AccountModelPicker: View {
-    let provider: ModelProvider
+    let route: AppModel.AccountRoute
     @Binding var selection: String
-    @State private var showsEditor = false
+    @State private var showsCatalog = false
 
     var body: some View {
         LabeledContent("Model") {
-            Menu(AccountModelChoices.title(for: selection)) {
-                AccountModelChoices(provider: provider, selection: $selection) { showsEditor = true }
+            Button { showsCatalog = true } label: {
+                HStack {
+                    Text(AccountModelPicker.title(for: selection))
+                    Image(systemName: "chevron.up.chevron.down").font(.caption)
+                }
             }
+            .accessibilityLabel("Model")
+            .accessibilityValue(Self.title(for: selection))
         }
-        .sheet(isPresented: $showsEditor) { AccountModelEditor(selection: $selection) }
+        .sheet(isPresented: $showsCatalog) { AccountModelCatalogSheet(route: route, selection: $selection) }
     }
-}
-
-struct AccountModelChoices: View {
-    let provider: ModelProvider
-    @Binding var selection: String
-    let edit: () -> Void
-
-    private static let claudeAliases = ["sonnet", "opus", "haiku"]
 
     static func title(for model: String) -> String {
         if model.isEmpty { return "Automatic" }
-        return claudeAliases.contains(model) ? model.capitalized : model
+        return ["sonnet", "opus", "haiku", "fable"].contains(model) ? model.capitalized : model
+    }
+}
+
+struct AccountModelCatalogSheet: View {
+    @EnvironmentObject private var app: AppModel
+    @Environment(\.dismiss) private var dismiss
+    let route: AppModel.AccountRoute
+    @Binding var selection: String
+    private enum LoadState {
+        case loading, unavailable, failed
+        case loaded(HarnessModelCatalog)
     }
 
-    private var choices: [String] {
-        var choices = [""]
-        if provider == .claudeAccount { choices += Self.claudeAliases }
-        if !choices.contains(selection) { choices.append(selection) }
-        return choices
+    @State private var state: LoadState = .loading
+    @State private var query = ""
+    @State private var showsEditor = false
+    @State private var refresh = 0
+
+    private var harnessName: String { route.provider == .codexAccount ? "Codex" : "Claude Code" }
+    private var unavailableReason: String? { app.accountCatalogUnavailableReason(for: route) }
+
+    private struct LoadKey: Equatable {
+        let route: AppModel.AccountRoute
+        let unavailableReason: String?
+        let refresh: Int
+    }
+
+    private var catalog: HarnessModelCatalog? {
+        if case let .loaded(catalog) = state { return catalog }
+        return nil
+    }
+
+    private var loading: Bool {
+        if case .loading = state { return true }
+        return false
+    }
+
+    private var models: [HarnessModelCatalog.Model] {
+        let rows = catalog?.models ?? []
+        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !search.isEmpty else { return rows }
+        return rows.filter {
+            [$0.name, $0.id, $0.modelID, $0.description].contains { $0.localizedStandardContains(search) }
+        }
+    }
+
+    private var automaticDescription: String {
+        if let model = catalog?.defaultModel {
+            if route.provider == .claudeAccount { return model.description }
+            return "Uses your Codex settings. Codex reports \(model.name) as its default."
+        }
+        return "Uses the model configured by \(harnessName)."
     }
 
     var body: some View {
-        ForEach(choices, id: \.self) { choice in
-            Button { selection = choice } label: {
-                let title = Self.title(for: choice)
-                if choice == selection { Label(title, systemImage: "checkmark") } else { Text(title) }
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("\(harnessName) models").font(.headline)
+                Text(route.inSandbox ? "Linux Sandbox account" : "This Mac account")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            TextField("Search by name or model ID", text: $query)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Search models")
+            List {
+                if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    modelRow("", title: "Automatic", detail: catalog?.defaultModel?.modelID,
+                             description: automaticDescription)
+                    if !selection.isEmpty, let catalog, !catalog.models.contains(where: { $0.id == selection }) {
+                        modelRow(selection, title: "Current selection", detail: selection, description: "")
+                    }
+                }
+                ForEach(models) { model in
+                    modelRow(model.id, title: model.name, detail: model.modelID, description: model.description)
+                }
+                if let unavailableReason {
+                    Text(unavailableReason).foregroundStyle(.secondary)
+                } else {
+                    switch state {
+                    case .loading:
+                        ProgressView("Loading models from \(harnessName)…").controlSize(.small)
+                    case .failed:
+                        Text("Couldn’t load models from \(harnessName). Try Refresh.").foregroundStyle(.secondary)
+                    case .unavailable:
+                        Text("No model list available. Check that \(harnessName) is installed and signed in.")
+                            .foregroundStyle(.secondary)
+                    case let .loaded(catalog):
+                        if catalog.models.isEmpty {
+                            Text("\(harnessName) reported no selectable models.").foregroundStyle(.secondary)
+                        } else if models.isEmpty {
+                            Text("No matching models.").foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            HStack {
+                Button("Enter model ID…") { showsEditor = true }
+                Button("Refresh") { refresh += 1 }
+                    .disabled(loading || unavailableReason != nil)
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
         }
-        Button("Enter model ID…", action: edit)
+        .padding(16)
+        .frame(width: 480, height: 480)
+        .sheet(isPresented: $showsEditor) { AccountModelEditor(selection: $selection) }
+        .task(id: LoadKey(route: route, unavailableReason: unavailableReason, refresh: refresh)) {
+            state = .unavailable
+            guard unavailableReason == nil else { return }
+            state = .loading
+            do {
+                let catalog = try await app.accountModelCatalog(for: route)
+                guard !Task.isCancelled else { return }
+                state = catalog.map(LoadState.loaded) ?? .unavailable
+            } catch {
+                if !Task.isCancelled { state = .failed }
+            }
+        }
+    }
+
+    private func modelRow(_ id: String, title: String, detail: String?, description: String) -> some View {
+        Button {
+            selection = id
+            dismiss()
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).fontWeight(.medium)
+                    if let detail { Text(detail).font(.caption.monospaced()).foregroundStyle(.secondary) }
+                    if !description.isEmpty { Text(description).font(.caption).foregroundStyle(.secondary) }
+                }
+                Spacer()
+                if id == selection { Image(systemName: "checkmark").accessibilityLabel("Selected") }
+            }
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 

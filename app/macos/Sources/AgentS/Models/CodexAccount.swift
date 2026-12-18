@@ -70,6 +70,36 @@ enum CodexAccount {
         return WeeklySubscriptionLimit.codex(from: limits)
     }
 
+    static func modelCatalog(dataFolder: URL, sandbox: (shell: GuestShell, ip: String)?) async throws -> HarnessModelCatalog? {
+        let connection = if let sandbox {
+            try CodexConnection(process: sandboxProcess(shell: sandbox.shell, ip: sandbox.ip), hidesProtocolErrors: true)
+        } else {
+            try connect(dataFolder: dataFolder)
+        }
+        defer { connection.close() }
+        try await connection.initialize()
+        guard try await accountPlan(on: connection) != nil else { return nil }
+
+        var rows: [[String: Any]] = []
+        var cursors = Set<String>()
+        var cursor: String?
+        repeat {
+            try Task.checkCancellation()
+            var parameters: [String: Any] = ["includeHidden": false]
+            if let cursor { parameters["cursor"] = cursor }
+            let page = try await connection.request("model/list", parameters)
+            guard let data = page["data"] as? [[String: Any]] else {
+                throw CodexFailure("Codex returned an invalid model list.")
+            }
+            rows += data
+            cursor = page["nextCursor"] as? String
+            if let cursor, !cursors.insert(cursor).inserted {
+                throw CodexFailure("Codex repeated a page in its model list.")
+            }
+        } while cursor != nil
+        return .codex(rows)
+    }
+
     static func signIn(dataFolder: URL) async throws -> HarnessAccountPlan {
         let connection = try connect(dataFolder: dataFolder)
         defer { connection.close() }

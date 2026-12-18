@@ -1720,7 +1720,7 @@ final class AppModel: ObservableObject {
     /// The model the next message runs on, for the chosen harness and provider.
     var activeModel: String {
         let model = activeModel(for: agent.config)
-        return harness != .sai && provider.usesAccount ? AccountModelChoices.title(for: model) : model
+        return harness != .sai && provider.usesAccount ? AccountModelPicker.title(for: model) : model
     }
 
     private func activeModel(for config: AgentConfig) -> String {
@@ -2080,6 +2080,22 @@ final class AppModel: ObservableObject {
     // MARK: Harness accounts
 
     var accountStatus: AccountStatus { accountStatus(for: agent.config) }
+
+    func accountCatalogUnavailableReason(for route: AccountRoute) -> String? {
+        if !accountComputerReady(for: route) { return "Turn on the Linux Sandbox to load its models." }
+        if accountSignIns[route] != nil { return "Finish signing in to load the model list." }
+        return nil
+    }
+
+    func accountModelCatalog(for route: AccountRoute) async throws -> HarnessModelCatalog? {
+        guard accountCatalogUnavailableReason(for: route) == nil else { return nil }
+        let sandbox = route.inSandbox ? guestIP.map { (shell: shell, ip: $0) } : nil
+        switch route.provider {
+        case .codexAccount: return try await CodexAccount.modelCatalog(dataFolder: files.root, sandbox: sandbox)
+        case .claudeAccount: return try await ClaudeAccount.modelCatalog(dataFolder: files.root, sandbox: sandbox)
+        default: return nil
+        }
+    }
 
     private func observeWeeklyLimits(for session: AgentSession) {
         session.onWeeklySubscriptionLimit = { [weak self] provider, inSandbox, limit in

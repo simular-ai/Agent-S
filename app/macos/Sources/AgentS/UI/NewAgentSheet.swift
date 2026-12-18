@@ -316,14 +316,14 @@ struct NewAgentSheet: View {
                             DisclosureGroup("Advanced") { OpenAICompatibleTokenFields(draft: $customModel) }
                         } else if let notice = selectedProvider.accountDataNotice {
                             let provider = selectedProvider
-                            AccountModelPicker(provider: provider, selection: Binding(
+                            AccountModelPicker(route: .init(provider: provider, inSandbox: location == .linuxVM), selection: Binding(
                                 get: { accountModels[provider.rawValue] ?? "" },
                                 set: { accountModels[provider.rawValue] = $0.isEmpty ? nil : $0 }
                             ))
                             if let billing = selectedProvider.accountBillingLabel {
                                 LabeledContent("Billing", value: billing)
                             }
-                            Text("Sign in after creating the agent. \(notice)")
+                            Text("If needed, sign in after creating the agent. \(notice)")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }

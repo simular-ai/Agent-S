@@ -1,6 +1,6 @@
 import Foundation
 
-/// The Claude Code print-mode protocol for its built-in /usage command.
+/// Claude Code print-mode metadata and the built-in /usage command.
 public enum ClaudeUsageCheck {
     public static let arguments = [
         "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
@@ -20,16 +20,32 @@ public enum ClaudeUsageCheck {
     /// Check that this CLI exposes the local command before submitting it. An unknown slash
     /// command can otherwise fall through to an ordinary model prompt.
     public static func canRequestUsage(from line: String) -> Bool? {
+        guard let reply = initializationReply(from: line) else { return nil }
+        guard let response = accountMetadata(from: reply),
+              let commands = response["commands"] as? [[String: Any]] else { return false }
+        return commands.contains { $0["name"] as? String == "usage" && $0["builtin"] as? Bool == true }
+    }
+
+    public static func modelCatalog(from line: String) -> HarnessModelCatalog? {
+        guard let reply = initializationReply(from: line), let response = accountMetadata(from: reply),
+              let models = response["models"] as? [[String: Any]] else { return nil }
+        return .claude(models)
+    }
+
+    private static func initializationReply(from line: String) -> [String: Any]? {
         guard let object = object(from: line), object["type"] as? String == "control_response",
               let reply = object["response"] as? [String: Any],
               reply["request_id"] as? String == initializationID else { return nil }
+        return reply
+    }
+
+    private static func accountMetadata(from reply: [String: Any]) -> [String: Any]? {
         guard reply["subtype"] as? String == "success",
               let response = reply["response"] as? [String: Any],
               let account = response["account"] as? [String: Any],
               account["apiProvider"] as? String == "firstParty",
-              let plan = account["subscriptionType"] as? String, !plan.isEmpty,
-              let commands = response["commands"] as? [[String: Any]] else { return false }
-        return commands.contains { $0["name"] as? String == "usage" && $0["builtin"] as? Bool == true }
+              let plan = account["subscriptionType"] as? String, !plan.isEmpty else { return nil }
+        return response
     }
 
     public static func weeklyLimit(from line: String, now: Date = .now) -> WeeklySubscriptionLimit? {

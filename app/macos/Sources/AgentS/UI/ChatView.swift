@@ -31,7 +31,7 @@ struct ChatView: View {
     @State private var showsOpenRouterCatalog = false
     @State private var showsOpenRouterSettings = false
     @State private var showsCustomModelSettings = false
-    @State private var showsAccountModelEditor = false
+    @State private var showsAccountModelCatalog = false
     @State private var showsOllamaCatalog = false
     @State private var showsBoxSignIn = false
     @State private var handoff: HandoffRequest?
@@ -125,8 +125,8 @@ struct ChatView: View {
                 }
                 .frame(width: 520, height: 400)
             }
-            .sheet(isPresented: $showsAccountModelEditor) {
-                AccountModelEditor(selection: $model.accountModel)
+            .sheet(isPresented: $showsAccountModelCatalog) {
+                AccountModelCatalogSheet(route: AppModel.AccountRoute(agent.config), selection: $model.accountModel)
             }
             .sheet(item: $newTask) { message in
                 let requestID = agent.individualTaskIndex.requestID(for: message)
@@ -487,8 +487,8 @@ struct ChatView: View {
                         if let custom = model.customModel { Text(custom.model) }
                         Button("Configure connection…") { showsCustomModelSettings = true }
                     } else if let notice = model.provider.accountDataNotice {
-                        AccountModelChoices(provider: model.provider, selection: $model.accountModel) {
-                            showsAccountModelEditor = true
+                        Button("Browse \(model.harness.displayName) models…") {
+                            showsAccountModelCatalog = true
                         }
                         if let billing = model.provider.accountBillingLabel { Text(billing) }
                         Text(notice)

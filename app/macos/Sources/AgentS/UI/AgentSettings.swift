@@ -58,7 +58,7 @@ struct AgentSettings: View {
                         OllamaModelSetup(name: model.agentModel)
                     }
                     if model.harness != .sai, model.provider.usesAccount {
-                        AccountModelPicker(provider: model.provider, selection: $model.accountModel)
+                        AccountModelPicker(route: AppModel.AccountRoute(model.agent.config), selection: $model.accountModel)
                             .disabled(model.agent.isRunning)
                         if let billing = model.provider.accountBillingLabel {
                             LabeledContent("Billing", value: billing)

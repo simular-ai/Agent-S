@@ -13,6 +13,45 @@ enum ClaudeAccount {
 
     @MainActor
     static func weeklyLimit(dataFolder: URL, sandbox: (shell: GuestShell, ip: String)?) async throws -> WeeklySubscriptionLimit? {
+        try await withMetadataProcess(dataFolder: dataFolder, sandbox: sandbox) { writer, output in
+            var requested = false
+            for await event in output.lines {
+                try Task.checkCancellation()
+                guard case let .output(line) = event else { continue }
+                if !requested {
+                    guard let supported = ClaudeUsageCheck.canRequestUsage(from: line) else { continue }
+                    guard supported else { return nil }
+                    try writer.write(contentsOf: ClaudePromptImage.streamMessage(prompt: "/usage", images: []))
+                    try writer.close()
+                    requested = true
+                } else if let limit = ClaudeUsageCheck.weeklyLimit(from: line) {
+                    return limit
+                }
+            }
+            return nil
+        }
+    }
+
+    @MainActor
+    static func modelCatalog(dataFolder: URL, sandbox: (shell: GuestShell, ip: String)?) async throws -> HarnessModelCatalog? {
+        try await withMetadataProcess(dataFolder: dataFolder, sandbox: sandbox) { writer, output in
+            // EOF after initialization is sufficient. No message or slash command is sent.
+            try writer.close()
+            for await event in output.lines {
+                try Task.checkCancellation()
+                if case let .output(line) = event, let catalog = ClaudeUsageCheck.modelCatalog(from: line) {
+                    return catalog
+                }
+            }
+            return nil
+        }
+    }
+
+    @MainActor
+    private static func withMetadataProcess<Value>(
+        dataFolder: URL, sandbox: (shell: GuestShell, ip: String)?,
+        read: (FileHandle, TurnProcessOutput) async throws -> Value?
+    ) async throws -> Value? {
         try Task.checkCancellation()
         let stdin = Pipe()
         let writer = stdin.fileHandleForWriting
@@ -23,7 +62,7 @@ enum ClaudeAccount {
         let process: Process
         let output: TurnProcessOutput
         if let sandbox {
-            (process, output) = try sandbox.shell.stream(SandboxAccount.claudeUsageCommand, on: sandbox.ip, standardInput: stdin)
+            (process, output) = try sandbox.shell.stream(SandboxAccount.claudeMetadataCommand, on: sandbox.ip, standardInput: stdin)
         } else {
             let directory = profile(in: dataFolder)
             guard let claude = BoxAccount.claude, FileManager.default.fileExists(atPath: directory.path) else { return nil }
@@ -37,31 +76,17 @@ enum ClaudeAccount {
         }
         let deadline = Task {
             do { try await Task.sleep(for: .seconds(20)) } catch { return }
-            stopUsageCheck(process)
+            stopMetadataProcess(process)
         }
         defer {
             deadline.cancel()
-            stopUsageCheck(process)
+            stopMetadataProcess(process)
         }
         try writer.write(contentsOf: ClaudeUsageCheck.initialize)
-        var requested = false
-        for await event in output.lines {
-            try Task.checkCancellation()
-            guard case let .output(line) = event else { continue }
-            if !requested {
-                guard let supported = ClaudeUsageCheck.canRequestUsage(from: line) else { continue }
-                guard supported else { return nil }
-                try writer.write(contentsOf: ClaudePromptImage.streamMessage(prompt: "/usage", images: []))
-                try writer.close()
-                requested = true
-            } else if let limit = ClaudeUsageCheck.weeklyLimit(from: line) {
-                return limit
-            }
-        }
-        return nil
+        return try await read(writer, output)
     }
 
-    private static func stopUsageCheck(_ process: Process) {
+    private static func stopMetadataProcess(_ process: Process) {
         guard process.isRunning else { return }
         process.terminate()
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .seconds(1)) {
