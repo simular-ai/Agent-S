@@ -57,7 +57,7 @@ jobs:
           ./app/windows/scripts/package-installer.ps1 -PublishDirectory $inputDirectory -OutputDirectory $first -Version 0.0.1 -Development
           ./app/windows/scripts/package-installer.ps1 -PublishDirectory $inputDirectory -OutputDirectory $second -Version 0.0.2 -Development
       - name: Upload Windows development installers
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: windows-dev-installer-smoke-builds
           path: |
@@ -66,7 +66,7 @@ jobs:
           retention-days: 7
           if-no-files-found: error
       - name: Upload Windows build
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: agent-s-windows-x64
           path: ${{ runner.temp }}/agent-s-windows/
@@ -106,7 +106,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload smoke report and real window captures
         if: always()
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: windows-smoke-evidence
           path: ${{ runner.temp }}/agent-s-evidence/
