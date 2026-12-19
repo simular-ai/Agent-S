@@ -319,6 +319,22 @@ struct TaskChatResponderTests {
         #expect(!prompt.contains("private-name.png"))
     }
 
+    @Test func troubleshootingStillGetsAResponderWhenTheModelExcludesEveryone() throws {
+        let prior = botReply(engineer, text: "I updated the editor.")
+        let context = TaskChatResponder.Context(
+            text: "The editor freezes on my second edit. What happened?", history: [prior],
+            candidates: [roster[1]], previousResponderID: engineer, hasAttachments: true)
+        let response = """
+        {"intent":"fresh","relatedMessageID":"\(prior.id)","contributorMessageIDs":["\(prior.id)"],
+         "suitableMemberIDs":["\(engineer)"]}
+        """
+        let interpretation = try #require(TaskChatResponder.interpretation(from: response, in: context))
+        guard case let .assign(decision, _, contributors) = TaskChatResponder.route(context, interpretation: interpretation)
+        else { Issue.record("Expected a troubleshooting reply"); return }
+        #expect(decision.responderID == engineer)
+        #expect(contributors.isEmpty)
+    }
+
     @Test func standaloneLookupsRouteNormallyWhenTheModelRequestsAFreshPass() throws {
         let prior = botReply(engineer, text: "I opened the deployment pull request.")
         let context = TaskChatResponder.Context(

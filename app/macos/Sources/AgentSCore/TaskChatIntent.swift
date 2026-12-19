@@ -61,11 +61,22 @@ extension TaskChatResponder {
             let links = artifactLinks(in: context.text, reference: context.quotedMessage, history: context.history)
             if links.count > 1 || (excluded.isEmpty && context.quotedMessage == nil) { return .clarify }
         }
-        let suitable = interpretation.map { Set($0.suitableMemberIDs) }
+        var suitable = interpretation.map { Set($0.suitableMemberIDs) }
+        // For a requested independent review, keep the contributor exclusions even
+        // when the model overlooked every remaining reviewer.
+        if explicitFreshPass, let ids = suitable,
+           !context.candidates.contains(where: { !excluded.contains($0.id) && ids.contains($0.id) }) {
+            suitable = nil
+        }
         let candidates = context.candidates.filter {
             !excluded.contains($0.id) && (suitable?.contains($0.id) ?? true)
         }
         let eligible = Set(candidates.map(\.id))
+        // Model preferences can eliminate the entire roster. Retry with the user's
+        // words and the same authorized candidates before giving up.
+        if eligible.isEmpty, interpretation != nil, !explicitFreshPass {
+            return route(context)
+        }
         guard !eligible.isEmpty else { return independent ? .noIndependentMember : .noEligibleMember }
 
         let continuationOwner = priorOwner ?? (linkedUpdate ? nil : context.previousResponderID)
