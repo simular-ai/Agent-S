@@ -291,8 +291,9 @@ final class TaskChats: ObservableObject {
     private struct Recovery {
         let name: String
         let setup: String?
-        // Nil when the sandbox was off and the member never started.
+        // Nil when the member never started.
         let failure: String?
+        var sandboxOff = false
     }
 
     private struct Request {
@@ -310,7 +311,6 @@ final class TaskChats: ObservableObject {
         var handoff: Handoff?
         var choseToWait = false
         var assignmentCondition: TaskChatResponder.AssignmentCondition?
-        var eligibleMemberIDs: Set<UUID>?
         var steering: SteeringState?
         var cloneNumber: Int?
 
@@ -324,8 +324,6 @@ final class TaskChats: ObservableObject {
         let attachments: ChatAttachments?
         /// Members this request already ran on, so a takeover does not hand it back to them.
         var tried: Set<UUID> = []
-        /// One takeover per request: a second member that stops means the group, not the member.
-        var handovers = 0
         /// Keep original contributors out of delegated replies and takeovers on an independent pass.
         var contributors: Set<UUID> = []
     }
@@ -1430,7 +1428,8 @@ final class TaskChats: ObservableObject {
             // with the turn; on another computer they are staged once and reused by every member on
             // that computer, which is why a remembered copy suppresses staging here.
             let attachments = session.conversationAttachmentPaths.isEmpty ? roomBatch : nil
-            switch launch(prompt, session, attachments) {
+            let launchResult = launch(prompt, session, attachments)
+            switch launchResult {
             case .started:
                 queue.removeAll { $0.id == request.id }
                 rounds[request.rootID]?.tried.insert(member.id)
@@ -1442,30 +1441,38 @@ final class TaskChats: ObservableObject {
                 }
                 releaseStaging(ownedBy: request.id)
                 waiting[room.id] = reason
-            case .sandboxOff:
+            case .sandboxOff, .unavailable:
                 running.removeAll { $0.run.session === session }
-                let note = "\(run.displayName) couldn’t start because the sandbox is off."
-                guard !request.addressed, request.cloneNumber == nil, round.handovers == 0,
-                      let context = routingContext(for: request, in: room, agents: agents, excludingComputer: .sandbox),
+                let sandboxOff: Bool
+                let reason: String
+                if case let .unavailable(message) = launchResult {
+                    sandboxOff = false
+                    reason = message
+                } else {
+                    sandboxOff = true
+                    reason = "The sandbox is off."
+                }
+                let note = "\(run.displayName) couldn’t start. \(reason)"
+                let needsKey = reason == OpenRouterAuthentication.missingKey
+                rounds[request.rootID]?.tried.insert(member.id)
+                guard !request.addressed, request.cloneNumber == nil,
+                      TaskChatRecovery.canHandOver(after: reason, needsOpenRouterKey: needsKey),
+                      let context = routingContext(for: request, in: room, agents: agents,
+                                                   excludingComputer: sandboxOff ? .sandbox : nil),
                       let fallback = TaskChatRecovery.handover(for: context, avoiding: nil, requiringAvailable: true),
                       let replacement = room.members.first(where: { $0.id == fallback.responderID }) else {
-                    skip(request, note: note, sandboxWasOff: true)
+                    skip(request, note: note, needsOpenRouterKey: needsKey, sandboxWasOff: sandboxOff ? true : nil)
                     continue
                 }
                 releaseStaging(ownedBy: request.id)
-                rounds[request.rootID]?.handovers += 1
                 rounds[request.rootID]?.scheduledReplies[member.id, default: 1] -= 1
                 request.botID = replacement.id
-                request.recovery = Recovery(name: run.displayName, setup: nil, failure: nil)
+                request.recovery = Recovery(name: run.displayName, setup: nil, failure: nil, sandboxOff: sandboxOff)
                 request.assignmentCondition = nil
                 assignResponder(&request)
                 appendLaunchNotice(note + " @\(replacement.handle) is taking over this request.",
-                                   for: request, sandboxWasOff: true)
+                                   for: request, sandboxWasOff: sandboxOff ? true : nil)
                 pending.append(request)
-            case let .unavailable(message):
-                running.removeAll { $0.run.session === session }
-                skip(request, note: "\(run.displayName) couldn’t start. \(message)",
-                     needsOpenRouterKey: message == OpenRouterAuthentication.missingKey)
             }
         }
         if waitingReasons != waiting { waitingReasons = waiting }
@@ -1487,7 +1494,6 @@ final class TaskChats: ObservableObject {
                   // A member that already ran this request stopped for a reason of its own.
                   !round.tried.contains(member.id),
                   !round.contributors.contains(member.id),
-                  request.eligibleMemberIDs?.contains(member.id) != false,
                   !request.includesAttachments || AppModel.canAttachFiles(to: bot.config),
                   !requiresThisMac || AppModel.canReceiveLocalFileReferences(bot.config) else { return nil }
             let config = bot.config
@@ -1567,10 +1573,9 @@ final class TaskChats: ObservableObject {
     @discardableResult
     private func applyRouting(_ outcome: TaskChatResponder.RoutingOutcome, to request: inout Request) -> Bool {
         switch outcome {
-        case let .assign(decision, eligibleMemberIDs, contributors):
+        case let .assign(decision, _, contributors):
             request.botID = decision.responderID
             request.assignmentCondition = decision.assignmentCondition
-            request.eligibleMemberIDs = eligibleMemberIDs
             rounds[request.rootID]?.contributors = contributors
             assignResponder(&request)
             return true
@@ -1775,7 +1780,6 @@ final class TaskChats: ObservableObject {
                     if recovery != nil { updated[index].unfinishedRuns -= 1 }
                     rooms = updated
                 } else if let recovery {
-                    rounds[request.rootID]?.handovers += 1
                     queue.append(Request(taskID: request.taskID, rootID: request.rootID,
                                          triggerIDs: request.triggerIDs, botID: nil,
                                          includesAttachments: request.includesAttachments,
@@ -1791,15 +1795,15 @@ final class TaskChats: ObservableObject {
     private func recovery(after failure: ChatItem?, for request: Request, from run: TaskChatRun,
                           in room: TaskChatRoom) -> Recovery? {
         // A clone is a second copy of work that is still running, so its stop is not a takeover.
-        guard !isStoppingAll, let failure, !request.addressed, request.cloneNumber == nil,
-              TaskChatRecovery.canHandOver(after: failure.text,
-                                           needsOpenRouterKey: failure.needsOpenRouterKey == true),
-              let round = rounds[request.rootID], round.handovers == 0,
+        guard !isStoppingAll, !request.addressed, request.cloneNumber == nil,
+              TaskChatRecovery.canHandOver(after: failure?.text ?? "",
+                                           needsOpenRouterKey: failure?.needsOpenRouterKey == true),
+              let round = rounds[request.rootID],
               round.routes.keys.contains(where: {
                   !round.tried.contains($0) && !round.contributors.contains($0)
-                      && request.eligibleMemberIDs?.contains($0) != false
               }) else { return nil }
-        return Recovery(name: run.displayName, setup: Self.setup(of: run.session.config), failure: failure.text)
+        return Recovery(name: run.displayName, setup: Self.setup(of: run.session.config),
+                        failure: failure?.text ?? "No reply was returned.")
     }
 
     /// Say who is picking the request up, so a stop does not look like the end of the group's answer.
@@ -1915,7 +1919,7 @@ final class TaskChats: ObservableObject {
             guard let failure = recovery.failure else {
                 return """
 
-                \(String(reflecting: recovery.name)) couldn’t start this request because the sandbox is off.
+                \(String(reflecting: recovery.name)) couldn’t start this request\(recovery.sandboxOff ? " because the sandbox is off" : "").
                 Take over the user’s original request.
                 """
             }
