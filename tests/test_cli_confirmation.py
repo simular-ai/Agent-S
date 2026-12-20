@@ -129,8 +129,13 @@ class TestShowPermissionDialog:
         completed = MagicMock(returncode=0)
         with (
             patch("gui_agents.cli_confirmation.platform.system", return_value="Darwin"),
-            patch("gui_agents.cli_confirmation.shutil.which", return_value="/usr/bin/osascript"),
-            patch("gui_agents.cli_confirmation.subprocess.run", return_value=completed) as run_mock,
+            patch(
+                "gui_agents.cli_confirmation.shutil.which",
+                return_value="/usr/bin/osascript",
+            ),
+            patch(
+                "gui_agents.cli_confirmation.subprocess.run", return_value=completed
+            ) as run_mock,
         ):
             approved = show_permission_dialog('pyautogui.write("hi")', 'type "hi"')
         assert approved is True
@@ -142,18 +147,33 @@ class TestShowPermissionDialog:
         completed = MagicMock(returncode=1)
         with (
             patch("gui_agents.cli_confirmation.platform.system", return_value="Linux"),
-            patch("gui_agents.cli_confirmation.shutil.which", return_value="/usr/bin/zenity"),
-            patch.dict("gui_agents.cli_confirmation.os.environ", {"DISPLAY": ":0"}, clear=False),
-            patch("gui_agents.cli_confirmation.subprocess.run", return_value=completed) as run_mock,
+            patch(
+                "gui_agents.cli_confirmation.shutil.which",
+                return_value="/usr/bin/zenity",
+            ),
+            patch.dict(
+                "gui_agents.cli_confirmation.os.environ", {"DISPLAY": ":0"}, clear=False
+            ),
+            patch(
+                "gui_agents.cli_confirmation.subprocess.run", return_value=completed
+            ) as run_mock,
         ):
             approved = show_permission_dialog("pyautogui.click(1, 2)", "click button")
         assert approved is False
         assert run_mock.call_args[0][0][0] == "zenity"
 
     def test_windows_falls_back_to_terminal_prompt(self):
-        with patch("gui_agents.cli_confirmation.platform.system", return_value="Windows"):
-            assert show_permission_dialog("pyautogui.click(1, 2)", input_fn=lambda _: "y") is True
-            assert show_permission_dialog("pyautogui.click(1, 2)", input_fn=lambda _: "n") is False
+        with patch(
+            "gui_agents.cli_confirmation.platform.system", return_value="Windows"
+        ):
+            assert (
+                show_permission_dialog("pyautogui.click(1, 2)", input_fn=lambda _: "y")
+                is True
+            )
+            assert (
+                show_permission_dialog("pyautogui.click(1, 2)", input_fn=lambda _: "n")
+                is False
+            )
 
 
 def _load_cli_module(module_name: str, monkeypatch, tmp_path):
@@ -203,21 +223,39 @@ def _load_cli_module(module_name: str, monkeypatch, tmp_path):
     ],
 )
 class TestCliRunAgentConfirmation:
-    def test_skip_then_execute_in_confirm_mode(self, module_name, needs_scale, monkeypatch, tmp_path):
+    def test_skip_then_execute_in_confirm_mode(
+        self, module_name, needs_scale, monkeypatch, tmp_path
+    ):
         cli_mod = _load_cli_module(module_name, monkeypatch, tmp_path)
         executed = []
         cli_mod._TEST_EXECUTED = executed
 
         agent = MagicMock()
         agent.predict.side_effect = [
-            ({"plan_code": "agent.click('Danger')", "reflection": "", "executor_plan": "step1"}, ["_TEST_EXECUTED.append('step1')"]),
-            ({"plan_code": "agent.click('Safe')", "reflection": "", "executor_plan": "step2"}, ["_TEST_EXECUTED.append('step2')"]),
+            (
+                {
+                    "plan_code": "agent.click('Danger')",
+                    "reflection": "",
+                    "executor_plan": "step1",
+                },
+                ["_TEST_EXECUTED.append('step1')"],
+            ),
+            (
+                {
+                    "plan_code": "agent.click('Safe')",
+                    "reflection": "",
+                    "executor_plan": "step2",
+                },
+                ["_TEST_EXECUTED.append('step2')"],
+            ),
             ({}, ["DONE"]),
         ]
         agent.update_episodic_memory.return_value = ""
 
         decisions = iter([ActionDecision.SKIP, ActionDecision.EXECUTE])
-        monkeypatch.setattr(cli_mod, "confirm_desktop_action", lambda code, info: next(decisions))
+        monkeypatch.setattr(
+            cli_mod, "confirm_desktop_action", lambda code, info: next(decisions)
+        )
         monkeypatch.setattr(cli_mod.time, "sleep", lambda _s: None)
         monkeypatch.setattr(cli_mod.platform, "system", lambda: "Windows")
 
@@ -229,18 +267,28 @@ class TestCliRunAgentConfirmation:
         assert executed == ["step2"]
         assert agent.predict.call_count == 3
 
-    def test_stop_decision_exits_loop_immediately(self, module_name, needs_scale, monkeypatch, tmp_path):
+    def test_stop_decision_exits_loop_immediately(
+        self, module_name, needs_scale, monkeypatch, tmp_path
+    ):
         cli_mod = _load_cli_module(module_name, monkeypatch, tmp_path)
         executed = []
         cli_mod._TEST_EXECUTED = executed
 
         agent = MagicMock()
         agent.predict.side_effect = [
-            ({"plan_code": "agent.click('Danger')"}, ["_TEST_EXECUTED.append('step1')"]),
-            ({"plan_code": "agent.click('NeverReached')"}, ["_TEST_EXECUTED.append('step2')"]),
+            (
+                {"plan_code": "agent.click('Danger')"},
+                ["_TEST_EXECUTED.append('step1')"],
+            ),
+            (
+                {"plan_code": "agent.click('NeverReached')"},
+                ["_TEST_EXECUTED.append('step2')"],
+            ),
         ]
 
-        monkeypatch.setattr(cli_mod, "confirm_desktop_action", lambda code, info: ActionDecision.STOP)
+        monkeypatch.setattr(
+            cli_mod, "confirm_desktop_action", lambda code, info: ActionDecision.STOP
+        )
         monkeypatch.setattr(cli_mod.time, "sleep", lambda _s: None)
         monkeypatch.setattr(cli_mod.platform, "system", lambda: "Windows")
 
@@ -252,14 +300,19 @@ class TestCliRunAgentConfirmation:
         assert executed == []
         assert agent.predict.call_count == 1
 
-    def test_default_mode_executes_without_prompting(self, module_name, needs_scale, monkeypatch, tmp_path):
+    def test_default_mode_executes_without_prompting(
+        self, module_name, needs_scale, monkeypatch, tmp_path
+    ):
         cli_mod = _load_cli_module(module_name, monkeypatch, tmp_path)
         executed = []
         cli_mod._TEST_EXECUTED = executed
 
         agent = MagicMock()
         agent.predict.side_effect = [
-            ({"reflection": "", "executor_plan": "step1"}, ["_TEST_EXECUTED.append('auto')"]),
+            (
+                {"reflection": "", "executor_plan": "step1"},
+                ["_TEST_EXECUTED.append('auto')"],
+            ),
             ({}, ["DONE"]),
         ]
         agent.update_episodic_memory.return_value = ""

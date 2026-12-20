@@ -121,7 +121,9 @@ def confirm_desktop_action(
     while True:
         try:
             choice = (
-                input_fn("Execute this action? [y]es / [n]o (skip) / [q]uit session [n]: ")
+                input_fn(
+                    "Execute this action? [y]es / [n]o (skip) / [q]uit session [n]: "
+                )
                 .strip()
                 .lower()
             )
