@@ -161,9 +161,12 @@ class CodeAgent:
             # Parse the response to extract action
             action, thoughts = split_thinking_response(response)
 
-            execution_history.append(
-                {"step": step_count + 1, "action": action, "thoughts": thoughts}
-            )
+            step_entry = {
+                "step": step_count + 1,
+                "action": action,
+                "thoughts": thoughts,
+            }
+            execution_history.append(step_entry)
 
             # Check for completion signals
             action_upper = action.upper().strip()
@@ -244,6 +247,8 @@ class CodeAgent:
             # Add assistant's thoughts and code to message history
             self.agent.add_message(response, role="assistant")
 
+            step_entry["result"] = result
+
             # Process result and add formatted environment results as user message
             result_context = format_result(result, step_count)
             self.agent.add_message(result_context, role="user")
@@ -292,11 +297,25 @@ class CodeAgent:
             step_num = step["step"]
             thoughts = step.get("thoughts", "")
             action = step.get("action", "")
+            step_result = step.get("result")
 
             execution_context += f"\nStep {step_num}:\n"
             if thoughts:
                 execution_context += f"Thoughts: {thoughts}\n"
             execution_context += f"Code: {action}\n"
+            if isinstance(step_result, dict):
+                status = step_result.get("status", "")
+                output = step_result.get("output", "")
+                error = step_result.get("error", "")
+                message = step_result.get("message", "")
+                if status:
+                    execution_context += f"Status: {status}\n"
+                if output:
+                    execution_context += f"Output: {output}\n"
+                if error:
+                    execution_context += f"Error: {error}\n"
+                if message and not output and not error:
+                    execution_context += f"Message: {message}\n"
 
         # Create summary prompt with same context as coding agent
         summary_prompt = f"""
