@@ -270,6 +270,37 @@ struct TaskChatsTests {
         #expect(chats.replyQueue(in: id, excluding: []).count == 0)
     }
 
+    @Test func launchFailureAndEmptyReplyPassToAThirdMemberOnlyOnce() async throws {
+        let id = UUID()
+        let peers = ["Second", "Third"].map {
+            AgentConfig(name: $0, privacy: .thisMac, harness: .deepSeek,
+                        provider: .ollama, ollamaModel: "", openRouterModel: "")
+        }
+        let files = try makeFixture([id], peers: peers)
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+        try #require(chats.send("Diagnose the editor freeze", to: id))
+        let agents = ([agent] + peers).map { AgentSession(config: $0) }
+        var attempts: [UUID] = []
+        var active: AgentSession?
+        chats.advance(agents: agents) { _, session, _ in
+            attempts.append(session.modelCredentialID)
+            if attempts.count == 1 { return .unavailable("Computer offline") }
+            active = session
+            return .started
+        }
+        let second = try #require(active)
+        second.onTurnEnded?(second, true)
+        await chats.completionTask?.value
+        chats.advance(agents: agents) { _, session, _ in
+            attempts.append(session.modelCredentialID)
+            return .unavailable("Computer offline")
+        }
+        #expect(attempts.count == 3)
+        #expect(Set(attempts).count == 3)
+        #expect(chats.replyQueue(in: id, excluding: []).count == 0)
+    }
+
     @Test func aMemberThatStopsHandsTheRequestToAnotherMember() async throws {
         let id = UUID()
         // A different harness, so the group does not repeat the stop on the same setup.
