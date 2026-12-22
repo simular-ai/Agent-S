@@ -837,7 +837,7 @@ final class AgentSession: ObservableObject, Identifiable {
             let draftContext = latestEditedDraft(before: item).map {
                 "The user edited the previous draft. If asked to revise it, use this version as reference:\n\(String(reflecting: $0))\n\n"
             } ?? ""
-            request = "\(ChatEmailDraft.instructions)\n\n\(draftContext)Current user request:\n\(request)"
+            request = "\(ChatReplyInstructions.formatting)\n\n\(draftContext)Current user request:\n\(request)"
         }
         let wire = MemoryWire()
         let route = activeHandoffTurn == nil && memoryLoaded && activeMemoryRoute?.allowsMemory == true ? activeMemoryRoute : nil
