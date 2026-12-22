@@ -5,7 +5,7 @@ import Foundation
 /// Agent S shows the exact command in the chat before running it.
 public enum MacAgent {
     public static let mcpCommandTool = "mcp__agent_s__mac_command"
-    public static let mcpContextTools = ["mcp__agent_s__slack_context", "mcp__agent_s__slack_send", "mcp__agent_s__github_context"]
+    public static let mcpContextTools = ["mcp__agent_s__slack_context", "mcp__agent_s__slack_send", "mcp__agent_s__github_context", "mcp__agent_s__list_mcp_tools", "mcp__agent_s__call_mcp_tool"]
 
     /// The rules, and — when the caller has one — the card describing the project this agent is
     /// working in. The card travels in the prompt because Claude Code and the DeepSeek harness don't
