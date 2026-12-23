@@ -837,7 +837,7 @@ final class AgentSession: ObservableObject, Identifiable {
             let draftContext = latestEditedDraft(before: item).map {
                 "The user edited the previous draft. If asked to revise it, use this version as reference:\n\(String(reflecting: $0))\n\n"
             } ?? ""
-            request = "\(ChatEmailDraft.instructions)\n\n\(draftContext)Current user request:\n\(request)"
+            request = "\(ChatReplyInstructions.formatting)\n\n\(draftContext)Current user request:\n\(request)"
         }
         let wire = MemoryWire()
         let route = activeHandoffTurn == nil && memoryLoaded && activeMemoryRoute?.allowsMemory == true ? activeMemoryRoute : nil
@@ -1466,6 +1466,44 @@ final class AgentSession: ObservableObject, Identifiable {
 
     func runContextTool(_ name: String, arguments: [String: Any], turn expectedTurn: String,
                         slack: SlackRuntime, github: GitHubContext) async -> (text: String, success: Bool) {
+        if name == MCPTools.list || name == MCPTools.call {
+            guard isLiveMacTurn(expectedTurn) else { return ("This turn has ended.", false) }
+            let owner = modelCredentialID
+            do {
+                let servers = try MCPServer.load(owner).filter { $0.enabled && !$0.allowed.isEmpty }
+                if name == MCPTools.list && arguments["server"] == nil {
+                    return (String(decoding: try JSONEncoder().encode(servers.map(\.name)), as: UTF8.self), true)
+                }
+                guard let server = servers.first(where: { $0.name == arguments["server"] as? String })
+                else { return ("MCP server unavailable.", false) }
+                var tool: String?
+                var params = [String: Any]()
+                if name == MCPTools.call {
+                    guard let requested = arguments["tool"] as? String, server.permits(requested),
+                          let args = arguments["arguments"] as? [String: Any] else { return ("MCP tool unavailable.", false) }
+                    let json = try JSONSerialization.data(withJSONObject: args, options: [.prettyPrinted, .sortedKeys])
+                    guard await requestLocalApproval(turn: expectedTurn, title: "MCP · \(server.name) · \(requested)",
+                        text: String(decoding: json, as: UTF8.self), requiresIndividualApproval: true)
+                    else { return ("MCP call declined.", false) }
+                    tool = requested
+                    params = args
+                }
+                let authorized: @MainActor @Sendable () -> Bool = { [weak self] in
+                    self?.isLiveMacTurn(expectedTurn) == true && (try? MCPServer.load(owner).contains(server)) == true
+                }
+                var result = try await CustomMCP(server).execute(tool: tool, arguments: params, authorized: authorized)
+                guard authorized() else { return ("MCP access expired.", false) }
+                if tool == nil {
+                    result["tools"] = (result["tools"] as? [[String: Any]] ?? []).filter {
+                        server.permits($0["name"] as? String ?? "")
+                    }
+                }
+                let data = try JSONSerialization.data(withJSONObject: result)
+                var text = String(decoding: data, as: UTF8.self)
+                if !server.token.isEmpty { text = text.replacingOccurrences(of: server.token, with: "[redacted]") }
+                return (text, result["isError"] as? Bool != true)
+            } catch { return ("MCP request failed. Check the server and its permissions in Settings.", false) }
+        }
         if name == GitHubContextTool.name {
             guard isLiveMacTurn(expectedTurn) else { return ("This turn has ended.", false) }
             let result = await github.read(arguments)

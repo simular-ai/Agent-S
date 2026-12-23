@@ -53,6 +53,8 @@ struct SetupView: View {
                 }
             }
 
+            MCPSettings()
+
             Section("Accounts") {
                 KeySetup.sai(model)
                 BoxConnectionSettings()

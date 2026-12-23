@@ -200,6 +200,26 @@ the same version.
   creating the agent, choose **Sign in with Claude Code…** or **Sign in with ChatGPT…**.
   The installed CLI handles sign-in in an app-specific profile.
 
+## MCP servers
+
+Open **Settings → MCP Servers**, choose **Manage Servers** beside a Codex, Claude Code or
+DeepSeek agent on This Mac, then choose **Add Server**. Enter a name and either an HTTPS
+Streamable HTTP endpoint (HTTP is accepted on loopback) or an absolute path to a local
+stdio executable and its arguments as a JSON array. Use the secure token field for a bearer
+token or a local environment variable ending in `_KEY` or `_TOKEN`. Editing the endpoint
+clears the token. Only connect trusted servers. Discovery launches local programs with your
+Mac account’s privileges, even before you enable tools.
+
+Choose **Discover Tools**, select the tools, enable access and save. Repeat for each agent
+that needs access. Settings and credentials live in the login Keychain. Group replies use
+the participating agent’s grants. Linux VM and cloud agents have no access to this bridge.
+Start a new conversation if an existing Codex thread predates these tools.
+
+Agents use `list_mcp_tools` to discover allowed schemas and `call_mcp_tool` to invoke one
+tool with your approval. The model receives tool results. Each operation opens a fresh MCP
+session, so tools that require state from an earlier session are unsupported. Disable the
+server or remove it in the same settings panel to revoke access.
+
 ## Permissions and data
 
 - Choose **Ollama** and a local model for on-device inference. This works with

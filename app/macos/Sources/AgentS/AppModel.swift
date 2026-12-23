@@ -821,6 +821,7 @@ final class AppModel: ObservableObject {
             customModelKey(agentID: session.id, provider: .openAICompatible, baseURL: custom.baseURL).delete()
         }
         cerebrasModelKey(agentID: session.id).delete()
+        MCPServer.key(session.id).delete()
         macTurnPanel.remove(session)
         agents.removeAll { $0.id == session.id }
         taskChats.agentWasDeleted(session.id)
