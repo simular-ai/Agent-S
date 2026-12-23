@@ -39,6 +39,24 @@ struct TaskChatsTests {
         #expect(!room.includesAgent(UUID(), on: .thisMac))
     }
 
+    @Test func aGroupWithASandboxMemberOffersTheSandboxFiles() throws {
+        let roomID = UUID()
+        let sandboxAgent = AgentConfig(name: "Sandbox agent", privacy: .fullyPrivate, harness: .deepSeek,
+                                       provider: .ollama, ollamaModel: "", openRouterModel: "")
+        let files = try makeFixture([roomID], peers: [sandboxAgent])
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+        let room = try #require(chats.rooms.first)
+
+        #expect(room.computers.map(\.id).contains(.sandbox))
+        #expect(TaskComputerPanelMode.modes(includingSandbox: room.computers.contains { $0.id == .sandbox })
+                == [.computers, .files])
+        // A group that only works on this Mac has no files to browse.
+        #expect(TaskComputerPanelMode.modes(includingSandbox: false) == [.computers])
+        #expect(TaskComputerPanelMode.computers.title == "Computers")
+        #expect(TaskComputerPanelMode.files.title == "Files")
+    }
+
     @Test func taskCardsTrackOnlyLiveRunsForTheirRequests() async throws {
         let roomID = UUID()
         let peer = AgentConfig(name: "Peer agent", privacy: .thisMac, harness: .deepSeek,
