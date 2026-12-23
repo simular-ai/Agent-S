@@ -63,6 +63,19 @@ Slack and Gmail requests. A group chat includes open work from its members'
 configured computers. Filter by source, or check work for one agent to run it in
 one turn or delete it from that agent's memory.
 
+## Edit memory
+
+Open **Memory** in a group chat to edit the Markdown document shared with all
+members. Changes save automatically. Members can revise it after successful
+replies. **History** lets you preview and restore previous versions. Assignment
+rules remain separate below the editor.
+
+For an individual agent, the document follows the selected computer and model.
+**Private** text stays out of prompts. Use Markdown checkboxes such as
+`- [ ] Review the release` to include work in Action Items. Documents have an
+8,192-byte limit. Older notes larger than this remain editable and automatic
+updates resume once the text fits.
+
 ## Choose how an agent runs
 
 On first launch, pick a harness and model for **Linux Sandbox**, then click
@@ -304,8 +317,8 @@ that on This Mac it asks before an action such as opening an app.
   button, not one per panel. Open it: the panel's header should show **Computer**,
   **Tasks** and, in a group, **Memory** as tabs, with the close button last, all against
   the panel's right edge. Hovering the close button should tint it like a tab, and
-  clicking it should collapse the panel. **Memory** should list the group's remembered
-  assignments and still change or clear them; a single agent's panel should have no
+  clicking it should collapse the panel. **Memory** should show the shared editor and
+  expandable assignment rules. Check autosave and restore a previous version; a single agent's panel should have no
   **Memory** tab.
 
 ### Regression checks for Box sign-in

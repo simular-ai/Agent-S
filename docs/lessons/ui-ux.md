@@ -46,7 +46,8 @@ These scenarios describe the desired acceptance checks for a future fix.
 
 | User-visible problem | Code and acceptance check |
 | --- | --- |
-| “Steer current work” is disabled for quoted agent replies. | `TaskChats.busyOffers` disables quoted steering because `steerTaskRun` sends text only. A fix should preserve the exact quote and check the active run identity before enabling steering. Verify Wait retains the chosen member, Clone requires an explicit choice, and attachments or unsupported routes still take a supported path. Check visible feedback when steering succeeds or fails. |
+| A busy member prompts even with Auto approve selected. | Auto approve routes follow-ups to the running turn and independent tasks to a supported clone. Check both approval modes and unavailable steering with `TaskChatsTests.busySandboxMemberStartsAnExplicitCloneInParallel`. |
+| “Steer current work” is disabled for quoted agent replies. | `TaskChats.busyOffers` disables quoted steering because `steerTaskRun` sends text only. A fix should preserve the exact quote and check the active run identity before enabling steering. Verify Wait retains the chosen member, Clone requires an explicit choice in Ask for approval mode, and attachments or unsupported routes still take a supported path. Check visible feedback when steering succeeds or fails. |
 | An email draft with an unknown recipient can leave the user with a disabled Send button and no recovery prompt in the card. | The Send button checks only for a blank recipient. Reproduce with a missing address while the subject and body are known. The user should be able to resolve or enter the address without losing the draft. Check malformed recipients, multiple addresses, literal edited fields, and that composing or resolving the address never sends the message. Test both macOS chat surfaces. Windows has no native email draft card at this baseline. |
 
 ## Verification for UI changes

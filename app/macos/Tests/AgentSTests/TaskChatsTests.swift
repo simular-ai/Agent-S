@@ -748,8 +748,8 @@ struct TaskChatsTests {
         #expect(throws: (any Error).self) { try batch.reusingInPlace() }
     }
 
-    @Test(arguments: [Harness.deepSeek, .claudeCode])
-    func busySandboxMemberStartsAnExplicitCloneInParallel(harness: Harness) throws {
+    @Test(arguments: [Harness.deepSeek, .claudeCode], [false, true])
+    func busySandboxMemberStartsAnExplicitCloneInParallel(harness: Harness, automatic: Bool) throws {
         let roomID = UUID()
         let otherRoomID = UUID()
         let config = AgentConfig(name: "Test agent", privacy: .localVM, harness: harness,
@@ -770,15 +770,22 @@ struct TaskChatsTests {
         let original = try #require(chats.activeRuns(for: roomID).first?.session)
         defer { original.stop() }
         try #require(chats.send("@test-agent Review the build", to: roomID))
-        let offer = try #require(chats.busyOffers(in: roomID, agents: agents).first)
-        #expect(offer.canSteer == (harness == .deepSeek))
-        try #require(offer.canClone)
-        chats.advance(agents: agents) { _, _, _ in
-            Issue.record("The second reply started before the user chose to clone.")
-            return .started
-        }
+        chats.setAutoApproveActions(automatic, for: roomID)
+        if automatic {
+            let message = try #require(chats.rooms.first { $0.id == roomID }?.messages.last)
+            _ = try #require(chats.createTask(from: message, title: "Review build", in: roomID))
+            #expect(chats.busyOffers(in: roomID, agents: agents).isEmpty)
+        } else {
+            let offer = try #require(chats.busyOffers(in: roomID, agents: agents).first)
+            #expect(offer.canSteer == (harness == .deepSeek))
+            try #require(offer.canClone)
+            chats.advance(agents: agents) { _, _, _ in
+                Issue.record("The second reply started before the user chose to clone.")
+                return .started
+            }
 
-        chats.resolveBusyOffer(offer.id, for: original.id, choice: .clone, agents: agents)
+            chats.resolveBusyOffer(offer.id, for: original.id, choice: .clone, agents: agents)
+        }
         chats.advance(agents: agents) { _, session, _ in
             #expect(chats.blockingRun(for: session) == nil)
             return .started
@@ -789,6 +796,20 @@ struct TaskChatsTests {
         #expect(original.sandboxRunID == config.id)
         #expect(clone.sandboxRunID == clone.id)
         #expect(clone.sandboxRunID != original.sandboxRunID)
+
+        if automatic && harness == .deepSeek {
+            // The fixture has not started guest I/O, so steering must fall back to a queued
+            // follow-up without prompting or launching another clone.
+            let parent = try #require(chats.activeRuns(for: roomID).first { $0.session === original })
+            try #require(chats.send("@test-agent Include the appendix", to: roomID,
+                                    replyTo: parent.originalUserMessageID))
+            chats.advance(agents: agents) { _, _, _ in
+                Issue.record("A correction to the original request launched another run.")
+                return .started
+            }
+            #expect(chats.busyOffers(in: roomID, agents: agents).isEmpty)
+            #expect(chats.rooms.first { $0.id == roomID }?.messages.last?.text.contains("Queued as a new request") == true)
+        }
 
         try #require(chats.send("@test-agent Review the logs", to: otherRoomID))
         chats.advance(agents: agents) { _, session, _ in
@@ -1223,5 +1244,26 @@ struct TaskChatsTests {
         }
         try JSONSerialization.data(withJSONObject: seed).write(to: root.appendingPathComponent("task-chats.json"))
         return files
+    }
+}
+
+extension TaskChatsTests {
+    @Test func groupMemoryPersistsAndOnlyReachesTheSelectedRoom() throws {
+        let first = UUID(), second = UUID()
+        let files = try makeFixture([first, second])
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+        try chats.saveGroupMemory("Short replies", in: first, restoring: false)
+        let reloaded = TaskChats(files: files)
+        #expect(reloaded.rooms.first { $0.id == second }?.sharedMemory == nil)
+        try #require(reloaded.send("@test-agent hello", to: first))
+        var input: AgentMemory?
+        reloaded.advance(agents: [AgentSession(config: agent)]) { _, session, _ in
+            input = session.groupMemoryInput
+            return .started
+        }
+        #expect(input?.document(.private) == "Short replies")
+        try reloaded.saveGroupMemory("Detailed replies", in: first, restoring: false)
+        #expect(input?.revision != reloaded.rooms.first { $0.id == first }?.sharedMemory?.revision)
     }
 }

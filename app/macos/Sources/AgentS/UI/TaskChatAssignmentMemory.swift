@@ -5,6 +5,7 @@ import AgentSCore
 /// beside the conversation it explains.
 struct TaskChatAssignmentMemory: View {
     @EnvironmentObject private var taskChats: TaskChats
+    @State private var showAssignments = false
     @State private var confirmClear = false
     @State private var failure: String?
     let roomID: UUID
@@ -13,38 +14,47 @@ struct TaskChatAssignmentMemory: View {
         let room = taskChats.rooms.first { $0.id == roomID }
         let memory = room?.assignmentMemory ?? []
         let lessons = memory.filter { !$0.isLegacyAutomaticExample }
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if lessons.isEmpty {
-                        Text("Agent S can learn a routing rule after an agent finishes a task with a clear match.")
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else {
-                        ForEach(lessons.reversed()) { lesson in
-                            row(lesson, room: room)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Group memory").font(.headline)
+                Text("Shared with all members. You can edit it here, and agents can update it after replies.")
+                    .font(.caption).foregroundStyle(.secondary)
+                MemoryDocumentEditor(memory: room?.sharedMemory ?? AgentMemory(), scope: .private) { text, restoring in
+                    try taskChats.saveGroupMemory(text, in: roomID, restoring: restoring)
+                }
+                Divider()
+                DisclosureGroup("Assignment rules", isExpanded: $showAssignments) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if lessons.isEmpty {
+                            Text("Agent S can learn a routing rule after an agent finishes a task with a clear match.")
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            ForEach(lessons.reversed()) { lesson in
+                                row(lesson, room: room)
+                            }
+                            Text("Else use normal task assignment.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
-                        Text("Else use normal task assignment.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
                     }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let failure {
+                    Text(verbatim: failure).font(.caption).foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14).padding(.bottom, 8)
+                }
+                Divider()
+                HStack {
+                    Button("Clear assignment rules…") { confirmClear = true }
+                        .disabled(memory.isEmpty)
+                    Spacer()
                 }
                 .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            if let failure {
-                Text(verbatim: failure).font(.caption).foregroundStyle(.red)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14).padding(.bottom, 8)
-            }
-            Divider()
-            HStack {
-                Button("Clear Memory…") { confirmClear = true }
-                    .disabled(memory.isEmpty)
-                Spacer()
-            }
-            .padding(14)
+                }
+            }.padding(14)
         }
         .alert("Clear assignment memory?", isPresented: $confirmClear) {
             Button("Cancel", role: .cancel) {}

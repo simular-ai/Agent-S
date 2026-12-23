@@ -110,6 +110,8 @@ struct TaskChatRoom: Identifiable, Codable {
     var messages: [TaskChatMessage] = []
     var taskIndex: GroupChatTaskIndex?
     fileprivate var runIndex: [UUID]?
+    // Room-owned storage. No agent's personal notes are copied into group prompts.
+    fileprivate(set) var sharedMemory: AgentMemory?
     fileprivate(set) var assignmentMemory: [TaskChatResponder.AssignmentLesson]?
     /// Sharing with a bot applies to the route selected when configuring task members.
     fileprivate var routes: [UUID: AgentConfig]
@@ -461,7 +463,7 @@ final class TaskChats: ObservableObject {
         var updated = rooms
         updated[index].autoApproveActions = enabled
         updated[index].askBeforeSandboxRuns = askBeforeSandboxRuns
-        _ = persist(updated)
+        if persist(updated), enabled { advance() }
     }
 
     /// Give one member its job in this group: the requests it takes, what it owns, who it hands to.
@@ -511,6 +513,15 @@ final class TaskChats: ObservableObject {
         var updated = rooms
         updated[index].assignmentMemory?.removeAll { $0.id == messageID }
         return persist(updated)
+    }
+
+    func saveGroupMemory(_ text: String, in roomID: UUID, restoring: Bool) throws {
+        guard let index = rooms.firstIndex(where: { $0.id == roomID }) else { throw AgentMemoryError.staleRevision }
+        var updated = rooms
+        var book = updated[index].sharedMemory ?? AgentMemory()
+        guard try book.replaceDocument(text, scope: .private, restoring: restoring) else { return }
+        updated[index].sharedMemory = book
+        guard persist(updated) else { throw CocoaError(.fileWriteUnknown) }
     }
 
     func clearAssignmentMemory(in roomID: UUID) -> Bool {
@@ -1013,17 +1024,32 @@ final class TaskChats: ObservableObject {
 
     func busyOffers(in roomID: UUID, agents: [AgentSession]) -> [TaskChatBusyOffer] {
         guard let room = rooms.first(where: { $0.id == roomID }) else { return [] }
-        return queue.compactMap { request in
-            guard request.taskID == roomID, let run = busyRun(for: request, in: room, agents: agents),
-                  let message = room.messages.first(where: { $0.id == request.rootID }) else { return nil }
-            // Steering sends plain text. A direct quoted reply needs its quote, while a handoff supplies its own text.
-            let quotesAgent = TaskChatReply.quotedMessage(for: message, in: room.messages)?.agentAuthorID != nil
-            return TaskChatBusyOffer(id: request.id, run: run, text: request.handoff?.text ?? message.text,
-                                     senderName: request.handoff?.senderName,
-                                     canSteer: !request.includesAttachments && (request.handoff != nil || !quotesAgent)
-                                         && run.session.supportsSteering,
-                                     canClone: run.session.config.supportsTaskClone)
-        }
+        guard room.approvalSelection != true else { return [] }
+        return queue.compactMap { busyOffer(for: $0, in: room, agents: agents) }
+    }
+
+    private func busyOffer(for request: Request, in room: TaskChatRoom, agents: [AgentSession]) -> TaskChatBusyOffer? {
+        guard request.taskID == room.id, let run = busyRun(for: request, in: room, agents: agents),
+              let message = room.messages.first(where: { $0.id == request.rootID }) else { return nil }
+        // Steering sends plain text. A direct quoted reply needs its quote, while a handoff supplies its own text.
+        let quotesAgent = TaskChatReply.quotedMessage(for: message, in: room.messages)?.agentAuthorID != nil
+        return TaskChatBusyOffer(id: request.id, run: run, text: request.handoff?.text ?? message.text,
+                                 senderName: request.handoff?.senderName,
+                                 canSteer: !request.includesAttachments && (request.handoff != nil || !quotesAgent)
+                                     && run.session.supportsSteering,
+                                 canClone: run.session.config.supportsTaskClone)
+    }
+
+    private func automaticChoice(for request: Request, offer: TaskChatBusyOffer,
+                                 in room: TaskChatRoom) -> TaskChatBusyChoice? {
+        guard offer.canSteer else { return offer.canClone ? .clone : .wait }
+        guard offer.canClone else { return .steer }
+        // Let the existing on-device task recognizer distinguish new work from corrections.
+        guard let index = room.taskIndex, let decision = index.decisions[request.rootID] else { return nil }
+        let parent = currentRun(for: offer.run.session)?.request.rootID ?? offer.run.originalUserMessageID
+        if case let .followUp(target) = decision, target.requestID == parent { return .steer }
+        guard let task = index.taskID(forRequest: request.rootID) else { return .steer }
+        return task == index.taskID(forRequest: parent) ? .steer : .clone
     }
 
     private func busyRun(for request: Request, in room: TaskChatRoom, agents: [AgentSession]) -> TaskChatRun? {
@@ -1032,11 +1058,22 @@ final class TaskChats: ObservableObject {
               let botID = request.botID, let route = rounds[request.rootID]?.routes[botID],
               let bot = agents.first(where: { $0.id == botID }),
               route == room.routes[botID], route == Self.routingConfig(bot.config) else { return nil }
-        return running.first {
+        let candidates = running.filter {
             !$0.stopRequested && $0.run.taskID == room.id && $0.run.member.id == botID
                 && $0.run.session.isRunning && !$0.run.session.isStopping
                 && rounds[$0.request.rootID]?.routes[botID] == route
-        }?.run
+        }
+        if room.approvalSelection == true, let index = room.taskIndex {
+            if case let .followUp(parent) = index.decisions[request.rootID],
+               let match = candidates.first(where: { $0.request.rootID == parent.requestID }) {
+                return match.run
+            }
+            if let task = index.taskID(forRequest: request.rootID),
+               let match = candidates.first(where: { index.taskID(forRequest: $0.request.rootID) == task }) {
+                return match.run
+            }
+        }
+        return candidates.first?.run
     }
 
     func resolveBusyOffer(_ requestID: UUID, for sessionID: UUID, choice: TaskChatBusyChoice,
@@ -1045,6 +1082,13 @@ final class TaskChats: ObservableObject {
         let request = queue[index]
         guard let offer = busyOffers(in: request.taskID, agents: agents).first(where: { $0.id == requestID }),
               offer.run.session.id == sessionID else { return }
+        applyBusyChoice(choice, offer: offer, at: index)
+        advance()
+    }
+
+    private func applyBusyChoice(_ choice: TaskChatBusyChoice, offer: TaskChatBusyOffer, at index: Int) {
+        let request = queue[index]
+        let requestID = request.id
         switch choice {
         case .wait:
             queue[index].choseToWait = true
@@ -1064,13 +1108,13 @@ final class TaskChats: ObservableObject {
             let recipient = offer.run.displayName
             let sent = offer.run.session.steerTaskRun(text) { [weak self] result in
                 self?.finishSteering(requestID, parent: parent, recipient: recipient, result: result)
+                self?.advance()
             }
             guard sent else {
                 finishSteering(requestID, parent: parent, recipient: recipient, result: .notDelivered)
                 return
             }
         }
-        advance()
     }
 
     func steerFromMacPanel(_ text: String, in roomID: UUID, session: AgentSession,
@@ -1139,7 +1183,6 @@ final class TaskChats: ObservableObject {
         case .unconfirmed:
             queue[index].steering = .unconfirmed
         }
-        advance()
     }
 
     func steeringStatuses(in roomID: UUID) -> [TaskChatSteeringStatus] {
@@ -1366,6 +1409,17 @@ final class TaskChats: ObservableObject {
                 skip(request, note: "\(member.name)’s route changed. Review the group’s members before asking it to reply again.")
                 continue
             }
+            if room.approvalSelection == true,
+               let offer = busyOffer(for: request, in: room, agents: agents),
+               let position = queue.firstIndex(where: { $0.id == request.id }) {
+                guard let choice = automaticChoice(for: request, offer: offer, in: room) else {
+                    recognizeTaskHistory(in: room.id)
+                    continue
+                }
+                applyBusyChoice(choice, offer: offer, at: position)
+                guard choice == .clone else { continue }
+                request = queue[position]
+            }
             if request.cloneNumber == nil {
                 guard TaskChatRouting.canStartReply(to: member.id, allowsParallelReply: request.allowsParallelReply,
                                                     activeMembers: activeMembers,
@@ -1390,6 +1444,7 @@ final class TaskChats: ObservableObject {
             config.askBeforeSandboxRuns = room.askBeforeSandboxRuns
             let session = AgentSession(config: config, isTaskRun: true, modelCredentialOwner: bot.id,
                                        isTaskClone: request.cloneNumber != nil)
+            session.groupMemoryInput = room.sharedMemory ?? AgentMemory()
             // A reply gets a fresh session every time, so the room carries the files forward. The
             // files belong to the attachment message this reply is about, not to the newest one.
             let destination = config.attachmentDestination
@@ -1724,6 +1779,13 @@ final class TaskChats: ObservableObject {
                     }
                     updated[index].pausedReplies = paused
                 }
+                if let input = session.groupMemoryInput, let proposal = session.groupMemoryProposal,
+                   updated[index].sharedMemory.map({ $0.revision == input.revision }) ?? true {
+                    var book = input
+                    if (try? book.replaceDocument(proposal, scope: .private, automatic: true)) == true {
+                        updated[index].sharedMemory = book
+                    }
+                }
                 if let condition = request.assignmentCondition, request.isUserRequest,
                    plan.enqueue.isEmpty, plan.redirect.isEmpty, plan.limited.isEmpty,
                    let round = rounds[request.rootID], round.attachments?.containsLocalReferences != true,
@@ -1752,6 +1814,7 @@ final class TaskChats: ObservableObject {
                 } else {
                     // Keep the visible reply when storage fails. Start no new work from it.
                     updated[index].unfinishedRuns -= plan.enqueue.count
+                    updated[index].sharedMemory = rooms[index].sharedMemory
                     updated[index].assignmentMemory = rooms[index].assignmentMemory
                     rooms = updated
                 }
@@ -2189,6 +2252,7 @@ extension TaskChats {
             if !editTaskIndex(in: roomID, { index in
                 index.record(result, for: requestID)
             }) { return }
+            if latest.approvalSelection == true, queue.contains(where: { $0.rootID == requestID }) { advance() }
             await Task.yield()
         }
     }
