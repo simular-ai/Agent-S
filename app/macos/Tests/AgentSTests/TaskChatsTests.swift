@@ -1225,3 +1225,24 @@ struct TaskChatsTests {
         return files
     }
 }
+
+extension TaskChatsTests {
+    @Test func groupMemoryPersistsAndOnlyReachesTheSelectedRoom() throws {
+        let first = UUID(), second = UUID()
+        let files = try makeFixture([first, second])
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+        try chats.saveGroupMemory("Short replies", in: first, restoring: false)
+        let reloaded = TaskChats(files: files)
+        #expect(reloaded.rooms.first { $0.id == second }?.sharedMemory == nil)
+        try #require(reloaded.send("@test-agent hello", to: first))
+        var input: AgentMemory?
+        reloaded.advance(agents: [AgentSession(config: agent)]) { _, session, _ in
+            input = session.groupMemoryInput
+            return .started
+        }
+        #expect(input?.document(.private) == "Short replies")
+        try reloaded.saveGroupMemory("Detailed replies", in: first, restoring: false)
+        #expect(input?.revision != reloaded.rooms.first { $0.id == first }?.sharedMemory?.revision)
+    }
+}

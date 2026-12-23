@@ -110,6 +110,8 @@ struct TaskChatRoom: Identifiable, Codable {
     var messages: [TaskChatMessage] = []
     var taskIndex: GroupChatTaskIndex?
     fileprivate var runIndex: [UUID]?
+    // Room-owned storage. No agent's personal notes are copied into group prompts.
+    fileprivate(set) var sharedMemory: AgentMemory?
     fileprivate(set) var assignmentMemory: [TaskChatResponder.AssignmentLesson]?
     /// Sharing with a bot applies to the route selected when configuring task members.
     fileprivate var routes: [UUID: AgentConfig]
@@ -511,6 +513,15 @@ final class TaskChats: ObservableObject {
         var updated = rooms
         updated[index].assignmentMemory?.removeAll { $0.id == messageID }
         return persist(updated)
+    }
+
+    func saveGroupMemory(_ text: String, in roomID: UUID, restoring: Bool) throws {
+        guard let index = rooms.firstIndex(where: { $0.id == roomID }) else { throw AgentMemoryError.staleRevision }
+        var updated = rooms
+        var book = updated[index].sharedMemory ?? AgentMemory()
+        guard try book.replaceDocument(text, scope: .private, restoring: restoring) else { return }
+        updated[index].sharedMemory = book
+        guard persist(updated) else { throw CocoaError(.fileWriteUnknown) }
     }
 
     func clearAssignmentMemory(in roomID: UUID) -> Bool {
@@ -1390,6 +1401,7 @@ final class TaskChats: ObservableObject {
             config.askBeforeSandboxRuns = room.askBeforeSandboxRuns
             let session = AgentSession(config: config, isTaskRun: true, modelCredentialOwner: bot.id,
                                        isTaskClone: request.cloneNumber != nil)
+            session.groupMemoryInput = room.sharedMemory ?? AgentMemory()
             // A reply gets a fresh session every time, so the room carries the files forward. The
             // files belong to the attachment message this reply is about, not to the newest one.
             let destination = config.attachmentDestination
@@ -1724,6 +1736,13 @@ final class TaskChats: ObservableObject {
                     }
                     updated[index].pausedReplies = paused
                 }
+                if let input = session.groupMemoryInput, let proposal = session.groupMemoryProposal,
+                   updated[index].sharedMemory.map({ $0.revision == input.revision }) ?? true {
+                    var book = input
+                    if (try? book.replaceDocument(proposal, scope: .private, automatic: true)) == true {
+                        updated[index].sharedMemory = book
+                    }
+                }
                 if let condition = request.assignmentCondition, request.isUserRequest,
                    plan.enqueue.isEmpty, plan.redirect.isEmpty, plan.limited.isEmpty,
                    let round = rounds[request.rootID], round.attachments?.containsLocalReferences != true,
@@ -1752,6 +1771,7 @@ final class TaskChats: ObservableObject {
                 } else {
                     // Keep the visible reply when storage fails. Start no new work from it.
                     updated[index].unfinishedRuns -= plan.enqueue.count
+                    updated[index].sharedMemory = rooms[index].sharedMemory
                     updated[index].assignmentMemory = rooms[index].assignmentMemory
                     rooms = updated
                 }

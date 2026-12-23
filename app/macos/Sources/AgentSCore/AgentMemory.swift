@@ -140,6 +140,7 @@ public struct AgentMemoryNote: Equatable, Codable, Identifiable, Sendable {
 }
 
 public enum AgentMemoryOperation: Equatable, Sendable {
+    case updateMemory(String)
     case add(kind: AgentMemoryKind, text: String)
     case update(id: UUID, kind: AgentMemoryKind?, text: String)
     case resolve(id: UUID)
@@ -188,7 +189,7 @@ public struct AgentMemory: Equatable, Codable, Sendable {
         notes = []
     }
 
-    private enum CodingKeys: String, CodingKey { case version, revision, notes }
+    private enum CodingKeys: String, CodingKey { case version, revision, notes, documents }
 
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -196,12 +197,76 @@ public struct AgentMemory: Equatable, Codable, Sendable {
         guard version == Self.currentVersion else {
             throw DecodingError.dataCorruptedError(forKey: .version, in: values, debugDescription: "Unsupported memory version.")
         }
+        documents = try values.decodeIfPresent([Snapshot].self, forKey: .documents)
         revision = try values.decode(UUID.self, forKey: .revision)
         notes = try values.decode([AgentMemoryNote].self, forKey: .notes)
         guard notes.count <= Self.maxNoteCount, Set(notes.map(\.id)).count == notes.count,
               notes.allSatisfy({ (try? Self.validatedText($0.text)) == $0.text && Self.isValidSource($0.sourceChatItemID) }) else {
             throw DecodingError.dataCorruptedError(forKey: .notes, in: values, debugDescription: "Invalid memory notes.")
         }
+    }
+
+    public struct Snapshot: Equatable, Codable, Sendable, Identifiable {
+        public let id: UUID
+        public let scope: AgentMemoryScope
+        public let text: String
+        public let date: Date
+        public let automatic: Bool
+    }
+
+    private var documents: [Snapshot]?
+    public static let documentLimit = 8192
+
+    public func versions(_ scope: AgentMemoryScope) -> [Snapshot] {
+        (documents ?? []).filter { $0.scope == scope }
+    }
+
+    public func document(_ scope: AgentMemoryScope) -> String {
+        if let current = versions(scope).first { return current.text }
+        return notes.filter { $0.scope == scope && $0.status == .open }
+            .sorted(by: Self.precedes)
+            .map { ($0.kind == .activeWork ? "- [ ] " : "") + $0.text }
+            .joined(separator: "\n")
+    }
+
+    public func promptDocument(for route: AgentMemoryRoute) -> String? {
+        guard route.allowsAutomaticRecall else { return nil }
+        let text = document(.route(route))
+        guard text.utf8.count <= Self.documentLimit else { return nil }
+        return String(data: (try? JSONEncoder().encode(text)) ?? Data(), encoding: .utf8)
+    }
+
+    @discardableResult
+    public mutating func replaceDocument(_ text: String, scope: AgentMemoryScope,
+                                         automatic: Bool = false, restoring: Bool = false, now: Date = .now) throws -> Bool {
+        if case let .route(route) = scope, !route.allowsMemory { throw AgentMemoryError.unavailableRoute }
+        let previous = document(scope)
+        guard previous != text else { return false }
+        guard text.utf8.count <= max(Self.documentLimit, previous.utf8.count) else {
+            throw CocoaError(.fileWriteOutOfSpace)
+        }
+        var history = versions(scope)
+        if history.isEmpty {
+            let date = notes.filter { $0.scope == scope }.map(\.updatedAt).max() ?? now
+            history.append(Snapshot(id: UUID(), scope: scope, text: previous, date: date, automatic: false))
+        } else if !automatic, !restoring, history.count > 1, let last = history.first,
+                  !last.automatic, now.timeIntervalSince(last.date) < 30 {
+            history.removeFirst()
+        }
+        history.insert(Snapshot(id: UUID(), scope: scope, text: text, date: now, automatic: automatic), at: 0)
+        documents = Array(history.prefix(11)) + (documents ?? []).filter { $0.scope != scope }
+        // Keep the Action Items panel in sync with Markdown tasks.
+        let old = notes.filter { $0.scope == scope && $0.kind == .activeWork && $0.status == .open }
+        notes.removeAll { $0.scope == scope && $0.status == .open }
+        for line in text.components(separatedBy: .newlines) where line.hasPrefix("- [ ] ") {
+            guard let task = try? Self.validatedText(String(line.dropFirst(6))),
+                  notes.count < Self.maxNoteCount,
+                  !notes.contains(where: { Self.matches($0, kind: .activeWork, text: task, scope: scope) }) else { continue }
+            notes.append(old.first { $0.text == task } ?? AgentMemoryNote(
+                kind: .activeWork, text: task, sourceChatItemID: nil, now: now, scope: scope))
+        }
+        revision = UUID()
+        return true
     }
 
     public func notes(for route: AgentMemoryRoute) -> [AgentMemoryNote] {
@@ -261,6 +326,12 @@ public struct AgentMemory: Equatable, Codable, Sendable {
         let scope = AgentMemoryScope.route(route)
         for operation in operations {
             switch operation {
+            case let .updateMemory(text):
+                guard operations.count == 1, promptDocument(for: route) != nil,
+                      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw AgentMemoryError.invalidNote
+                }
+                return try replaceDocument(text, scope: scope, automatic: true, now: now)
             case let .add(kind, text):
                 try Self.add(kind: kind, text: text, with: sourceChatItemID, scope: scope, now: now, to: &candidate)
             case let .update(id, kind, text):

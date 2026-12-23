@@ -229,3 +229,26 @@ struct AgentMemoryTests {
         }
     }
 }
+
+extension AgentMemoryTests {
+    @Test func singleDocumentPreservesScopesHistoryAndRejectsStaleChanges() throws {
+        var book = AgentMemory()
+        try book.saveUserNote(kind: .preference, text: "Private")
+        try book.saveUserNote(kind: .activeWork, text: "Ship", route: local)
+        let scope = AgentMemoryScope.route(local)
+        #expect(book.document(scope) == "- [ ] Ship")
+        let before = book.revision
+        try book.replaceDocument("# Test\n- [ ] Ship\n", scope: scope)
+        #expect(throws: AgentMemoryError.staleRevision) {
+            try book.apply([.updateMemory("stale")], expecting: before, route: local)
+        }
+        try book.apply([.updateMemory("Shipped")], expecting: book.revision, route: local)
+        let loaded = try JSONDecoder().decode(AgentMemory.self, from: JSONEncoder().encode(book))
+        #expect(loaded.versions(scope).map(\.text) == ["Shipped", "# Test\n- [ ] Ship\n", "- [ ] Ship"])
+        #expect(loaded.document(.private) == "Private")
+        #expect(loaded.promptDocument(for: hosted) == "\"\"")
+        #expect(loaded.promptDocument(for: unknown) == nil)
+        #expect(loaded.promptDocument(for: local) == "\"Shipped\"")
+        #expect(loaded.notes(for: local).isEmpty)
+    }
+}
