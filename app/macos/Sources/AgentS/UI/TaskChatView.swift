@@ -15,16 +15,20 @@ struct TaskChatSidebarSection: View {
             SideHeader(title: "Group Chats", symbol: "bubble.left.and.bubble.right")
             ForEach(taskChats.rooms, id: \.id) { room in
                 let selected = taskChats.selectedID == room.id
-                Button { taskChats.select(room.id) } label: {
+                let platforms = computerPlatforms(for: room)
+                let memberCount = room.members.count == 1 ? "1 member" : "\(room.members.count) members"
+                SidebarRow(title: room.title, selected: selected, verticalPadding: 7,
+                           accessibilityValue: ([memberCount] + platforms.map(\.label)).joined(separator: ", "),
+                           select: { taskChats.select(room.id) }) {
                     HStack(spacing: 12) {
                         TaskSidebarAvatars(members: room.members)
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(verbatim: room.title).font(.body.weight(.medium)).lineLimit(1)
                             HStack(spacing: 4) {
-                                Text(room.members.count == 1 ? "1 member" : "\(room.members.count) members")
+                                Text(memberCount)
                                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                ForEach(computerPlatforms(for: room), id: \.self) { platform in
+                                ForEach(platforms, id: \.self) { platform in
                                     AgentComputerBadge(platform: platform)
                                 }
                             }
@@ -32,13 +36,7 @@ struct TaskChatSidebarSection: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         if taskChats.active(for: room.id) != nil { ProgressView().controlSize(.small) }
                     }
-                    .padding(.horizontal, 10).padding(.vertical, 7)
-                    .background(selected ? Theme.bubble.opacity(1.6) : .clear, in: RoundedRectangle(cornerRadius: 12))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? [.isSelected] : [])
-                .contextMenu {
+                } actions: {
                     Button("Rename", systemImage: "pencil") { editing = .rename(room) }
                     Button("Manage members", systemImage: "person.2") { editing = .members(room) }
                     Divider()
@@ -1384,7 +1382,7 @@ private struct TaskChatQueuedStatus: View {
 private struct TaskChatLiveRun: View {
     @EnvironmentObject private var model: AppModel
     let name: String
-    @ObservedObject var session: AgentSession
+    let session: AgentSession
     let mentionFormatting: ChatMentionFormatting?
     let quote: TaskChatMessage?
     let revealOriginal: (UUID) -> Void
@@ -1392,14 +1390,17 @@ private struct TaskChatLiveRun: View {
     let revealApproval: (String) -> Void
     let revealActivity: () -> Void
     @State private var showsActivity = false
-    @State private var expandedStepID: String?
+    @State private var liveState: TaskChatLiveState?
 
     var body: some View {
-        let approvals = session.pendingActionItems
-        let status = TaskChatLiveStatus.status(for: session, needsApproval: !approvals.isEmpty)
+        let approvals = liveState?.approvals ?? []
+        let status = liveState?.status ?? String(localized: "Thinking…")
         let avatar = AgentAvatar(config: session.config, size: TaskChatMessageLayout.avatarSize)
         TaskChatAgentRow(avatar: avatar) {
             content(approvals: approvals, status: status)
+        }
+        .onReceive(TaskChatLiveState.updates(for: session)) { state in
+            if liveState != state { liveState = state }
         }
         .task(id: showsActivity) {
             guard showsActivity else { return }
@@ -1416,17 +1417,16 @@ private struct TaskChatLiveRun: View {
     }
 
     private func content(approvals: [ChatItem], status: String) -> some View {
-        let approvalIDs = Set(approvals.map(\.id))
         return VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
                     Text(verbatim: name).font(.callout.weight(.semibold)).lineLimit(1).help(name)
                     Spacer(minLength: 0)
-                    if session.isRunning && approvalIDs.isEmpty && !session.isStopping {
+                    if liveState?.isRunning == true && approvals.isEmpty && liveState?.isStopping != true {
                         ProgressView().controlSize(.mini).accessibilityHidden(true)
                     }
                     Button("Stop", role: .destructive, action: stop)
-                        .controlSize(.small).fixedSize().disabled(session.isStopping)
+                        .controlSize(.small).fixedSize().disabled(liveState?.isStopping == true)
                 }
                 if let quote {
                     TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal,
@@ -1455,27 +1455,40 @@ private struct TaskChatLiveRun: View {
                 }
             }
             if showsActivity {
-                ForEach(ChatTranscript(session.items).rows) { row in
-                    switch row.content {
-                    case let .activity(steps):
-                        ChatActivitySteps(steps: steps, isCurrentTurnRunning: session.isRunning && row.isCurrentTurn,
-                                          expandedStepSelection: $expandedStepID)
-                            .background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
-                            .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.hairline).allowsHitTesting(false) }
-                    case let .message(item):
-                        if approvalIDs.contains(item.id) { approvalRow(item) }
-                    }
-                }
+                TaskChatLiveActivity(session: session, approvals: approvals)
             } else {
-                ForEach(approvals) { item in approvalRow(item) }
+                ForEach(approvals) { item in taskChatApprovalRow(item, session: session) }
             }
         }
     }
 
-    private func approvalRow(_ item: ChatItem) -> some View {
-        ChatRow(item: item).environmentObject(session)
-            .id(TaskChatView.ScrollAnchor.approval(item.id))
+}
+
+private struct TaskChatLiveActivity: View {
+    @ObservedObject var session: AgentSession
+    let approvals: [ChatItem]
+    @State private var expandedStepID: String?
+
+    var body: some View {
+        let approvalIDs = Set(approvals.map(\.id))
+        ForEach(ChatTranscript(session.items).rows) { row in
+            switch row.content {
+            case let .activity(steps):
+                ChatActivitySteps(steps: steps, isCurrentTurnRunning: session.isRunning && row.isCurrentTurn,
+                                  expandedStepSelection: $expandedStepID)
+                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.hairline).allowsHitTesting(false) }
+            case let .message(item):
+                if approvalIDs.contains(item.id) { taskChatApprovalRow(item, session: session) }
+            }
+        }
     }
+}
+
+@MainActor
+private func taskChatApprovalRow(_ item: ChatItem, session: AgentSession) -> some View {
+    ChatRow(item: item).environmentObject(session)
+        .id(TaskChatView.ScrollAnchor.approval(item.id))
 }
 
 private enum TaskChatEditSheet: Identifiable {

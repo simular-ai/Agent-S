@@ -201,7 +201,7 @@ struct CodexTests {
         #expect(shell.contains("view_image"))
         #expect(shell.contains(#"exec_command(cmd: \"web snapshot\")"#))
         #expect(shell.contains(#"-c 'web_search="disabled"'"#))
-        #expect(shell.contains(" -- '' 'hi' app-server"))
+        #expect(shell.contains(" -- '' 'hi' 'gemma4' '' '' app-server"))
     }
 
     @Test func reachesOpenRouterThroughTheTunnelWithoutAKey() {
@@ -220,7 +220,20 @@ struct CodexTests {
 
     @Test func resumesTheThread() {
         let shell = CodexCommand(prompt: "next", resume: "t-1", model: "m").remoteShell
-        #expect(shell.contains(" -- 't-1' 'next' app-server"))
+        #expect(shell.contains(" -- 't-1' 'next' 'm' '' '' app-server"))
+    }
+
+    @Test func sendsThinkingLevelToTheAccountHarnesses() {
+        let codex = Harness.codex.remoteShell(prompt: "next", resume: "t-1", model: "m", ollamaURL: "",
+                                             provider: .codexAccount, thinkingLevel: "ultra")
+        #expect(codex.contains(" -- 't-1' 'next' 'm' 'ultra' 'account' app-server"))
+
+        let claude = Harness.claudeCode.remoteShell(prompt: "next", resume: "s-1", model: "opus", ollamaURL: "",
+                                                   provider: .claudeAccount, thinkingLevel: "xhigh")
+        #expect(claude.contains(" --effort 'xhigh' --resume 's-1' -- 'next'"))
+        let local = Harness.claudeCode.remoteShell(prompt: "next", resume: "s-1", model: "m", ollamaURL: "",
+                                                  provider: .ollama, thinkingLevel: "xhigh")
+        #expect(!local.contains("--effort"))
     }
 
     @Test func parsesSandboxCodexSteeringEvents() {
@@ -340,6 +353,14 @@ struct GuestToolsTests {
         #expect(script.contains("Verified all ${verified} plan steps."))
     }
 
+    @Test func looksUpPlanTargetsInTheWindowTree() {
+        let script = GuestTools.uiScript
+        #expect(script.contains("AccessibilityTree.fromWindow"))
+        #expect(script.contains("tree.find(TraversalOrder.DepthFirst"))
+        #expect(!script.contains("planSnapshot"))
+        #expect(script.contains("The accessibility tree is not available for this window."))
+    }
+
     @Test func installsDesktopLauncherInTheScriptsOnlyRefresh() {
         let refresh = GuestTools.installScriptsCommand
         #expect(GuestTools.uiAction.contains(#"exec /usr/local/lib/sai/launch-desktop-app "$@""#))
@@ -425,7 +446,7 @@ struct PrivacyModeTests {
         #expect(ModelProvider.allowed(in: .thisMac, harness: .codex, computer: nil) == [.codexAccount, .openAICompatible])
         #expect(ModelProvider.allowed(in: .remote, harness: .claudeCode, computer: .box).contains(.claudeAccount))
         #expect(ModelProvider.allowed(in: .remote, harness: .codex, computer: .box) == [.ollama, .openRouter, .openAICompatible, .codexAccount])
-        #expect(ModelProvider.allowed(in: .remote, harness: .deepSeek, computer: .box) == [.ollama, .openRouter, .openAICompatible])
+        #expect(ModelProvider.allowed(in: .remote, harness: .deepSeek, computer: .box) == [.ollama, .openRouter, .cerebras, .openAICompatible])
         #expect(ModelProvider.fitting(.claudeAccount, in: .remote, harness: .codex, computer: .box) == .codexAccount)
         #expect(ModelProvider.fitting(.openRouter, in: .remote, harness: .codex, computer: .box) == .openRouter)
         #expect(ModelProvider.allowed(in: .remote, harness: .sai, computer: .sai).isEmpty)
@@ -437,8 +458,8 @@ struct PrivacyModeTests {
     @Test func thisMacSupportsDeepSeekWithCompatibleProviders() {
         #expect(Harness.allowed(in: .thisMac) == [.claudeCode, .codex, .deepSeek])
         #expect(Harness.allowed(in: .thisMac, computer: nil) == [.claudeCode, .codex, .deepSeek])
-        #expect(ModelProvider.allowed(at: .thisMac, harness: .deepSeek, computer: nil) == [.ollama, .openRouter, .openAICompatible])
-        #expect(ModelProvider.allowed(in: .thisMac, harness: .deepSeek, computer: nil) == [.ollama, .openRouter, .openAICompatible])
+        #expect(ModelProvider.allowed(at: .thisMac, harness: .deepSeek, computer: nil) == [.ollama, .openRouter, .cerebras, .openAICompatible])
+        #expect(ModelProvider.allowed(in: .thisMac, harness: .deepSeek, computer: nil) == [.ollama, .openRouter, .cerebras, .openAICompatible])
         #expect(ModelProvider.fitting(.claudeAccount, in: .thisMac, harness: .deepSeek, computer: nil) == .ollama)
         #expect(ModelProvider.fitting(.codexAccount, in: .thisMac, harness: .deepSeek, computer: nil) == .ollama)
     }

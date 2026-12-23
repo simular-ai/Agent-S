@@ -7,7 +7,7 @@ import protocol Markdown.Markup
 import SwiftMarkdownView
 import SwiftUI
 
-struct ChatMentionFormatting: Equatable {
+struct ChatMentionFormatting: Equatable, Sendable {
     let members: [TaskChatMember]
     let reservedHandles: Set<String>
 
@@ -20,9 +20,48 @@ struct ChatMarkdown: View {
     let markdown: String
     var mentionFormatting: ChatMentionFormatting? = nil
     var latestBlockOnly = false
+    var preparesInBackground = false
+    @State private var previousContent: PreparedContent?
+
+    private struct Source: Equatable, Sendable {
+        let markdown: String
+        let mentionFormatting: ChatMentionFormatting?
+        let latestBlockOnly: Bool
+
+        var cacheKey: NSString { "\(latestBlockOnly):\(markdown)" as NSString }
+    }
+
+    private struct Parsed: Sendable {
+        let fallback: AttributedString?
+        let blocks: [MarkdownBlock]
+    }
 
     var body: some View {
-        let content = preparedContent()
+        let source = Source(markdown: markdown, mentionFormatting: mentionFormatting, latestBlockOnly: latestBlockOnly)
+        if preparesInBackground {
+            let cached = Self.cachedContent(for: source)
+            Group {
+                if let content = cached ?? previousContent {
+                    reply(content)
+                } else {
+                    Text(verbatim: markdown).textSelection(.enabled)
+                }
+            }
+            .task(id: source) {
+                if let cached {
+                    previousContent = cached
+                    return
+                }
+                let parsed = await Self.parseInBackground(source)
+                guard !Task.isCancelled, let parsed else { return }
+                previousContent = Self.cacheContent(parsed, for: source)
+            }
+        } else {
+            reply(Self.cachedContent(for: source) ?? Self.cacheContent(Self.parse(source), for: source))
+        }
+    }
+
+    @ViewBuilder private func reply(_ content: PreparedContent) -> some View {
         if let fallback = content.fallback {
             Text(fallback).textSelection(.enabled)
         } else {
@@ -30,28 +69,38 @@ struct ChatMarkdown: View {
         }
     }
 
-    private func preparedContent() -> PreparedContent {
-        let key = "\(latestBlockOnly):\(markdown)" as NSString
-        if let cached = Self.cache.object(forKey: key), cached.mentionFormatting == mentionFormatting {
-            return cached
-        }
+    private static func cachedContent(for source: Source) -> PreparedContent? {
+        guard let cached = cache.object(forKey: source.cacheKey),
+              cached.mentionFormatting == source.mentionFormatting else { return nil }
+        return cached
+    }
 
-        let content: PreparedContent
-        // SwiftMarkdownView omits raw HTML nodes, which can include reply text in a block.
-        let blocks = Self.containsRawHTML(markdown) ? [] : MarkdownContent(parsing: markdown).blocks
-        if blocks.isEmpty && !markdown.isEmpty {
-            let source = latestBlockOnly ? latestFallbackParagraph : markdown
-            content = PreparedContent(mentionFormatting: mentionFormatting, fallback: fallbackText(source))
-        } else {
-            let visibleBlocks = latestBlockOnly ? blocks.suffix(1) : blocks[...]
-            let formatted = visibleBlocks.map { $0.forChat(mentionRanges: mentionFormatting?.ranges(in:)) }
-            content = PreparedContent(mentionFormatting: mentionFormatting, blocks: formatted)
-        }
-        Self.cache.setObject(content, forKey: key, cost: markdown.utf8.count)
+    private static func cacheContent(_ parsed: Parsed, for source: Source) -> PreparedContent {
+        let content = PreparedContent(mentionFormatting: source.mentionFormatting,
+                                      fallback: parsed.fallback, blocks: parsed.blocks)
+        cache.setObject(content, forKey: source.cacheKey, cost: source.markdown.utf8.count)
         return content
     }
 
-    private var latestFallbackParagraph: String {
+    @concurrent
+    private static func parseInBackground(_ source: Source) async -> Parsed? {
+        guard !Task.isCancelled else { return nil }
+        return parse(source)
+    }
+
+    private nonisolated static func parse(_ source: Source) -> Parsed {
+        // SwiftMarkdownView omits raw HTML nodes, which can include reply text in a block.
+        let blocks = containsRawHTML(source.markdown) ? [] : MarkdownContent(parsing: source.markdown).blocks
+        if blocks.isEmpty && !source.markdown.isEmpty {
+            let text = source.latestBlockOnly ? latestFallbackParagraph(source.markdown) : source.markdown
+            return Parsed(fallback: inlineAttributed(text, mentionFormatting: source.mentionFormatting), blocks: [])
+        }
+        let visibleBlocks = source.latestBlockOnly ? blocks.suffix(1) : blocks[...]
+        let formatted = visibleBlocks.map { $0.forChat(mentionRanges: source.mentionFormatting?.ranges(in:)) }
+        return Parsed(fallback: nil, blocks: formatted)
+    }
+
+    private nonisolated static func latestFallbackParagraph(_ markdown: String) -> String {
         let lines = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
             .split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         let boundary = lines.lastIndex { $0.allSatisfy(\.isWhitespace) }
@@ -59,13 +108,9 @@ struct ChatMarkdown: View {
         return lines[start...].joined(separator: "\n")
     }
 
-    private func fallbackText(_ source: String) -> AttributedString {
-        Self.inlineAttributed(source, mentionFormatting: mentionFormatting)
-    }
-
     /// Inline-only formatting: links, emphasis, code and bolded mentions as styled runs. Quote cards
     /// reuse it because their text has to stay line-clampable, which the block renderer above is not.
-    static func inlineAttributed(_ source: String,
+    nonisolated static func inlineAttributed(_ source: String,
                                  mentionFormatting: ChatMentionFormatting? = nil) -> AttributedString {
         var content = (try? AttributedString(markdown: source,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(source)
@@ -127,7 +172,7 @@ struct ChatMarkdown: View {
     }
 
     /// SwiftMarkdownView omits raw HTML nodes, which can include reply text in a block.
-    private static func containsRawHTML(_ source: String) -> Bool {
+    private nonisolated static func containsRawHTML(_ source: String) -> Bool {
         guard source.contains("<") else { return false }
         var pending: [any Markup] = [Document(parsing: source)]
         while let node = pending.popLast() {

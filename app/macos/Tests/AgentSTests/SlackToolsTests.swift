@@ -24,7 +24,7 @@ struct SlackToolsTests {
         let args = command.arguments(mcpConfig: "{}", contextTools: true)
         let allowed = args.drop(while: { $0 != "--allowedTools" }).dropFirst().first
         let contextTools = ContextTool.definitions.compactMap { $0["name"] as? String }
-        #expect(contextTools == ["slack_context", "slack_send", "github_context"])
+        #expect(contextTools == ["slack_context", "slack_send", "github_context", "list_mcp_tools", "call_mcp_tool"])
         #expect(allowed == ([MacAgent.mcpCommandTool] + contextTools.map { "mcp__agent_s__" + $0 }).joined(separator: ","))
     }
 

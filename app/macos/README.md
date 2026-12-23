@@ -65,7 +65,7 @@ one turn or delete it from that agent's memory.
 
 ## Choose how an agent runs
 
-On first launch, pick a harness and model for **Sandbox on This Mac**, then click
+On first launch, pick a harness and model for **Linux Sandbox**, then click
 **Set up agent** to download and start the sandbox. **Nemotron 3 Nano 4B** is
 the default Ollama model. The model browser shows input support and estimated
 download sizes for local models. Onboarding warns if the selected model is
@@ -77,15 +77,15 @@ edit it before sending.
 
 Click **+** in the sidebar, name the agent, and select **Runs**. For **Private Cloud Computer**, choose a
 computer first. Choose the harness and **Provider** when prompted. To change an existing
-agent's configuration, right-click it and choose **Agent Settings…**. Each **Sandbox on This Mac**
+agent's configuration, right-click it and choose **Agent Settings…**. Each **Linux Sandbox**
 agent keeps the provider selected when it was created. To use a different provider,
 create a new agent.
 
 | Runs on | Harness | Model provider |
 | --- | --- | --- |
-| **Sandbox on This Mac** · Linux VM | Claude Code | Ollama, OpenRouter, Claude Code account |
-| **Sandbox on This Mac** · Linux VM | Codex | Ollama, OpenRouter, Codex account |
-| **Sandbox on This Mac** · Linux VM | DeepSeek | Ollama, OpenRouter |
+| **Linux Sandbox** | Claude Code | Ollama, OpenRouter, Claude Code account |
+| **Linux Sandbox** | Codex | Ollama, OpenRouter, Codex account |
+| **Linux Sandbox** | DeepSeek | Ollama, OpenRouter |
 | **This Mac** · your Mac apps and files | Claude Code | Ollama, OpenRouter, Claude Code account |
 | **This Mac** · your Mac apps and files | Codex | Codex account |
 | **This Mac** · your Mac apps and files | DeepSeek | Ollama, OpenRouter |
@@ -97,12 +97,23 @@ create a new agent.
 The display button beside the chat opens the computer panel, where you can watch the
 Linux VM or cloud computer and see the agent's session context.
 
-### Sandbox on This Mac
+### Local macOS VM
+
+On an Apple silicon Mac running macOS 27 or later, select **macOS Sandbox**
+from **Runs** in first-run setup or when creating a new agent.
+Agent S downloads macOS directly from Apple, installs it on a 50 GB sparse disk,
+and opens the desktop with a local guest account. Setup continues in the background
+if you leave the screen. Return to the macOS choice to start the VM or show its window.
+
+To run agents inside the guest, install Agent S there and choose **Runs → This Mac**
+when creating an agent. Use the guest’s Apple menu to shut it down when you’re done.
+
+### Linux Sandbox
 
 1. If the sandbox hasn’t been set up, click **Set up** in the chat or
    **Settings → Computer → Set up the computer**. Setup downloads a Debian 13 ARM64
    image and creates a sparse 32 GB disk that grows with use.
-2. When creating the agent, set **Runs** to **Sandbox on This Mac** and select a **Provider**.
+2. When creating the agent, set **Runs** to **Linux Sandbox** and select a **Provider**.
    For **Ollama**, start [Ollama](https://ollama.com/) 0.14 or later on your Mac and
    select or download a local model in **Agent Settings… → Model**. The default is
    `gemma4`. For **OpenRouter**, add your API key and choose a hosted model.
@@ -180,9 +191,34 @@ the same version.
 - **OpenRouter** requires an API key in **Settings → Accounts**. Search by model or provider
   in the OpenRouter model settings or enter a model ID. **Request Zero Data Retention (ZDR)**
   applies to all OpenRouter agents. [OpenRouter keys](https://openrouter.ai/keys)
+- **Cerebras (ZDR)** is available with **DeepSeek Harness**. Enter a Cerebras API key in the
+  agent's model settings and use the prefilled `gpt-oss-120b` model or enter another Cerebras model ID.
+  The key is stored in the Mac Keychain. Cerebras's ZDR policy covers inference inputs and outputs.
+  Processed prompt prefixes are automatically cached in memory for up to one hour.
+  [Privacy policy](https://www.cerebras.ai/privacy-policy) · [Prompt caching](https://inference-docs.cerebras.ai/capabilities/prompt-caching)
 - **Claude Code account** and **Codex account** use automatic model selection. After
   creating the agent, choose **Sign in with Claude Code…** or **Sign in with ChatGPT…**.
   The installed CLI handles sign-in in an app-specific profile.
+
+## MCP servers
+
+Open **Settings → MCP Servers**, choose **Manage Servers** beside a Codex, Claude Code or
+DeepSeek agent on This Mac, then choose **Add Server**. Enter a name and either an HTTPS
+Streamable HTTP endpoint (HTTP is accepted on loopback) or an absolute path to a local
+stdio executable and its arguments as a JSON array. Use the secure token field for a bearer
+token or a local environment variable ending in `_KEY` or `_TOKEN`. Editing the endpoint
+clears the token. Only connect trusted servers. Discovery launches local programs with your
+Mac account’s privileges, even before you enable tools.
+
+Choose **Discover Tools**, select the tools, enable access and save. Repeat for each agent
+that needs access. Settings and credentials live in the login Keychain. Group replies use
+the participating agent’s grants. Linux VM and cloud agents have no access to this bridge.
+Start a new conversation if an existing Codex thread predates these tools.
+
+Agents use `list_mcp_tools` to discover allowed schemas and `call_mcp_tool` to invoke one
+tool with your approval. The model receives tool results. Each operation opens a fresh MCP
+session, so tools that require state from an earlier session are unsupported. Disable the
+server or remove it in the same settings panel to revoke access.
 
 ## Permissions and data
 

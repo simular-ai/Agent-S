@@ -96,6 +96,39 @@ struct AgentConfig: Codable, Identifiable, Equatable {
     var boxName: String?
     var endpoint: String?
     var customModel: OpenAICompatibleModel?
+    var cerebrasModel: String?
+    var accountModels: [String: String]?
+    var accountThinkingLevels: [String: [String: String]]?
+
+    var accountModel: String {
+        get { provider.usesAccount ? accountModels?[provider.rawValue] ?? "" : "" }
+        set {
+            guard provider.usesAccount else { return }
+            var selections = accountModels ?? [:]
+            selections[provider.rawValue] = newValue.isEmpty ? nil : newValue
+            accountModels = selections.isEmpty ? nil : selections
+        }
+    }
+
+    var accountThinkingLevel: String {
+        get { provider.usesAccount ? accountThinkingLevels?[provider.rawValue]?[accountModel] ?? "" : "" }
+        set {
+            guard provider.usesAccount else { return }
+            var levels = accountThinkingLevels ?? [:]
+            var models = levels[provider.rawValue] ?? [:]
+            models[accountModel] = newValue.isEmpty ? nil : newValue
+            levels[provider.rawValue] = models.isEmpty ? nil : models
+            accountThinkingLevels = levels.isEmpty ? nil : levels
+        }
+    }
+
+    var modelConnection: OpenAICompatibleModel? {
+        switch provider {
+        case .cerebras: try? Cerebras.connection(model: cerebrasModel ?? Cerebras.defaultModel)
+        case .openAICompatible: customModel
+        default: nil
+        }
+    }
     var codexWorkspacePath: String? = nil
     var codexSandboxMode: CodexSandboxMode? = nil
     /// What the agent says about itself: what it can do, what it is good at, what it can access.
@@ -209,14 +242,20 @@ final class AgentSession: ObservableObject, Identifiable {
             if config.privacy != oldValue.privacy || config.harness != oldValue.harness
                 || config.provider != oldValue.provider || config.codexWorkspacePath != oldValue.codexWorkspacePath
                 || config.localCodexSandboxMode != oldValue.localCodexSandboxMode
-                || config.customModel != oldValue.customModel || config.ollamaModel != oldValue.ollamaModel
+                || config.modelConnection != oldValue.modelConnection || config.ollamaModel != oldValue.ollamaModel
                 || config.openRouterModel != oldValue.openRouterModel {
                 codexPermissionSession.close()
             }
             onChange?()
         }
     }
-    @Published private(set) var items: [ChatItem] = []
+    @Published private(set) var items: [ChatItem] = [] {
+        didSet {
+            if !updatingLastReply { transcriptRevision &+= 1 }
+        }
+    }
+    private(set) var transcriptRevision = 0
+    private var updatingLastReply = false
     @Published private(set) var individualTaskIndex = GroupChatTaskIndex()
     /// How many saved task titles this chat had recovered from their own requests on load.
     private(set) var retitledLegacyTasks = 0
@@ -798,7 +837,7 @@ final class AgentSession: ObservableObject, Identifiable {
             let draftContext = latestEditedDraft(before: item).map {
                 "The user edited the previous draft. If asked to revise it, use this version as reference:\n\(String(reflecting: $0))\n\n"
             } ?? ""
-            request = "\(ChatEmailDraft.instructions)\n\n\(draftContext)Current user request:\n\(request)"
+            request = "\(ChatReplyInstructions.formatting)\n\n\(draftContext)Current user request:\n\(request)"
         }
         let wire = MemoryWire()
         let route = activeHandoffTurn == nil && memoryLoaded && activeMemoryRoute?.allowsMemory == true ? activeMemoryRoute : nil
@@ -1195,7 +1234,7 @@ final class AgentSession: ObservableObject, Identifiable {
         let command = harness.remoteShell(prompt: prompt, resume: resume, model: model, ollamaURL: ollamaURL,
                                           provider: provider, apiKey: apiKey, allowsSteering: steering != nil,
                                           modelLimits: modelLimits, acceptsImages: acceptsImages, guestImages: guestImages,
-                                          agentID: sandboxRunID)
+                                          agentID: sandboxRunID, thinkingLevel: config.accountThinkingLevel)
         guard !command.isEmpty else {
             notice("This harness and provider combination is unavailable in the sandbox.", isError: true)
             finishMemoryTurn(success: false)
@@ -1427,6 +1466,44 @@ final class AgentSession: ObservableObject, Identifiable {
 
     func runContextTool(_ name: String, arguments: [String: Any], turn expectedTurn: String,
                         slack: SlackRuntime, github: GitHubContext) async -> (text: String, success: Bool) {
+        if name == MCPTools.list || name == MCPTools.call {
+            guard isLiveMacTurn(expectedTurn) else { return ("This turn has ended.", false) }
+            let owner = modelCredentialID
+            do {
+                let servers = try MCPServer.load(owner).filter { $0.enabled && !$0.allowed.isEmpty }
+                if name == MCPTools.list && arguments["server"] == nil {
+                    return (String(decoding: try JSONEncoder().encode(servers.map(\.name)), as: UTF8.self), true)
+                }
+                guard let server = servers.first(where: { $0.name == arguments["server"] as? String })
+                else { return ("MCP server unavailable.", false) }
+                var tool: String?
+                var params = [String: Any]()
+                if name == MCPTools.call {
+                    guard let requested = arguments["tool"] as? String, server.permits(requested),
+                          let args = arguments["arguments"] as? [String: Any] else { return ("MCP tool unavailable.", false) }
+                    let json = try JSONSerialization.data(withJSONObject: args, options: [.prettyPrinted, .sortedKeys])
+                    guard await requestLocalApproval(turn: expectedTurn, title: "MCP · \(server.name) · \(requested)",
+                        text: String(decoding: json, as: UTF8.self), requiresIndividualApproval: true)
+                    else { return ("MCP call declined.", false) }
+                    tool = requested
+                    params = args
+                }
+                let authorized: @MainActor @Sendable () -> Bool = { [weak self] in
+                    self?.isLiveMacTurn(expectedTurn) == true && (try? MCPServer.load(owner).contains(server)) == true
+                }
+                var result = try await CustomMCP(server).execute(tool: tool, arguments: params, authorized: authorized)
+                guard authorized() else { return ("MCP access expired.", false) }
+                if tool == nil {
+                    result["tools"] = (result["tools"] as? [[String: Any]] ?? []).filter {
+                        server.permits($0["name"] as? String ?? "")
+                    }
+                }
+                let data = try JSONSerialization.data(withJSONObject: result)
+                var text = String(decoding: data, as: UTF8.self)
+                if !server.token.isEmpty { text = text.replacingOccurrences(of: server.token, with: "[redacted]") }
+                return (text, result["isError"] as? Bool != true)
+            } catch { return ("MCP request failed. Check the server and its permissions in Settings.", false) }
+        }
         if name == GitHubContextTool.name {
             guard isLiveMacTurn(expectedTurn) else { return ("This turn has ended.", false) }
             let result = await github.read(arguments)
@@ -1854,14 +1931,14 @@ final class AgentSession: ObservableObject, Identifiable {
                 try await runner.runOnBox(prompt: promptForModel, resume: resume, dataFolder: dataFolder, agentID: config.id,
                                           model: model, provider: config.provider, baseURL: baseURL, apiKey: apiKey,
                                           boxName: config.boxName, boxEndpoint: config.boxEndpoint,
-                                          modelLimits: limits,
+                                          modelLimits: limits, thinkingLevel: config.accountThinkingLevel,
                                           onSteeringReady: readiness, onEvent: onEvent)
             } else {
                 let sandboxMode = config.localCodexSandboxMode ?? .sandbox
                 let workspace = try config.codexWorkspacePath.map(CodexWorkspace.verify)
                 try await runner.run(prompt: promptForModel, resume: resume, dataFolder: dataFolder, agentID: config.id,
                                      model: model, provider: config.provider, baseURL: baseURL, apiKey: apiKey,
-                                     modelLimits: limits, workspace: workspace, sandboxMode: sandboxMode,
+                                     modelLimits: limits, thinkingLevel: config.accountThinkingLevel, workspace: workspace, sandboxMode: sandboxMode,
                                      permissionSession: permissionSession,
                                      grantOwnerID: grantOwnerID, grantSessionLabel: grantSessionLabel,
                                      contextTool: self?.contextHandler(slack: slack, github: github),
@@ -2370,7 +2447,10 @@ final class AgentSession: ObservableObject, Identifiable {
         let id = "\(turn)/text/\(id)"
         if let index = items.lastIndex(where: { $0.id == id }) {
             if append {
-                if !text.isEmpty { items[index].text += text }
+                guard !text.isEmpty else { return }
+                updatingLastReply = index == items.count - 1 && !items[index].isBlankAssistantMessage
+                defer { updatingLastReply = false }
+                items[index].text += text
             } else if text.isEmpty {
                 items.remove(at: index)
             } else if items[index].text != text {

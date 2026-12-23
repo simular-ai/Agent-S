@@ -15,6 +15,7 @@ struct KeySetup: View {
     let remove: () -> Void
     var validate: ((String) async -> String?)? = nil
     var onSaved: () -> Void = {}
+    var showsHeading = true
 
     @State private var entered = ""
     @State private var status: String?
@@ -31,7 +32,7 @@ struct KeySetup: View {
             }
         } else {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Connect \(service)").font(.callout.weight(.semibold))
+                if showsHeading { Text("Connect \(service)").font(.callout.weight(.semibold)) }
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     step(1)
                     VStack(alignment: .leading, spacing: 4) {
@@ -113,12 +114,13 @@ extension KeySetup {
     }
 
     static func openRouter(_ model: AppModel, replacing: Bool = false,
-                           onSaved: @escaping () -> Void = {}) -> KeySetup {
-        KeySetup(service: "OpenRouter", prefix: "sk-or-", page: URL(string: "https://openrouter.ai/keys")!,
+                           onSaved: @escaping () -> Void = {}) -> some View {
+        let manual = KeySetup(service: "OpenRouter", prefix: "sk-or-", page: URL(string: "https://openrouter.ai/keys")!,
                  howTo: "Sign in, click Create Key, then copy it. Setting a credit limit on it is a good idea.",
                  hasKey: model.hasOpenRouterKey && !replacing,
                  save: { model.saveOpenRouterKey($0) }, remove: { model.removeOpenRouterKey() },
-                 validate: replacing ? validateOpenRouterKey : nil, onSaved: onSaved)
+                 validate: replacing ? validateOpenRouterKey : nil, onSaved: onSaved, showsHeading: false)
+        return OpenRouterConnect(model: model, replacing: replacing, manual: manual, onSaved: onSaved)
     }
 
     private static func validateOpenRouterKey(_ key: String) async -> String? {
@@ -129,6 +131,57 @@ extension KeySetup {
             return "OpenRouter didn’t accept this key. Check what you copied or create a new key."
         } catch {
             return "Couldn’t verify the key with OpenRouter. Try again."
+        }
+    }
+}
+
+private struct OpenRouterConnect: View {
+    @ObservedObject var model: AppModel
+    let replacing: Bool
+    let manual: KeySetup
+    let onSaved: () -> Void
+    @State private var attempt: UUID?
+    @State private var status: String?
+
+    var body: some View {
+        if manual.hasKey {
+            manual
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                if attempt != nil {
+                    HStack {
+                        ProgressView("Waiting for OpenRouter…").controlSize(.small)
+                        Button("Cancel") { attempt = nil }
+                    }
+                } else {
+                    Button("Connect OpenRouter") {
+                        status = nil
+                        attempt = UUID()
+                    }
+                    .buttonStyle(.borderedProminent).tint(Theme.accent)
+                    .disabled(model.isConnectingOpenRouter)
+                }
+                Text("Approve access in your browser to create a key for Agent S. Usage is billed to your OpenRouter account.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if let status { Text(status).font(.caption).foregroundStyle(.red) }
+                DisclosureGroup("Enter an API key manually") {
+                    manual
+                }
+                .disabled(model.isConnectingOpenRouter)
+            }
+            .padding(.vertical, 4)
+            .task(id: attempt) { [attempt] in
+                guard let attempt else { return }
+                defer { if self.attempt == attempt { self.attempt = nil } }
+                do {
+                    try await model.connectOpenRouter(replacing: replacing)
+                    onSaved()
+                } catch {
+                    guard !Task.isCancelled, !(error is CancellationError) else { return }
+                    status = (error as? OpenRouterOAuth.Failure)?.errorDescription
+                        ?? "Couldn’t connect to OpenRouter. Try again."
+                }
+            }
         }
     }
 }

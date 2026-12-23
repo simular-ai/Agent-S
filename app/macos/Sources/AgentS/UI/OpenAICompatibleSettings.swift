@@ -8,7 +8,12 @@ struct OpenAICompatibleDraft {
     var contextTokens = ""
     var outputTokens = ""
 
-    init(_ saved: OpenAICompatibleModel? = nil) {
+    init(_ saved: OpenAICompatibleModel? = nil, provider: ModelProvider = .openAICompatible) {
+        if provider == .cerebras {
+            baseURL = Cerebras.baseURL
+            modelID = saved?.model ?? Cerebras.defaultModel
+            return
+        }
         guard let saved else { return }
         baseURL = saved.baseURL.absoluteString
         modelID = saved.model
@@ -82,6 +87,26 @@ struct OpenAICompatibleFields: View {
     }
 }
 
+struct CerebrasFields: View {
+    @Binding var draft: OpenAICompatibleDraft
+    var canReuseKey = false
+
+    var body: some View {
+        TextField("Model ID", text: $draft.modelID, prompt: Text(Cerebras.defaultModel))
+        SecureField("API key", text: $draft.apiKey, prompt: Text(canReuseKey ? "Keep saved key" : "Required"))
+        Text("Zero Data Retention (ZDR) applies to inference inputs and outputs under Cerebras’s policy. Cerebras automatically caches processed prompt prefixes in memory for up to one hour.")
+            .font(.caption).foregroundStyle(.secondary)
+        HStack {
+            Link("Privacy policy", destination: URL(string: "https://www.cerebras.ai/privacy-policy")!)
+            Link("Prompt caching", destination: URL(string: "https://inference-docs.cerebras.ai/capabilities/prompt-caching")!)
+        }
+        .font(.caption)
+        if case .failure(let error)? = draft.validation {
+            Text(error.localizedDescription).font(.caption).foregroundStyle(.red)
+        }
+    }
+}
+
 struct OpenAICompatibleTokenFields: View {
     @Binding var draft: OpenAICompatibleDraft
 
@@ -110,12 +135,16 @@ struct OpenAICompatibleSettings: View {
     }
 
     var body: some View {
-        Section("OpenAI-compatible model") {
-            OpenAICompatibleFields(draft: $draft, harness: model.harness, canReuseKey: canReuseKey)
-            DisclosureGroup("Advanced") {
-                OpenAICompatibleTokenFields(draft: $draft)
-                if matchesSavedModel, let saved = model.customModel {
-                    modelLimits(saved)
+        Section(model.provider == .cerebras ? "Cerebras (ZDR)" : "OpenAI-compatible model") {
+            if model.provider == .cerebras {
+                CerebrasFields(draft: $draft, canReuseKey: canReuseKey)
+            } else {
+                OpenAICompatibleFields(draft: $draft, harness: model.harness, canReuseKey: canReuseKey)
+                DisclosureGroup("Advanced") {
+                    OpenAICompatibleTokenFields(draft: $draft)
+                    if matchesSavedModel, let saved = model.customModel {
+                        modelLimits(saved)
+                    }
                 }
             }
             HStack {
@@ -135,7 +164,7 @@ struct OpenAICompatibleSettings: View {
             }
         }
         .onAppear {
-            draft = OpenAICompatibleDraft(model.customModel)
+            draft = OpenAICompatibleDraft(model.customModel, provider: model.provider)
         }
         .task(id: model.hasCustomModelKey ? model.customModel : nil) {
             if model.hasCustomModelKey { await model.refreshCustomModelLimits(force: false) }
@@ -175,9 +204,8 @@ struct OpenAICompatibleSettings: View {
         guard let config = draft.configuration, !model.agent.isRunning else { return }
         let refreshAfterKeyChange = model.customModel == config && !draft.enteredKey.isEmpty
         do {
-            try model.saveCustomModel(baseURL: config.baseURL.absoluteString, model: config.model, apiKey: draft.enteredKey,
-                                      limits: config.limits)
-            draft = OpenAICompatibleDraft(config)
+            try model.saveCustomModel(config, apiKey: draft.enteredKey)
+            draft = OpenAICompatibleDraft(config, provider: model.provider)
             status = "Connection saved."
             saveFailed = false
             if refreshAfterKeyChange { Task { await model.refreshCustomModelLimits(force: false) } }

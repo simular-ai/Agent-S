@@ -9,7 +9,7 @@ struct IndividualTaskTranscript {
     let locations: [UUID: AgentLocation]
     let activeRequestID: UUID?
 
-    @MainActor init(_ agent: AgentSession) {
+    @MainActor init(_ agent: AgentSession, endingAt itemID: String? = nil) {
         let config = agent.config
         let author = TaskChatMessage.Author.bot(id: agent.id, name: config.name,
             avatarColor: config.avatarColor, avatarImage: config.avatarImage, harness: config.harness)
@@ -19,7 +19,21 @@ struct IndividualTaskTranscript {
         var requestID: UUID?
         var location: AgentLocation = .cloud
         var isPartial = false
-        for (position, item) in agent.items.enumerated() {
+        let source = agent.items
+        let positions: Range<Int>
+        if let itemID {
+            if let end = source.lastIndex(where: { $0.id == itemID }),
+               source[end].kind == .user || source[end].kind == .agent {
+                let start = source[...end].lastIndex { $0.kind == .user && $0.isSteering != true } ?? 0
+                positions = start..<(end + 1)
+            } else {
+                positions = 0..<0
+            }
+        } else {
+            positions = source.indices
+        }
+        for position in positions {
+            let item = source[position]
             let id = Self.messageID(for: item.id)
             let message: TaskChatMessage
             switch item.kind {

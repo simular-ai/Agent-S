@@ -192,8 +192,8 @@ exit "$result"
 //   ui plan '<json>'                run 1-8 click/fill steps in one call, checking each result
 // Refs number the elements in tree order, so they stay valid until the window changes:
 // take a fresh `ui tree` after anything that changes the page.
-import { Machine, AccessibilitySnapshot, ariaRoleToString } from '@simular-ai/simulang-js'
-import type { AccessibilityNodeJs, Window } from '@simular-ai/simulang-js'
+import { Machine, AccessibilitySnapshot, AccessibilityTree, AriaRole, TraversalOrder, ariaRoleToString } from '@simular-ai/simulang-js'
+import type { AccessibilityNodeJs } from '@simular-ai/simulang-js'
 import { execFileSync } from 'node:child_process'
 
 const [command = 'tree', ...args] = process.argv.slice(2)
@@ -216,8 +216,8 @@ function tree(all: boolean): string {
   return all ? text : text.split('\n').filter((line) => !noise.test(line)).join('\n')
 }
 
-function pointerClick(s: AccessibilitySnapshot, ref: number) {
-  const [x, y] = s.clickablePoint(ref, true)
+function pointerClick(source: AccessibilitySnapshot | AccessibilityTree, ref: number) {
+  const [x, y] = source.clickablePoint(ref, true)
   execFileSync('xdotool', ['mousemove', String(Math.round(x)), String(Math.round(y)), 'click', '1'])
 }
 
@@ -233,7 +233,7 @@ function ref(value: string | undefined): number {
 // --- Checked plans -------------------------------------------------------------------------
 // One call runs up to eight clicks or text fills in the same window, checking the expected
 // result after each one and stopping before the next action when a check fails. The window is
-// pinned by title (and PID when given) so a check never reads a different app's screen.
+// first matched by title (and PID when given), then pinned by its X11 window ID for the plan.
 
 type Selector = { role: string; name: string; value?: string }
 type Step = { action: 'click'; target: Selector; expect: Selector }
@@ -277,92 +277,116 @@ function parsePlan(): Plan {
 
 const clean = (text: string) => String(text || '').replace(/\s+/g, ' ').trim()
 
-function nodeMatches(node: AccessibilityNodeJs, expected: Selector): boolean {
-  if (ariaRoleToString(node.role) !== expected.role) return false
-  const name = clean(node.name || node.description || '')
-  return name === clean(expected.name)
+const roles = new Map<string, AriaRole>()
+for (const value of Object.values(AriaRole)) {
+  if (typeof value === 'number') roles.set(ariaRoleToString(value), value)
 }
 
-function matchingNodes(s: AccessibilitySnapshot, expected: Selector): number[] {
-  const found: number[] = []
-  for (let index = 0; index < s.len() && found.length < 2; index++) {
-    if (nodeMatches(s.node(index), expected)) found.push(index)
-  }
-  return found
-}
-
-function observed(s: AccessibilitySnapshot, expected: Selector): boolean {
-  const found = matchingNodes(s, expected)
-  if (found.length > 1) throw new Error('The expected control matches more than one element.')
-  return found.length === 1 && (expected.value === undefined || clean(s.node(found[0]).value) === clean(expected.value))
-}
-
-function checkPlanWindow(plan: Plan): Window {
+function checkPlanWindow(plan: Plan, windowId?: number) {
   const front = machine.focusedWindow()
-  if (!front) throw new Error('No window is focused any more.')
+  const id = front?.id
+  if (!front || id == null) throw new Error('No identifiable window is focused.')
+  if (windowId !== undefined && id !== windowId) {
+    throw new Error('The focused window changed during the plan.')
+  }
   if (clean(front.title) !== clean(plan.window)) {
     throw new Error(`The focused window is "${clean(front.title)}", not "${clean(plan.window)}".`)
   }
   if (plan.pid !== undefined && front.pid !== plan.pid) {
     throw new Error(`The focused window belongs to PID ${front.pid}, not ${plan.pid}.`)
   }
-  return front
+  return { front, id }
 }
 
-function planSnapshot(plan: Plan): AccessibilitySnapshot {
-  const front = checkPlanWindow(plan)
-  const s = AccessibilitySnapshot.fromWindow(front)
-  checkPlanWindow(plan)
-  return s
+function findExact(plan: Plan, windowId: number, expected: Selector) {
+  const { front } = checkPlanWindow(plan, windowId)
+  const tree = AccessibilityTree.fromWindow(front)
+  if (tree.find(TraversalOrder.DepthFirst, null, null, false, 1).length === 0) {
+    throw new Error('The accessibility tree is not available for this window.')
+  }
+  const role = roles.get(expected.role)
+  let nodes: AccessibilityNodeJs[] = []
+  if (role !== undefined) {
+    const name = clean(expected.name)
+    // Every normalized exact match contains this word before normalization as well.
+    // Filtering on the entire name could hide matches with different whitespace.
+    const word = name.split(' ').reduce((longest, part) => part.length > longest.length ? part : longest)
+    const matchesName = (node: AccessibilityNodeJs) => clean(node.name || node.description || '') === name
+    const first = tree.find(TraversalOrder.DepthFirst, role, word, false, 2)
+    nodes = first.filter(matchesName)
+    if (first.length === 2 && nodes.length < 2) {
+      nodes = tree.find(TraversalOrder.DepthFirst, role, word).filter(matchesName)
+    }
+  }
+  checkPlanWindow(plan, windowId)
+  return { tree, nodes }
 }
 
-function fill(s: AccessibilitySnapshot, id: number, text: string) {
+function observed(plan: Plan, windowId: number, expected: Selector): boolean {
+  const { nodes } = findExact(plan, windowId, expected)
+  if (nodes.length > 1) throw new Error('The expected control matches more than one element.')
+  return nodes.length === 1 && (expected.value === undefined || nodes[0].value === expected.value)
+}
+
+function click(tree: AccessibilityTree, id: number, role: string) {
   try {
-    s.setValue(id, text)
+    switch (role) {
+      case 'tab':
+      case 'radio':
+      case 'option': tree.select(id); break
+      case 'combobox': tree.expandCollapse(id); break
+      case 'checkbox':
+      case 'switch': tree.toggle(id); break
+      default: tree.activate(id)
+    }
   } catch {
-    pointerClick(s, id)
+    pointerClick(tree, id)
+  }
+}
+
+function fill(tree: AccessibilityTree, id: number, text: string) {
+  try {
+    tree.setValue(id, text)
+  } catch {
+    pointerClick(tree, id)
     execFileSync('xdotool', ['key', 'ctrl+a'])
-    execFileSync('xdotool', ['type', '--delay', '20', text])
+    if (text === '') execFileSync('xdotool', ['key', 'BackSpace'])
+    else execFileSync('xdotool', ['type', '--delay', '20', '--', text])
   }
 }
 
 async function runPlan(plan: Plan) {
   let verified = 0
-  // The snapshot that verified the previous step already shows the UI the next step starts
-  // from, so a plan needs one snapshot per action instead of two.
-  let current: AccessibilitySnapshot | undefined
+  let windowId: number | undefined
   for (const [index, step] of plan.steps.entries()) {
     let attempted = false
     try {
-      const s = current ?? planSnapshot(plan)
-      current = undefined
-      const found = matchingNodes(s, step.target)
-      const id = found[0]
-      const target = found.length === 1 ? s.node(id) : undefined
-      if (found.length !== 1 || !target || target.isEnabled !== true) {
+      windowId ??= checkPlanWindow(plan).id
+      const { tree, nodes } = findExact(plan, windowId, step.target)
+      const target = nodes[0]
+      const id = target?.refId
+      if (nodes.length !== 1 || id == null || target.isEnabled !== true) {
         throw new Error('The target must identify one enabled accessibility control.')
       }
       const expected = step.action === 'fill' ? { ...step.target, value: step.text } : step.expect
-      const already = observed(s, expected)
+      const already = step.action === 'fill'
+        ? target.value === step.text
+        : observed(plan, windowId, expected)
       if (step.action === 'click' && already) {
         throw new Error('The expected result is already present before the click.')
       }
+      checkPlanWindow(plan, windowId)
       if (!already) {
-        checkPlanWindow(plan)
         attempted = true
         if (step.action === 'click') {
-          try { s.click(id) } catch { pointerClick(s, id) }
+          click(tree, id, step.target.role)
         } else {
-          fill(s, id, step.text)
+          fill(tree, id, step.text)
         }
-        const deadline = Date.now() + 1500
+        const deadline = performance.now() + 1500
         while (true) {
-          const after = planSnapshot(plan)
-          if (observed(after, expected)) {
-            current = after
-            break
-          }
-          if (Date.now() >= deadline) throw new Error('The expected result did not appear.')
+          if (observed(plan, windowId, expected)) break
+          if (performance.now() >= deadline) throw new Error('The expected result did not appear.')
           await new Promise((resolve) => setTimeout(resolve, 100))
         }
       }

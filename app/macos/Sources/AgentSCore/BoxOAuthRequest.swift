@@ -47,7 +47,8 @@ public enum BoxOAuthRequest {
         return url.url
     }
 
-    public static func callback(from request: String, port: UInt16, state: String) -> Callback? {
+    public static func callback(from request: String, port: UInt16, state: String,
+                                host: String = "127.0.0.1") -> Callback? {
         let lines = request.components(separatedBy: "\r\n")
         guard let line = lines.first else { return nil }
         let fields = line.split(separator: " ", omittingEmptySubsequences: false)
@@ -59,7 +60,7 @@ public enum BoxOAuthRequest {
             guard let colon = line.firstIndex(of: ":") else { return nil }
             return (String(line[..<colon]).lowercased(), line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces))
         }
-        guard headers.filter({ $0.0 == "host" }).map(\.1) == ["127.0.0.1:\(port)"],
+        guard headers.filter({ $0.0 == "host" }).map(\.1) == ["\(host):\(port)"],
               headers.contains(where: { $0.0 == "user-agent" && !$0.1.isEmpty }) else { return nil }
 
         let params = target.queryItems ?? []
