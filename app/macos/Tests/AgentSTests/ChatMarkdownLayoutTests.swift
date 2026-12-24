@@ -41,7 +41,7 @@ struct ChatMarkdownLayoutTests {
         #expect(restoredHeight == wideHeight)
     }
 
-    @Test func tablesStackIndependentlyAndReturnToColumnsWhenResized() throws {
+    @Test func tablesKeepColumnsAndInlineFormattingWhenResized() throws {
         // This path fits at 520 pt in the body font and needs more room in the code font.
         let path = "src/" + String(repeating: "iiii/", count: 12) + "File"
         let markdown = """
@@ -63,32 +63,30 @@ struct ChatMarkdownLayoutTests {
         window.contentView = host
         defer { window.contentView = nil }
 
-        for (width, otherWidth, stacked): (CGFloat, CGFloat, Bool) in [
-            (520, 820, true), (820, 520, false), (520, 820, true)
+        for (width, otherWidth): (CGFloat, CGFloat) in [
+            (260, 820), (820, 260), (260, 820)
         ] {
             host.rootView = Fixture(markdown: markdown, width: width, otherWidth: otherWidth)
             let size = host.fittingSize
             window.setContentSize(size)
             host.layoutSubtreeIfNeeded()
 
-            let text = try #require(textViews(in: host).first { view in
-                !view.isHiddenOrHasHiddenAncestor && view.string.hasPrefix("Table examples")
-                    && abs(view.frame.width - width) < 1
-            })
-            #expect(text.string.contains("Item\tCount"))
-            #expect(text.string.contains(stacked ? "Changes: \(path)" : "Worktree\tBranch\tCommits\tChanges"))
-            #expect(text.string.contains("Worktree\tBranch") != stacked)
-            #expect(text.string.hasSuffix("Follow-up text"))
-
-            let storage = try #require(text.textContentStorage?.textStorage)
-            let branchRange = (text.string as NSString).range(of: "feature/tables")
-            let pathRange = (text.string as NSString).range(of: path)
-            try #require(branchRange.location != NSNotFound && pathRange.location != NSNotFound)
+            let visible = textViews(in: host).filter { !$0.isHiddenOrHasHiddenAncestor }
+            for label in ["Table examples", "Item", "Count", "Worktree", "Changes", "Follow-up text"] {
+                #expect(visible.contains { $0.string == label })
+            }
+            let branch = try #require(visible.first { $0.string == "feature/tables" })
+            let codeCell = try #require(visible.first { $0.string == path })
+            let storage = try #require(branch.textContentStorage?.textStorage)
+            let codeStorage = try #require(codeCell.textContentStorage?.textStorage)
+            let branchRange = NSRange(location: 0, length: 1)
+            let pathRange = NSRange(location: 0, length: 1)
             let link = storage.attribute(.link, at: branchRange.location, effectiveRange: nil) as? URL
             #expect(link?.absoluteString == "https://example.com/change")
-            let code = storage.attribute(.font, at: pathRange.location, effectiveRange: nil) as? NSFont
+            let code = codeStorage.attribute(.font, at: pathRange.location, effectiveRange: nil) as? NSFont
             #expect(code == .monospacedSystemFont(ofSize: 12, weight: .regular))
-            #expect(abs(text.intrinsicContentSize.height - (size.height - Fixture.nextRowHeight)) <= 1)
+            #expect(codeCell.frame.width <= 240)
+            #expect(size.height > Fixture.nextRowHeight)
         }
     }
 
