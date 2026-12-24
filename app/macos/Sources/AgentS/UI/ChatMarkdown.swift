@@ -131,16 +131,18 @@ struct ChatMarkdown: View {
     private func formattedReply(_ content: PreparedContent) -> some View {
         let codeBlocks = content.codeBlocks
         return VStack(alignment: .leading, spacing: 4) {
-            ReplyLayout(content: content) {
-                if content.hasTables {
-                    TableReplyMeasurement(content: content).hidden()
-                } else {
-                    Self.selectableReply(content.markdown).hidden()
-                }
-
-                GeometryReader { geometry in
-                    Self.selectableReply(content.markdown(fitting: geometry.size.width))
-                        .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
+            if content.sections.isEmpty {
+                replyText(content)
+            } else {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(content.sections.indices, id: \.self) { index in
+                        switch content.sections[index] {
+                        case let .text(part):
+                            replyText(part)
+                        case let .table(table):
+                            ChatTable(table: table)
+                        }
+                    }
                 }
             }
 
@@ -164,6 +166,51 @@ struct ChatMarkdown: View {
                 }
                 .foregroundStyle(.secondary)
             }
+        }
+    }
+
+    private func replyText(_ content: PreparedContent) -> some View {
+        ReplyLayout(content: content) {
+            if content.hasTables {
+                TableReplyMeasurement(content: content).hidden()
+            } else {
+                Self.selectableReply(content.markdown).hidden()
+            }
+            GeometryReader { geometry in
+                Self.selectableReply(content.markdown(fitting: geometry.size.width))
+                    .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
+            }
+        }
+    }
+
+    private struct ChatTable: View {
+        let table: TableData
+
+        var body: some View {
+            let rows = [table.headerRow] + table.bodyRows
+            let widths = table.chatColumnWidths(theme: ChatMarkdown.theme)
+            ScrollView(.horizontal) {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(rows.indices, id: \.self) { row in
+                        HStack(alignment: .top, spacing: 0) {
+                            ForEach(widths.indices, id: \.self) { column in
+                                let cells = rows[row].cells
+                                let value = column < cells.count ? cells[column] : []
+                                let runs: [MarkdownInline] = row == 0 ? [.strong(value)] : value
+                                ChatMarkdown.selectableReply(MarkdownContent(blocks: [.paragraph(runs)]))
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .frame(width: widths[column], alignment: .topLeading)
+                                    .padding(8)
+                            }
+                        }
+                        .background(Color.primary.opacity(row == 0 ? 0.08 : 0))
+                        if row < rows.count - 1 { Divider() }
+                    }
+                }
+                .fixedSize(horizontal: true, vertical: true)
+                .padding(.bottom, 8)
+            }
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -203,6 +250,12 @@ struct ChatMarkdown: View {
         let fallback: AttributedString?
         let markdown: MarkdownContent
         let codeBlocks: [(language: String?, code: String)]
+        enum Section {
+            case text(PreparedContent)
+            case table(TableData)
+        }
+
+        private(set) var sections: [Section] = []
         let hasTables: Bool
         private var tableWidths: [CGFloat] = []
         // A reply can be shown at different widths in the transcript and the task sidebar.
@@ -214,6 +267,24 @@ struct ChatMarkdown: View {
             markdown = MarkdownContent(blocks: blocks)
             codeBlocks = blocks.flatMap(\.codeBlocks)
             hasTables = blocks.contains(where: \.containsChatTable)
+
+            // Keep adjacent prose selectable together and let only the table scroll.
+            guard blocks.contains(where: { if case .table = $0 { return true }; return false }) else { return }
+            var prose: [MarkdownBlock] = []
+            func flushProse() {
+                guard !prose.isEmpty else { return }
+                sections.append(.text(PreparedContent(mentionFormatting: mentionFormatting, blocks: prose)))
+                prose.removeAll()
+            }
+            for block in blocks {
+                if case let .table(table) = block {
+                    flushProse()
+                    sections.append(.table(table))
+                } else {
+                    prose.append(block)
+                }
+            }
+            flushProse()
         }
 
         func markdown(fitting width: CGFloat) -> MarkdownContent {
@@ -395,6 +466,22 @@ private extension MarkdownBlock {
 }
 
 private extension TableData {
+    func chatColumnWidths(theme: MarkdownTextTheme) -> [CGFloat] {
+        let rows = [headerRow] + bodyRows
+        var widths = Array(repeating: CGFloat(48), count: rows.map(\.cells.count).max() ?? 0)
+        for (index, row) in rows.enumerated() {
+            let font = theme.bodyFont(bold: index == 0)
+            for (column, cell) in row.cells.enumerated() {
+                let rendered = NSMutableAttributedString()
+                for inline in cell {
+                    inline.appendTableMeasurement(to: rendered, font: font, theme: theme)
+                }
+                widths[column] = max(widths[column], min(240, ceil(rendered.size().width) + 4))
+            }
+        }
+        return widths
+    }
+
     func minimumChatWidth(theme: MarkdownTextTheme) -> CGFloat {
         let rows = [headerRow] + bodyRows
         let columnCount = rows.map(\.cells.count).max() ?? 0
