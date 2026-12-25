@@ -353,7 +353,11 @@ def main():
     local_env = None
     if args.enable_local_env:
         print(
-            "⚠️  WARNING: Local coding environment enabled. This will execute arbitrary code locally!"
+            "Local environment — this computer\n"
+            "⚠️  WARNING: Local coding environment enabled. This will execute arbitrary code locally!\n"
+            "Review permissions: https://github.com/simular-ai/Agent-S/blob/main/"
+            "gui_agents/s3/README.md#local-coding-environment-details",
+            flush=True,
         )
         local_env = LocalEnv()
 
