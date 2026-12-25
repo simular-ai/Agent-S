@@ -7,32 +7,18 @@ enum SlackPanelLayout {
 }
 
 struct ContextPanel: View {
-    private enum Section: String, CaseIterable {
-        case feed = "Feed"
+    enum Section: String, CaseIterable {
         case gmail = "Gmail"
         case github = "GitHub"
         case settings = "Settings"
-    }
-
-    private enum SlackFeedFilter: String, CaseIterable {
-        case latest = "Latest"
-        case requests = "Requests"
     }
 
     @ObservedObject var runtime: SlackRuntime
     let github: GitHubContext
     @ObservedObject var gmail: GmailContext
     @ObservedObject var actionItems: ActionItems
-    let ask: (ActionItem) -> Void
-    let requestDraft: (String) -> Bool
-    let showActionItems: () -> Void
     let showGitHubActionItems: () -> Void
-    @State private var draftError = false
-    @State private var preparingDrafts = Set<String>()
-    /// Which cards a long message has been opened in, keyed by channel and timestamp.
-    @State private var expanded = Set<String>()
-    @State private var section: Section = .feed
-    @State private var slackFeedFilter: SlackFeedFilter = .latest
+    @State private var section: Section = .gmail
 
     var body: some View {
         VStack(spacing: 0) {
@@ -50,7 +36,6 @@ struct ContextPanel: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     switch section {
-                    case .feed: feed
                     case .gmail: gmailFeed
                     case .github: GitHubContextSection(runtime: github, showActionItems: showGitHubActionItems)
                     case .settings: settings
@@ -68,30 +53,6 @@ struct ContextPanel: View {
         SlackConnectionSettings(runtime: runtime)
         Divider()
         GmailContextSettings(runtime: gmail)
-    }
-
-    @ViewBuilder
-    private var feed: some View {
-        if runtime.identity == nil {
-            if runtime.isBusy {
-                ProgressView("Connecting to Slack…").controlSize(.small)
-            } else {
-                Text(runtime.hasToken ? "Slack connection needs attention."
-                                     : "Connect Slack and follow channels to see messages here.")
-                    .foregroundStyle(.secondary)
-                Button("Open Context Settings") { section = .settings }
-            }
-        } else if runtime.lastTick?.needsReconnect == true {
-            Text("Slack needs to reconnect before it can sync messages.").foregroundStyle(.secondary)
-            Button("Open Context Settings") { section = .settings }
-        } else if runtime.summary == nil {
-            ProgressView("Loading Slack context…").controlSize(.small)
-        } else if runtime.followed.isEmpty {
-            Text("Follow Slack channels to see their messages here.").foregroundStyle(.secondary)
-            Button("Choose channels") { section = .settings }
-        } else {
-            transcript
-        }
     }
 
     @ViewBuilder
@@ -131,188 +92,6 @@ struct ContextPanel: View {
         }
     }
 
-    private func expandedBinding(_ key: String) -> Binding<Bool> {
-        Binding(get: { expanded.contains(key) }, set: { isOpen in
-            if isOpen { expanded.insert(key) } else { expanded.remove(key) }
-        })
-    }
-
-    @ViewBuilder
-    private func messageActions(_ item: ActionItem, message: SlackMessage) -> some View {
-        if runtime.identity != nil {
-            let preparing = preparingDrafts.contains(message.id)
-            let title = runtime.repliedMessageIDs.contains(message.id) ? "Draft another reply" : "Draft reply"
-            Button(preparing ? "Checking thread…" : title) {
-                guard preparingDrafts.insert(message.id).inserted else { return }
-                Task {
-                    defer { preparingDrafts.remove(message.id) }
-                    guard let prompt = await runtime.requestDraft(for: message) else {
-                        draftError = true
-                        return
-                    }
-                    draftError = !requestDraft(prompt)
-                }
-            }
-            .disabled(preparing)
-            .fixedSize()
-        }
-        Button("Ask about this") { ask(item) }.fixedSize()
-        Button(actionItems.contains(item) ? "View Action Items" : "Add to Action Items") {
-            if actionItems.add(item) { showActionItems() }
-        }
-        .fixedSize()
-    }
-
-    @ViewBuilder
-    private var transcript: some View {
-        if let tick = runtime.lastTick {
-            Text("Last checked \(tick.at.formatted(date: .omitted, time: .shortened))")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            if runtime.namesUnavailable {
-                Text("This Slack token can’t read the workspace’s people, so cards may show user IDs. Add users:read under User Token Scopes, reinstall the Slack app, then reconnect with the updated token to show names and photos.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            if tick.errors.values.contains("ratelimited") {
-                Text("Slack is limiting sync requests. Updates will resume automatically.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            let failedChannels = tick.errors.keys.filter {
-                runtime.followed.contains($0) && tick.errors[$0] != "ratelimited"
-            }.sorted()
-            if !failedChannels.isEmpty {
-                DisclosureGroup("Slack sync issues") {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(failedChannels, id: \.self) { id in
-                            if let code = tick.errors[id] {
-                                Text("\(runtime.channels.first { $0.id == id }?.label ?? id) · \(code)")
-                            }
-                        }
-                    }
-                }
-                .font(.caption)
-            }
-        }
-        Picker("Slack messages", selection: $slackFeedFilter) {
-            ForEach(SlackFeedFilter.allCases, id: \.self) { filter in
-                Text(filter.rawValue).tag(filter)
-            }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .accessibilityLabel("Slack messages")
-        let showsRequests = slackFeedFilter == .requests
-        let dismissed = showsRequests
-            ? runtime.identity.map { actionItems.dismissedSlackPaths(as: $0) } ?? []
-            : []
-        let messages = showsRequests ? runtime.pendingMessages : runtime.recentMessages
-        let cards = messages.compactMap { message -> (message: SlackMessage, item: ActionItem)? in
-            guard runtime.followed.contains(message.channel),
-                  let item = runtime.actionItem(for: message), let source = item.sources.first,
-                  !dismissed.contains(source.url.path) else { return nil }
-            return (message, item)
-        }
-        if cards.isEmpty {
-            Text(runtime.lastTick == nil ? "Checking Slack…"
-                 : showsRequests ? "No unaddressed requests." : "No Slack messages synced yet.")
-                .font(.callout).foregroundStyle(.secondary)
-        }
-        ActionItemAgeTimeline(items: cards.map(\.item)) { now in
-            let entries = showsRequests
-                ? ActionItem.ranked(cards, item: { $0.item }, at: now)
-                    .map { (value: $0.value, priority: Optional($0.priority)) }
-                : cards.map { (value: $0, priority: nil) }
-            ForEach(entries.prefix(40), id: \.value.message.id) { entry in
-                let (message, item) = entry.value
-                if let source = item.sources.first {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 6) {
-                            let author = SlackMarkup.authorName(source.author, names: runtime.names)
-                            SlackAuthorBadge(name: author, photo: message.user.flatMap { runtime.avatars[$0] })
-                            Text(verbatim: author)
-                                .font(.callout.weight(.semibold))
-                            if runtime.repliedMessageIDs.contains(message.id) {
-                                Label("Replied", systemImage: "checkmark.circle")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                            }
-                            if let priority = entry.priority {
-                                ActionItemPriorityBadge(priority: priority)
-                            }
-                        }
-                        if let channel = runtime.channels.first(where: { $0.id == message.channel }),
-                           let workspace = runtime.identity?.teamID {
-                            SlackChannelLink(channel: channel, workspace: workspace)
-                        }
-                        if let date = source.slackMessageDate {
-                            ContextMessageTimestamp(date: date, now: now)
-                        }
-                        SlackMessageBody(text: source.quote, names: runtime.names,
-                                         expanded: expandedBinding(message.id))
-                        if let identity = runtime.identity {
-                            SlackThreadContextView(runtime: runtime, message: message, identity: identity)
-                        }
-                        Link(message.isReply ? "Open reply in Slack" : "Open message in Slack",
-                             destination: source.url).font(.caption)
-                        ViewThatFits(in: .horizontal) {
-                            HStack { messageActions(item, message: message) }
-                            VStack(alignment: .leading) { messageActions(item, message: message) }
-                        }
-                        .controlSize(.small)
-                    }
-                    .modifier(ActionItemCardStyle())
-                }
-            }
-        }
-        if draftError {
-            Text("Couldn’t request a draft. Check the selected chat and try again.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-        }
-        if let error = actionItems.error {
-            Text(error).font(.caption).foregroundStyle(.red)
-        }
-    }
-}
-
-/// A Slack message as the person wrote it: clickable links, real names for mentions, and a long
-/// message folded to six lines until it is asked for.
-private struct SlackMessageBody: View {
-    let text: String
-    let names: [String: String]
-    @Binding var expanded: Bool
-
-    private var isLong: Bool {
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).count
-        return lines > 6 || text.count > 420
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(SlackMarkup.attributed(text, names: names))
-                .font(.callout)
-                .textSelection(.enabled)
-                .lineLimit(expanded ? nil : 6)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityLabel("Message text")
-                .accessibilityValue(Text(verbatim: SlackMarkup.plain(text, names: names)))
-            if isLong {
-                Button(expanded ? "Show less" : "Show more") { expanded.toggle() }
-                    .buttonStyle(.link)
-                    .font(.caption)
-                    .accessibilityHint("Shows the rest of the message")
-            }
-        }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.bubble, in: RoundedRectangle(cornerRadius: 6))
-        .overlay(alignment: .leading) {
-            RoundedRectangle(cornerRadius: 1).fill(.secondary.opacity(0.5)).frame(width: 2)
-        }
-    }
 }
 
 /// A Slack profile photo with an initials fallback.
