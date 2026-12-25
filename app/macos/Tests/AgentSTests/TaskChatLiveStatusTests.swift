@@ -2,6 +2,17 @@ import Testing
 @testable import AgentS
 
 struct TaskChatLiveStatusTests {
+    @Test func queueShowsTheReasonUnlessChoosingAnAgent() {
+        let reason = "Another agent is using this computer."
+        let queue = TaskChatReplyQueue(count: 1, selectingAgentFor: nil, waitingReason: reason)
+        #expect(queue.statusText(isChoosing: false) == reason)
+        #expect(queue.statusText(isChoosing: true) == "Choosing an agent…")
+        for missing in [nil, "  "] {
+            let pending = TaskChatReplyQueue(count: 1, selectingAgentFor: nil, waitingReason: missing)
+            #expect(pending.statusText(isChoosing: false) == "Waiting to reply…")
+        }
+    }
+
     @Test func theStatusShowsTheLineBeingWritten() {
         #expect(TaskChatLiveStatus.line(in: "Checking the build.\nNow the tests.") == "Now the tests.")
         #expect(TaskChatLiveStatus.line(in: "Only one line") == "Only one line")

@@ -1345,6 +1345,15 @@ private struct TaskChatBusyCard: View {
     }
 }
 
+extension TaskChatReplyQueue {
+    func statusText(isChoosing: Bool) -> String {
+        if isChoosing { return "Choosing an agent…" }
+        guard let reason = waitingReason?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !reason.isEmpty else { return "Waiting to reply…" }
+        return reason
+    }
+}
+
 private struct TaskChatQueuedStatus: View {
     let queue: TaskChatReplyQueue
     let cancel: () -> Void
@@ -1353,13 +1362,11 @@ private struct TaskChatQueuedStatus: View {
     var body: some View {
         let selectionID = queue.selectingAgentFor
         let isChoosing = selectionID != nil && selectionID == visibleSelectionID
-        let waitingDetail = isChoosing ? "" : queue.waitingReason ?? ""
         HStack(spacing: 8) {
             ProgressView().controlSize(.mini).accessibilityHidden(true)
-            Text(isChoosing ? "Choosing an agent…" : "Waiting to reply…")
-                .font(.callout).foregroundStyle(.secondary).lineLimit(1)
-                .help(waitingDetail)
-                .accessibilityHint(waitingDetail)
+            Text(queue.statusText(isChoosing: isChoosing))
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer()
             Button(action: cancel) {
                 Image(systemName: "xmark").font(.caption.weight(.semibold))
