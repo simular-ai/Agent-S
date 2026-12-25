@@ -36,7 +36,7 @@ public struct GitHubClient: Sendable {
             case .repositoryMoved, .http(300..<400):
                 return "The repository may have moved. Add it under its current owner and name."
             case .incompleteSearch: return "GitHub returned incomplete search results. Try refreshing again."
-            case .http(401): return "The GitHub token has expired or is invalid. Reconnect under Context → GitHub."
+            case .http(401): return "The GitHub token has expired or is invalid. Reconnect under Settings → Connectors → GitHub."
             case .rateLimited: return "GitHub is limiting requests. Sync will retry automatically."
             case .http(403): return "Check the token’s permissions."
             case .http(404): return "GitHub could not find this resource. Check its name and the token’s repository access."

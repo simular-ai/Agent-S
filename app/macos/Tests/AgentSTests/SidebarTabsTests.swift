@@ -1,16 +1,16 @@
 import Testing
 @testable import AgentS
 
-/// The conversation opens Computer, Context and Action Items directly. The panel also offers Tasks and group Memory.
+/// The conversation opens Computer and Action Items directly. The panel also offers Tasks and group Memory.
 @MainActor
 struct SidebarTabsTests {
-    @Test func theConversationHeaderOffersActionItemsBesideComputerAndContext() {
-        #expect(ChatSidebarTab.headerTabs == [.computer, .context, .actionItems])
+    @Test func theConversationHeaderOffersActionItemsBesideComputer() {
+        #expect(ChatSidebarTab.headerTabs == [.computer, .actionItems])
     }
 
     @Test func thePanelOffersEveryTabItCanShow() {
-        #expect(ChatSidebarTab.agentTabs == [.computer, .tasks, .context, .actionItems])
-        #expect(ChatSidebarTab.groupTabs == [.computer, .tasks, .memory, .context, .actionItems])
+        #expect(ChatSidebarTab.agentTabs == [.computer, .tasks, .actionItems])
+        #expect(ChatSidebarTab.groupTabs == [.computer, .tasks, .memory, .actionItems])
         // Assignment memory belongs to a group, so a single agent never gets that tab.
         #expect(!ChatSidebarTab.agentTabs.contains(.memory))
     }

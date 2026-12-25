@@ -1,6 +1,6 @@
 # Slack context
 
-In a macOS chat, open **Context** → **Settings** → **Connect Slack**. In your Slack app’s
+On macOS, open **Settings** → **Connectors** → **Connect Slack**. In your Slack app’s
 **OAuth & Permissions** settings, add these **User Token Scopes**.
 
 | Scope | Used for |
@@ -42,7 +42,7 @@ and full thread backfill are outside this integration’s scope.
 
 Agent S stores selected message text in Application Support by Slack workspace and user.
 The cache is limited to 30 days and 5,000 messages. Slack text leaves the Mac when an agent
-reads it through a hosted model provider. The Context tab discloses that behavior before
+reads it through a hosted model provider. Slack setup discloses that behavior before
 connection. Disconnecting clears the sync cache. Messages previously used in conversations
 remain subject to the conversation and model provider's retention.
 

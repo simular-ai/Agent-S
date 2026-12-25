@@ -5,6 +5,8 @@ import AgentSCore
 struct SetupView: View {
     @EnvironmentObject private var model: AppModel
 
+    let showGitHubActionItems: () -> Void
+
     var body: some View {
         Form {
             Section("Mac Permissions") {
@@ -54,6 +56,12 @@ struct SetupView: View {
             }
 
             MCPSettings()
+
+            Section("Connectors") {
+                SlackConnectionSettings(runtime: model.slack)
+                GmailContextSettings(runtime: model.gmailContext)
+                GitHubContextSection(runtime: model.githubContext, showActionItems: showGitHubActionItems)
+            }
 
             Section("Accounts") {
                 KeySetup.sai(model)

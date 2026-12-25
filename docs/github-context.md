@@ -1,6 +1,6 @@
 # GitHub context
 
-In a macOS chat, open **Context** → **Settings** → **Connect GitHub**. Create a fine-grained
+On macOS, open **Settings** → **Connectors** → **Connect GitHub**. Create a fine-grained
 personal access token for the repositories you want to use, with read-only **Issues** and
 **Pull requests** permissions. Paste the token into Agent S, then add each repository as
 `owner/repository`. Agent S stores the token in Keychain.

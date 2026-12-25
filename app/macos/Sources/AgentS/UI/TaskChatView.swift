@@ -124,8 +124,6 @@ struct TaskChatView: View {
     @State private var isTitleHovered = false
     @State private var sendRevision = 0
     @State private var createdTask: UUID?
-    @State private var roomToDelete: TaskChatRoom?
-    @State private var deletionError: String?
 
     @FocusState private var composerFocused: Bool
 
@@ -167,7 +165,6 @@ struct TaskChatView: View {
             }
         }
         .sheet(item: $editing) { $0.content }
-        .modifier(GroupChatDeletionPrompt(room: $roomToDelete, failure: $deletionError))
         .sheet(item: $newTask, onDismiss: {
             if let createdTask {
                 openTask(createdTask)
@@ -296,23 +293,6 @@ struct TaskChatView: View {
             .accessibilityLabel("Group members")
             .accessibilityValue(memberCount == 1 ? "1 member" : "\(memberCount) members")
             .help("Manage group members")
-            Menu {
-                Button("Rename", systemImage: "pencil") { editing = .rename(room) }
-                Button("Manage members", systemImage: "person.2") { editing = .members(room) }
-                Divider()
-                Button(role: .destructive) { roomToDelete = room } label: {
-                    Label("Delete group chat", systemImage: "trash")
-                }
-            } label: {
-                headerControl("ellipsis")
-            }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
-            .modifier(ChatButtonHover())
-            .fixedSize()
-            .accessibilityLabel("Group chat actions")
-            .help("Rename, manage members, or delete this group chat")
         }
         .fixedSize()
     }

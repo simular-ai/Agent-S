@@ -246,13 +246,13 @@ final class GitHubContext: ObservableObject {
             return ("Provide a repository as owner/name and optionally a positive issue or pull request number.", false)
         }
         guard isConnected, let token = Self.token.read() else {
-            return ("Connect a GitHub account under Context → GitHub.", false)
+            return ("Connect a GitHub account under Settings → Connectors → GitHub.", false)
         }
         guard let repository = request.repository else {
-            return (repositories.isEmpty ? "Add repositories under Context → GitHub."
+            return (repositories.isEmpty ? "Add repositories under Settings → Connectors → GitHub."
                     : "GitHub repositories available in Context:\n" + repositories.map(\.fullName).joined(separator: "\n"), true)
         }
-        guard repositories.contains(repository) else { return ("Add this repository under Context → GitHub first.", false) }
+        guard repositories.contains(repository) else { return ("Add this repository under Settings → Connectors → GitHub first.", false) }
         let expectedConfiguration = configuration
         do {
             let text = try await GitHubClient(token: token).context(in: repository, number: request.number)
