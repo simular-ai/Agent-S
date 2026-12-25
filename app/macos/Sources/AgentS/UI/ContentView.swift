@@ -296,15 +296,6 @@ private struct ConversationWorkspace: View {
                             } else if selection == .context {
                                 ContextPanel(runtime: model.slack, github: model.githubContext, gmail: model.gmailContext,
                                              actionItems: model.actionItems,
-                                             ask: attachAction,
-                                             requestDraft: { [agent = model.agent] prompt in
-                                                 if let room = groupRoom { return taskChats.send(prompt, to: room.id) }
-                                                 return model.send(prompt, to: agent)
-                                             },
-                                             showActionItems: {
-                                                 if showsTask { selectGroupTab(.actionItems) }
-                                                 else { selectAgentTab(.actionItems) }
-                                             },
                                              showGitHubActionItems: openGitHubActionItems)
                             } else if selection == .actionItems {
                                 ActionItemsView(queue: actionItems, slack: model.slack,
