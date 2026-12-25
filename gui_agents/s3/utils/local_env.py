@@ -45,12 +45,13 @@ class LocalController:
                 "error": str(e),
             }
 
-    def run_python_script(self, code: str) -> Dict:
+    def run_python_script(self, code: str, timeout: int = 30) -> Dict:
         try:
             proc = subprocess.run(
                 [sys.executable, "-c", code],
                 capture_output=True,
                 text=True,
+                timeout=timeout,
             )
             print("PYTHON OUTPUT =======================================")
             print(proc.stdout or "")
@@ -60,6 +61,17 @@ class LocalController:
                 "return_code": proc.returncode,
                 "output": proc.stdout or "",
                 "error": proc.stderr or "",
+            }
+        except subprocess.TimeoutExpired as e:
+            # e.stdout is bytes on POSIX even with text=True
+            output = e.stdout or ""
+            if isinstance(output, bytes):
+                output = output.decode(errors="replace")
+            return {
+                "status": "error",
+                "return_code": -1,
+                "output": output,
+                "error": f"TimeoutExpired: {str(e)}",
             }
         except Exception as e:
             return {
