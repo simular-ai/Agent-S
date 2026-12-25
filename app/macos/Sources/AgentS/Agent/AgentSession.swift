@@ -1435,14 +1435,14 @@ final class AgentSession: ObservableObject, Identifiable {
             }
             let context = await runtime.context(channel: channel)
             guard isLiveMacTurn(expectedTurn) else { return ("This turn has ended.", false) }
-            guard let context else { return ("Slack context is unavailable. Check the Context tab.", false) }
+            guard let context else { return ("Slack context is unavailable. Check Settings → Connectors → Slack.", false) }
             return (context, true)
         case SlackTool.send:
             guard let post = SlackTool.Post(arguments) else {
                 return ("Provide a Slack channel ID and a plain-text message of up to 4,000 characters.", false)
             }
             guard let (connection, channel) = runtime.destination(channelID: post.channel) else {
-                return ("This Slack channel is unavailable. Check the Context tab.", false)
+                return ("This Slack channel is unavailable. Check Settings → Connectors → Slack.", false)
             }
             let identity = connection.identity
             let thread = post.thread.map { "\nThread \($0)" } ?? ""

@@ -71,7 +71,7 @@ private struct ConversationWorkspace: View {
     @State private var takeOverSandbox = false
     @State private var expandedTaskComputer: TaskComputerID?
     @State private var rightPaneWidth: CGFloat = 0
-    /// The computer's screen fills the window: sidebar, chat and context are hidden.
+    /// The computer's screen fills the window: sidebar, chat and side panels are hidden.
     @State private var maximized = false
 
     private var showsTask: Bool { taskChats.selectedID != nil }
@@ -223,7 +223,10 @@ private struct ConversationWorkspace: View {
         }
         .sheet(isPresented: $showSettings) {
             VStack(spacing: 0) {
-                SetupView()
+                SetupView {
+                    showSettings = false
+                    openGitHubActionItems()
+                }
                 Divider()
                 HStack {
                     Spacer()
@@ -293,10 +296,6 @@ private struct ConversationWorkspace: View {
                             if showsAgentComputer {
                                 ComputerPanel(showSettings: $showSettings, maximized: $maximized,
                                               takeOver: $takeOverSandbox)
-                            } else if selection == .context {
-                                ContextPanel(runtime: model.slack, github: model.githubContext, gmail: model.gmailContext,
-                                             actionItems: model.actionItems,
-                                             showGitHubActionItems: openGitHubActionItems)
                             } else if selection == .actionItems {
                                 ActionItemsView(queue: actionItems, slack: model.slack,
                                                 ask: attachAction, discover: discoverActions,
@@ -469,7 +468,6 @@ enum ChatSidebarTab: String, CaseIterable {
     case computer = "Computer"
     case tasks = "Tasks"
     case memory = "Memory"
-    case context = "Context"
     case actionItems = "Action Items"
 
     var symbol: String {
@@ -477,17 +475,16 @@ enum ChatSidebarTab: String, CaseIterable {
         case .computer: return "display"
         case .tasks: return "checklist"
         case .memory: return "brain"
-        case .context: return "tray.full"
         case .actionItems: return "checkmark.bubble"
         }
     }
 
-    /// Computer and synced context are available directly from the conversation header.
-    static let headerTabs: [ChatSidebarTab] = [.computer, .context, .actionItems]
+    /// Computer and Action Items are available directly from the conversation header.
+    static let headerTabs: [ChatSidebarTab] = [.computer, .actionItems]
     /// The panel's tabs for one conversation. Assignment memory belongs to a group, not to a
     /// single agent.
-    static let agentTabs: [ChatSidebarTab] = [.computer, .tasks, .context, .actionItems]
-    static let groupTabs: [ChatSidebarTab] = [.computer, .tasks, .memory, .context, .actionItems]
+    static let agentTabs: [ChatSidebarTab] = [.computer, .tasks, .actionItems]
+    static let groupTabs: [ChatSidebarTab] = [.computer, .tasks, .memory, .actionItems]
 }
 
 /// The panel header carries every tab available to the conversation.

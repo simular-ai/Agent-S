@@ -3,8 +3,8 @@ import Testing
 
 @MainActor
 struct ContextPanelTests {
-    @Test func contextSectionsExcludeTheSlackFeed() {
-        #expect(ContextPanel.Section.allCases.map(\.rawValue) == ["Gmail", "GitHub", "Settings"])
+    @Test func savedContextSelectionsAreIgnored() {
+        #expect(ChatSidebarTab(rawValue: "Context") == nil)
     }
 
     @Test func theChannelListIsCappedSoItCannotStretchThePanel() {
