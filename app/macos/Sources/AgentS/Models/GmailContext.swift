@@ -33,6 +33,29 @@ final class GmailContext: ObservableObject {
         start()
     }
 
+    func authorize(_ input: String, client: URL?) async {
+        guard account == nil, !isBusy, let address = GmailInbox.accountAddress(input),
+              !address.hasPrefix("-") else { return }
+        isBusy = true
+        error = nil
+        do {
+            try await Task.detached(priority: .userInitiated) {
+                if let client {
+                    try GmailCLI.setup(["auth", "credentials", "set", client.path])
+                }
+                try GmailCLI.setup(GmailCLI.authorizationArguments(address))
+            }.value
+        } catch {
+            self.error = (error as? GmailCLI.Failure) == .missing
+                ? GmailCLI.Failure.missing.message
+                : "Google sign-in didn’t finish. Check your Desktop OAuth file and Gmail API access, then try again."
+            isBusy = false
+            return
+        }
+        isBusy = false
+        await connect(address)
+    }
+
     func disconnect() {
         guard !isBusy else { return }
         refresh?.cancel()
@@ -74,6 +97,29 @@ enum GmailCLI {
             case .oversized: "Gmail returned too much data. Open the messages in Gmail."
             }
         }
+    }
+
+    static func authorizationArguments(_ address: String) -> [String] {
+        ["auth", "add", address, "--services", "gmail", "--gmail-scope", "readonly",
+         "--no-include-granted-scopes", "--timeout=3m"]
+    }
+
+    static func setup(_ arguments: [String]) throws {
+        let paths = ["/opt/homebrew/bin/gog", "/usr/local/bin/gog"]
+        guard let path = paths.first(where: FileManager.default.isExecutableFile(atPath:)) else { throw Failure.missing }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: path)
+        process.arguments = arguments
+        process.environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("GOG_") }
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 195, execute: timeout)
+        defer { timeout.cancel() }
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw Failure.failed }
     }
 
     static func fetch(account: String) throws -> [GmailInbox.Entry] {

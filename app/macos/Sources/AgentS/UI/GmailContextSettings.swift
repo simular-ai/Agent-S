@@ -1,9 +1,12 @@
 import AgentSCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct GmailContextSettings: View {
     @ObservedObject var runtime: GmailContext
     @State private var address = ""
+
+    @State private var client: URL?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -19,28 +22,40 @@ struct GmailContextSettings: View {
                 Text("Refreshes every five minutes. Items you added stay in Action Items.")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
-                Link("Set up gog with Google OAuth", destination: URL(string: "https://github.com/openclaw/gogcli#quick-start")!)
-                Text("Create a Google Desktop OAuth client with the Gmail API enabled. In Terminal, import the downloaded JSON and authorize your address.")
+                TextField("Gmail address", text: $address).textFieldStyle(.roundedBorder)
+                Text("First time? Enable the Gmail API and download a Desktop OAuth client from Google Cloud.")
                     .font(.callout)
-                Text(verbatim: """
-                gog auth credentials set /path/to/client_secret.json
-                gog auth add you@example.com --services gmail --gmail-scope readonly --no-include-granted-scopes
-                """)
-                    .font(.caption.monospaced()).textSelection(.enabled)
-                TextField("Gmail address", text: $address)
-                    .textFieldStyle(.roundedBorder)
-                Button("Connect Gmail") {
+                Link("Open Google Cloud credentials", destination: URL(string: "https://console.cloud.google.com/apis/credentials")!)
+                Button(client?.lastPathComponent ?? "Choose Google JSON file…") {
+                    let panel = NSOpenPanel()
+                    panel.allowedContentTypes = [.json]
+                    if panel.runModal() == .OK { client = panel.url }
+                }
+                if client != nil {
+                    Text("Signing in saves this file as the default gog client, replacing any existing default.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button("Clear selection") { client = nil }.buttonStyle(.link)
+                }
+                Button("Sign in with Google") {
+                    Task {
+                        await runtime.authorize(address, client: client)
+                        if runtime.account != nil { address = ""; client = nil }
+                    }
+                }
+                .disabled(GmailInbox.accountAddress(address)?.hasPrefix("-") != false)
+                Button("Use an already authorized gog account") {
                     Task {
                         await runtime.connect(address)
                         if runtime.account != nil { address = "" }
                     }
                 }
-                .disabled(runtime.isBusy || GmailInbox.accountAddress(address) == nil)
+                .buttonStyle(.link)
+                .disabled(GmailInbox.accountAddress(address) == nil)
             }
             if runtime.isBusy { ProgressView().controlSize(.small) }
             if let error = runtime.error {
                 Text(error).font(.callout).foregroundStyle(.red)
             }
-        }
+        }.disabled(runtime.isBusy)
     }
 }
