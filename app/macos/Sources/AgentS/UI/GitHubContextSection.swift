@@ -75,7 +75,7 @@ struct GitHubContextSection: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Connect GitHub").font(.headline)
                 Link("Create a fine-grained token", destination: URL(string: "https://github.com/settings/personal-access-tokens/new")!)
-                Text("Select the repositories you want to add. Give the token read-only access to Issues and Pull requests. Agent S stores the token in Keychain.")
+                Text("Choose the repository owner under Resource owner, then select the repositories you want to add. Your organization may require token approval. Give the token read-only access to Issues and Pull requests. Agent S stores the token in Keychain.")
                     .font(.callout)
                 SecureField("Personal access token", text: $token)
                 if let error = runtime.error {
