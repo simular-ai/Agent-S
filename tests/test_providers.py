@@ -118,7 +118,9 @@ class TestProviders(unittest.TestCase):
     def test_trustedrouter_request(self, mock_openai):
         """The CLI's empty URL and key fall back to the default URL and env key"""
         with patch.dict(os.environ, {"TRUSTEDROUTER_API_KEY": "test-key"}):
-            request = self._trustedrouter_request(mock_openai, "google/gemini-3.6-flash")
+            request = self._trustedrouter_request(
+                mock_openai, "google/gemini-3.6-flash"
+            )
         mock_openai.assert_called_once_with(
             base_url="https://api.trustedrouter.com/v1",
             api_key="test-key",
