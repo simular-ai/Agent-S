@@ -9,13 +9,14 @@ struct ChatTranscriptRow: View {
     var neutralUserMessages = false
     var isEmailDraftEditable = false
     var preparesMarkdownInBackground = false
+    var generatedURL: ((URL) -> URL?)? = nil
 
     var body: some View {
         switch row.content {
         case let .message(item):
             ChatRow(item: item, onHandoffDecision: onHandoffDecision, neutralUserMessages: neutralUserMessages,
                     isEmailDraftEditable: isEmailDraftEditable,
-                    preparesMarkdownInBackground: preparesMarkdownInBackground)
+                    preparesMarkdownInBackground: preparesMarkdownInBackground, generatedURL: generatedURL)
         case let .activity(steps):
             ChatActivityBar(steps: steps, isCurrentTurnRunning: isRunning && row.isCurrentTurn,
                             showsWorking: showsWorking, didCompleteTurn: row.didCompleteTurn)

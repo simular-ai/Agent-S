@@ -5,6 +5,7 @@ import AgentSCore
 /// The conversation: messages, replies, and expandable runs of tool steps.
 /// The pill on top switches the model; the Computer button opens the screen beside the chat.
 struct ChatView: View {
+    @EnvironmentObject private var taskChats: TaskChats
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var agent: AgentSession
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -239,7 +240,13 @@ struct ChatView: View {
                                               showsWorking: showsWorking && activityAtEnd && row.id == rows.last?.id,
                                               onHandoffDecision: agent.decideHandoff,
                                               isEmailDraftEditable: row.id == editableEmailDraftID,
-                                              preparesMarkdownInBackground: row.id == transcript.lastItem?.id)
+                                              preparesMarkdownInBackground: row.id == transcript.lastItem?.id,
+                                              generatedURL: { url in
+                                                  let turn = IndividualTaskTranscript(agent, endingAt: row.id)
+                                                  let id = IndividualTaskTranscript.messageID(for: row.id)
+                                                  guard let location = turn.locations[id] else { return nil }
+                                                  return taskChats.taskFileURL(url, location: location)
+                                              })
                                 .contextMenu {
                                     if let message = IndividualTaskTranscript(agent, endingAt: row.id).messages.last {
                                         ChatTaskMessageMenu(index: agent.individualTaskIndex, message: message,
@@ -1436,26 +1443,81 @@ struct ChatAttachmentPreview: View {
     }
 }
 
+struct GeneratedAttachments: View {
+    let text: String
+    let resolve: ((URL) -> URL?)?
+
+    static func files(in text: String, resolve: (URL) -> URL?) -> [URL] {
+        var seen = Set<URL>()
+        return GroupChatTaskAsset.links(in: text).compactMap { _, link in
+            guard link.isFileURL, link.path.hasPrefix("/"), let file = resolve(link),
+                  seen.insert(file).inserted,
+                  (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+            else { return nil }
+            return file
+        }
+    }
+
+    nonisolated static func download(_ file: URL, to folder: URL) throws -> URL {
+        let destination = SandboxFiles.uniqueURL(in: folder, named: file.lastPathComponent)
+        try FileManager.default.copyItem(at: file, to: destination)
+        return destination
+    }
+
+    var body: some View {
+        if let resolve {
+            let files = Self.files(in: text, resolve: resolve)
+            ChatMessageAttachments(names: files.map { $0.lastPathComponent }, previews: nil,
+                                   attachmentURL: { files[$0] }, downloadable: true)
+        }
+    }
+}
+
 struct ChatMessageAttachments: View {
     let names: [String]
     let previews: [Data?]?
     var attachmentURL: ((Int) -> URL?)? = nil
+    var downloadable = false
+
+    private func download(_ url: URL) {
+        Task {
+            do {
+                let local = try await Task.detached(priority: .userInitiated) {
+                    let folder = try FileManager.default.url(for: .downloadsDirectory, in: .userDomainMask,
+                                                             appropriateFor: nil, create: true)
+                    return try GeneratedAttachments.download(url, to: folder)
+                }.value
+                NSWorkspace.shared.activateFileViewerSelecting([local])
+            } catch {
+                NSApp.presentError(error)
+            }
+        }
+    }
 
     var body: some View {
         if !names.isEmpty {
-            ChatAttachmentLayout {
+            ChatAttachmentLayout(leading: downloadable) {
                 ForEach(Array(names.enumerated()), id: \.offset) { index, name in
                     let data = previews.flatMap { $0.indices.contains(index) ? $0[index] : nil }
                     let preview = data.flatMap(NSImage.init(data:))
                     let card = ChatAttachmentPreview(name: name, preview: preview)
                     Group {
                         if let url = attachmentURL?(index) {
-                            Button { NSWorkspace.shared.open(url) } label: { card }
-                                .buttonStyle(.plain)
-                                .contextMenu {
-                                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                            HStack(spacing: 6) {
+                                Button { NSWorkspace.shared.open(url) } label: { card }
+                                    .accessibilityLabel("Open \(name)")
+                                if downloadable {
+                                    Button { download(url) } label: {
+                                        Image(systemName: "arrow.down.circle").font(.title3)
+                                    }
+                                    .help("Download to Downloads")
+                                    .accessibilityLabel("Download \(name)")
                                 }
-                                .accessibilityLabel("Open \(name)")
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                            }
                         } else {
                             card
                         }
@@ -1468,6 +1530,7 @@ struct ChatMessageAttachments: View {
 }
 
 private struct ChatAttachmentLayout: Layout {
+    let leading: Bool
     struct HasPreview: LayoutValueKey {
         static let defaultValue = false
     }
@@ -1492,7 +1555,7 @@ private struct ChatAttachmentLayout: Layout {
         var y = bounds.minY
         var index = subviews.startIndex
         for row in rows(fitting: proposal.width ?? .infinity, subviews: subviews) {
-            var x = bounds.maxX - row.width
+            var x = leading ? bounds.minX : bounds.maxX - row.width
             for size in row.sizes {
                 subviews[index].place(at: CGPoint(x: x, y: y), anchor: .topLeading, proposal: ProposedViewSize(size))
                 index = subviews.index(after: index)
@@ -1666,6 +1729,7 @@ struct ChatRow: View {
     var isEmailDraftEditable = false
 
     var preparesMarkdownInBackground = false
+    var generatedURL: ((URL) -> URL?)? = nil
 
     var body: some View {
         switch item.kind {
@@ -1696,6 +1760,7 @@ struct ChatRow: View {
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 4)
+                GeneratedAttachments(text: item.text, resolve: generatedURL)
             }
         case .step:
             ChatActivityBar(steps: ArraySlice([item]), isCurrentTurnRunning: false, showsWorking: false)

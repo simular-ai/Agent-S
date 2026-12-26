@@ -341,6 +341,7 @@ struct ChatTasksView: View {
                                     else { revealSource(id) }
                                 },
                                 attachmentURL: { attachmentURL(message, $0) },
+                                generatedURL: { fileURL($0, message) },
                                 taskActions: ChatTaskMessageMenu(index: index, message: message, moveToTask: moveToTask,
                                     createTask: { createTask(message) }, openTask: { selectedTask = $0 },
                                     revealSource: { revealSource(message.id) }),
@@ -549,7 +550,7 @@ struct GroupChatTaskTitleSheet: View {
     }
 }
 
-private struct GroupChatTaskAsset: Identifiable {
+struct GroupChatTaskAsset: Identifiable {
     enum Kind {
         case attachment(Int)
         case link(URL)
@@ -589,7 +590,7 @@ private struct GroupChatTaskAsset: Identifiable {
         return cache
     }()
 
-    private static func links(in text: String) -> [(String, URL)] {
+    static func links(in text: String) -> [(String, URL)] {
         let key = text as NSString
         if let cached = linkCache.object(forKey: key) { return cached.links }
         let links = links(in: Document(parsing: text))
