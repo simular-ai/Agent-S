@@ -355,6 +355,7 @@ struct TaskChatView: View {
                                            quote: quote,
                                            revealOriginal: revealOriginal,
                                            attachmentURL: { taskChats.savedAttachment(for: message, at: $0, in: room.id) },
+                                           generatedURL: { taskChats.taskFileURL($0, from: message, in: room) },
                                            taskActions: ChatTaskMessageMenu(index: room.taskIndex ?? GroupChatTaskIndex(), message: message,
                                                moveToTask: { taskChats.moveToTask($0, message: $1, in: room.id) },
                                                createTask: { newTask = message }, openTask: openTask),
@@ -942,6 +943,7 @@ struct TaskChatMessageRow: View {
     let quote: TaskChatMessage?
     let revealOriginal: (UUID) -> Void
     var attachmentURL: ((Int) -> URL?)? = nil
+    var generatedURL: ((URL) -> URL?)? = nil
     var taskActions: ChatTaskMessageMenu? = nil
     var reply: (() -> Void)? = nil
     var rememberAssignment: (() -> Void)? = nil
@@ -1057,6 +1059,7 @@ struct TaskChatMessageRow: View {
                 ChatReplyContent(text: message.text, messageID: sourceMessageID ?? message.id.uuidString,
                                  mentionFormatting: mentionFormatting, latestBlockOnly: message.wasStopped == true,
                                  isEmailDraftEditable: isEmailDraftEditable)
+                GeneratedAttachments(text: message.text, resolve: generatedURL)
             }
         }
     }

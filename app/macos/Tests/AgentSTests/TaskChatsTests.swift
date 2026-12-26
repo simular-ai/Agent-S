@@ -8,6 +8,31 @@ struct TaskChatsTests {
     private let agent = AgentConfig(name: "Test agent", privacy: .thisMac, harness: .codex,
                                     provider: .codexAccount, ollamaModel: "", openRouterModel: "")
 
+    @Test func generatedFilesRespectComputerAndPreserveDownloads() throws {
+        let files = try makeFixture([UUID()])
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let chats = TaskChats(files: files)
+        try FileManager.default.createDirectory(at: files.share, withIntermediateDirectories: true)
+        let report = files.share.appendingPathComponent("My report.csv")
+        try Data("result".utf8).write(to: report)
+        let text = """
+        [report](/mnt/sai/My%20report.csv) [again](file:///mnt/sai/My%20report.csv)
+        [missing](/mnt/sai/absent.csv) [web](https://example.org/report.csv)
+        [folder](/mnt/sai/.) [outside](/mnt/sai/../private.csv)
+        """
+        try Data().write(to: files.share.deletingLastPathComponent().appendingPathComponent("private.csv"))
+        let outputs = GeneratedAttachments.files(in: text) { chats.taskFileURL($0, location: .linuxVM) }
+        #expect(outputs == [report.resolvingSymlinksInPath().standardizedFileURL])
+        #expect(GeneratedAttachments.files(in: text) { chats.taskFileURL($0, location: .cloud) }.isEmpty)
+        let local = GeneratedAttachments.files(in: "[report](\(report.absoluteString))") {
+            chats.taskFileURL($0, location: .thisMac)
+        }
+        #expect(local.map(\.path) == [report.path])
+        let saved = try GeneratedAttachments.download(try #require(outputs.first), to: files.share)
+        #expect(saved.lastPathComponent != report.lastPathComponent)
+        #expect(try Data(contentsOf: saved) == Data("result".utf8))
+    }
+
     @Test(arguments: [false, true])
     func nonAgentMentionsSendAndPreserveTheirText(addressesPeer: Bool) throws {
         let roomID = UUID()

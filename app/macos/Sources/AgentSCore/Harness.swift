@@ -183,6 +183,7 @@ public enum AgentInstructions {
         saved, verify it on the relevant page or window. Only report what you actually saw; never \
         guess what a page says. When done, \
         say briefly what you did and what you found. Files the user shares are in /mnt/sai.
+        Save files you generate for the user in /mnt/sai and link each in your final reply as [filename](/mnt/sai/filename), encoding spaces as %20.
 
         Never ask the user to type a password or username in the chat. If the task needs a fresh \
         sign-in, leave the form open on the visible desktop and tell the user: "Use Take over to \
