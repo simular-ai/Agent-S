@@ -9,6 +9,7 @@ from gui_agents.s3.core.engine import (
     LMMEngineOpenAI,
     LMMEngineOpenRouter,
     LMMEngineParasail,
+    LMMEngineTrustedRouter,
     LMMEnginevLLM,
     LMMEngineGemini,
 )
@@ -33,6 +34,8 @@ class LMMAgent:
                     self.engine = LMMEngineGemini(**engine_params)
                 elif engine_type == "open_router":
                     self.engine = LMMEngineOpenRouter(**engine_params)
+                elif engine_type == "trustedrouter":
+                    self.engine = LMMEngineTrustedRouter(**engine_params)
                 elif engine_type == "parasail":
                     self.engine = LMMEngineParasail(**engine_params)
                 elif engine_type == "ollama":
@@ -192,6 +195,7 @@ class LMMAgent:
                 LMMEngineGemini,
                 LMMEngineOpenRouter,
                 LMMEngineParasail,
+                LMMEngineTrustedRouter,
             ),
         ):
             # infer role from previous message

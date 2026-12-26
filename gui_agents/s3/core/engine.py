@@ -262,6 +262,57 @@ class LMMEngineOpenRouter(LMMEngine):
         )
 
 
+class LMMEngineTrustedRouter(LMMEngine):
+    def __init__(
+        self,
+        base_url=None,
+        api_key=None,
+        model=None,
+        rate_limit=-1,
+        temperature=None,
+        **kwargs,
+    ):
+        assert model is not None, "model must be provided"
+        self.model = model
+        self.base_url = base_url or "https://api.trustedrouter.com/v1"
+        self.api_key = api_key
+        self.request_interval = 0 if rate_limit == -1 else 60.0 / rate_limit
+        self.llm_client = None
+        self.temperature = temperature
+
+    @backoff.on_exception(
+        backoff.expo, (APIConnectionError, APIError, RateLimitError), max_time=60
+    )
+    def generate(self, messages, temperature=0.0, max_new_tokens=None, **kwargs):
+        api_key = self.api_key or os.getenv("TRUSTEDROUTER_API_KEY")
+        if not api_key:
+            raise ValueError(
+                "An API Key needs to be provided in either the api_key parameter or as an environment variable named TRUSTEDROUTER_API_KEY"
+            )
+        if not self.llm_client:
+            self.llm_client = OpenAI(
+                base_url=self.base_url,
+                api_key=api_key,
+                # Tells TrustedRouter which app the request comes from
+                default_headers={"X-Title": "Agent S"},
+            )
+        params = dict(
+            model=self.model,
+            messages=messages,
+            max_tokens=max_new_tokens if max_new_tokens else 4096,
+            **kwargs,
+        )
+        # Like OpenAI's reasoning models, current Claude models take no temperature
+        if self.temperature is not None:
+            params["temperature"] = self.temperature
+        elif accepts_temperature(self.model) and not self.model.startswith(
+            "anthropic/"
+        ):
+            params["temperature"] = temperature
+        response = self.llm_client.chat.completions.create(**params)
+        return response.choices[0].message.content
+
+
 class LMMEngineAzureOpenAI(LMMEngine):
     def __init__(
         self,

@@ -1,4 +1,4 @@
-We support the following APIs for MLLM inference: OpenAI, Anthropic, Gemini, Azure OpenAI, vLLM for local models, and Open Router. To use these APIs, you need to set the corresponding environment variables:
+We support the following APIs for MLLM inference: OpenAI, Anthropic, Gemini, Azure OpenAI, vLLM for local models, Open Router, and TrustedRouter. To use these APIs, you need to set the corresponding environment variables:
 
 1. OpenAI
 
@@ -40,6 +40,14 @@ Alternatively you can directly pass the API keys into the engine_params argument
 export OPENROUTER_API_KEY=<YOUR_API_KEY>
 export OPEN_ROUTER_ENDPOINT_URL="https://openrouter.ai/api/v1"
 ```
+
+7. TrustedRouter (Agent S3)
+
+```
+export TRUSTEDROUTER_API_KEY=<YOUR_API_KEY>
+```
+
+Pass `--provider trustedrouter` and a [model ID](https://trustedrouter.com/models?utm_source=agent-s) with its vendor prefix, such as `openai/gpt-6.1-sol`. [Create a key](https://trustedrouter.com/console/api-keys?utm_source=agent-s).
 
 ```python
 from gui_agents.s2_5.agents.agent_s import AgentS2_5
