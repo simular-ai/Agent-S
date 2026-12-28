@@ -1415,12 +1415,17 @@ final class AgentSession: ObservableObject, Identifiable {
         guard !claudeMacToolBusy else { return ("Wait for the previous Mac command to finish.", false, nil) }
         claudeMacToolBusy = true
         defer { if claudeMacTool === runner { claudeMacToolBusy = false } }
-        guard await requestMacCommandApproval(command),
-              await waitForMacControl(turn: requestedTurn),
+        let step = UUID().uuidString
+        let start = MacTiming.now
+        let approved = await requestMacCommandApproval(command)
+        MacTiming.record("approval", id: step, since: start, values: ["approved": approved ? 1 : 0])
+        let control = MacTiming.now
+        guard approved, await waitForMacControl(turn: requestedTurn),
               claudeMacTool === runner else {
             return ("The command was not approved.", false, nil)
         }
-        do { return try await runner.run(command) }
+        MacTiming.record("control", id: step, since: control)
+        do { return try await runner.run(command, step: step) }
         catch { return (error.localizedDescription, false, nil) }
     }
 

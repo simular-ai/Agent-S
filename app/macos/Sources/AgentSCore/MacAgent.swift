@@ -27,7 +27,7 @@ public enum MacAgent {
           \(shellTool)(command: "\(macToolPath) type 7 hello --enter")      type into element 7, then press Return
           \(shellTool)(command: "\(macToolPath) key cmd+l")                 press keys (cmd, ctrl, alt, shift, return, tab, escape…)
           \(shellTool)(command: "\(macToolPath) screenshot")                returns a screenshot
-        Refs come from the latest tree and change when the window changes: run tree again after \
+        Use click --changes REF or type --changes REF TEXT to request fresh changed controls. Use only returned refs or run tree again after \
         anything that changes the screen, before the next click. Use the same tool to run shell commands and work with files.
         If another agent used the screen, run tree or take a screenshot again before continuing.
 
@@ -100,7 +100,15 @@ if [ "$verb" != apps ]; then
   screen_dir="$HOME/.agent-s/desktop-tools"
   /bin/mkdir -p "$screen_dir" || exit 1
   exec 9>>"$screen_dir/.screen.lock" || exit 1
-  if ! /usr/bin/lockf -s -t 30 9; then
+  acquire_screen() {
+    if [ -n "${AGENT_S_LOCK_TIMING:-}" ]; then
+      local TIMEFORMAT='%3R' LC_NUMERIC=C
+      { time /usr/bin/lockf -s -t 30 9; } 2>"$AGENT_S_LOCK_TIMING"
+    else
+      /usr/bin/lockf -s -t 30 9
+    fi
+  }
+  if ! acquire_screen; then
     echo "The Mac screen is busy. Try again after the current screen action finishes." >&2
     exit 1
   fi
@@ -132,8 +140,7 @@ case "$verb" in
     app="$1"; shift
     [ -z "$app" ] && { echo "Usage: mac open <App> [url]" >&2; exit 2; }
     if [ -n "$1" ]; then open -a "$app" "$1"; else open -a "$app"; fi || exit 1
-    sleep 1
-    echo "Opened $app. Run mac tree to see its window."
+    echo "Requested $app. Verify its window with mac tree before acting. Retry if still launching."
     ;;
   screenshot)
     file="${TMPDIR:-/tmp}/agent-s-screen.png"
@@ -148,7 +155,11 @@ case "$verb" in
   *)
     # `simulang run` would take --flags as its own; hand them to the script as plain words.
     args=()
-    for a in "$@"; do case "$a" in --enter) args+=(+enter) ;; --all) args+=(+all) ;; *) args+=("$a") ;; esac; done
+    if [[ "$1" == click || "$1" == type ]] && [[ "$2" == --changes ]]; then
+      args+=("$1" +changes)
+      shift 2
+    fi
+    for a in "$@"; do case "$a" in --enter) args+=(+enter)  ;; --all) args+=(+all) ;; *) args+=("$a") ;; esac; done
     RUST_LOG=off simulang run "$here/mac-ui.mts" "${args[@]}" 2> >(grep -v -e OPENROUTER -e '^\[info\]' >&2)
     ;;
 esac
@@ -184,9 +195,7 @@ function accessibleName(node: AccessibilityNodeJs): string {
   return String(node.name || node.description || '').replace(/\s+/g, ' ').trim()
 }
 
-function print(all: boolean): string {
-  const t = tree()
-  const root: any = t.snapshot(true)
+function print(all: boolean, t = tree(), root: any = t.snapshot(true)): string {
   const lines: string[] = [`Window: ${t.windowTitle}`]
   const walk = (node: any, depth: number) => {
     const role = ariaRoleToString(node.role)
@@ -220,6 +229,27 @@ function print(all: boolean): string {
     return lines.slice(0, max).join('\n') + `\n… ${lines.length - max} more elements not shown. Act on what is shown, or narrow the window first.`
   }
   return lines.join('\n')
+}
+
+// Include only current refs. A removed control must never become a suggested target.
+async function changes(before: string, pid: number) {
+  try {
+    for (const delay of [0, 60, 140]) {
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay))
+      const current = tree()
+      if (current.windowId !== pid) break
+      const after = print(false, current)
+      if (before === after) continue
+      const old = new Set(before.split('\n'))
+      const rows = after.split('\n').filter(line => !old.has(line) && line.includes('[ref='))
+      console.log(after.split('\n')[0])
+      if (!rows.length) break
+      console.log('Changed controls (partial snapshot):')
+      console.log(rows.slice(0, 30).join('\n'))
+      return
+    }
+  } catch {} // Observation failure must never cause a successful action to be replayed.
+  console.log('No usable updated refs. Inspect mac tree before continuing.')
 }
 
 function ref(value: string | undefined): number {
@@ -392,16 +422,23 @@ switch (command) {
     console.log(print(args.includes('+all')))
     break
   case 'click': {
+    const observe = args[0] === '+changes'
+    if (observe) args.shift()
     const t = tree()
-    t.snapshot(true)
+    const root = t.snapshot(true)
+    const before = observe ? print(false, t, root) : ''
     const n = ref(args[0])
     try { t.activate(n) } catch { pointerClick(t, n) }
-    console.log(`Clicked ref ${n}. Run mac tree to see the result.`)
+    console.log(`Clicked ref ${n}.`)
+    if (observe) await changes(before, t.windowId)
     break
   }
   case 'type': {
+    const observe = args[0] === '+changes'
+    if (observe) args.shift()
     const t = tree()
-    t.snapshot(true)
+    const root = t.snapshot(true)
+    const before = observe ? print(false, t, root) : ''
     const n = ref(args[0])
     const enter = args.includes('+enter')
     const text = args.slice(1).filter((a) => a !== '+enter').join(' ')
@@ -411,7 +448,8 @@ switch (command) {
       new KeyboardController().text(text)
     }
     if (enter) press('return')
-    console.log(`Typed into ref ${n}${enter ? ' and pressed Return' : ''}. Run mac tree to see the result.`)
+    console.log(`Typed into ref ${n}${enter ? ' and pressed Return' : ''}.`)
+    if (observe) await changes(before, t.windowId)
     break
   }
   case 'key':
