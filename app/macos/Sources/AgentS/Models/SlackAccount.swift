@@ -248,7 +248,12 @@ final class SlackRuntime: ObservableObject {
     }
 
     func post(using connection: Connection, channel: String, text: String, thread: String?) async throws -> SlackMessage {
-        let sent = try await connection.client.post(channel: channel, text: text, threadTS: thread)
+        guard self.connection === connection, let token = SlackAccount.token.read() else {
+            throw SlackAPIError(code: "missing_token")
+        }
+        let sent = try await SlackMCP.send(token: token, channel: channel, text: text, thread: thread) {
+            self.destination(channelID: channel)?.0 === connection && SlackAccount.token.read() == token
+        }
         if let thread, self.connection === connection {
             // Slack has confirmed delivery. A cache write failure must not invite a resend.
             let reply = sent.asReply(to: thread, by: connection.identity.userID)
