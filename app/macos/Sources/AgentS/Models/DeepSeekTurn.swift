@@ -540,11 +540,15 @@ final class DeepSeekRuntime {
         turn.macCommandBusy = true
         defer { turn.macCommandBusy = false }
 
-        guard await approve(command) else {
+        let step = UUID().uuidString
+        let start = MacTiming.now
+        let approved = await approve(command)
+        MacTiming.record("approval", id: step, since: start, values: ["approved": approved ? 1 : 0])
+        guard approved else {
             throw DeepSeekFailure("The person denied this step. Ask them what they’d prefer.")
         }
         guard self.turn === turn, !stopping else { throw CancellationError() }
-        let result = try await turn.macCommand.run(command)
+        let result = try await turn.macCommand.run(command, step: step)
         guard self.turn === turn, !stopping else { throw CancellationError() }
         var content = [["type": "text", "text": result.text]]
         if let image = result.image {

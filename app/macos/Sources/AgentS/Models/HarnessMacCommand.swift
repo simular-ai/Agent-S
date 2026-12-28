@@ -7,9 +7,11 @@ final class HarnessMacCommand {
     private var process: Process?
     private var stopped = false
 
-    func run(_ command: String) async throws -> (text: String, success: Bool, image: Data?) {
+    func run(_ command: String, step: String = UUID().uuidString) async throws -> (text: String, success: Bool, image: Data?) {
         try checkRunning()
         guard process == nil else { throw HarnessMacCommandBusy() }
+        let execution = MacTiming.now
+        defer { MacTiming.record("tool_including_lock", id: step, since: execution) }
         let home = FileManager.default.homeDirectoryForCurrentUser
         let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("agent-s-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -21,6 +23,15 @@ final class HarnessMacCommand {
         process.arguments = ["-c", "export AGENT_S_MAC_COMMAND_PID=$$\n" + command]
         process.environment = ["HOME": home.path, "PATH": MacAccess.path, "TMPDIR": temporary.path,
                                "AGENT_S_TURN": screenOwner]
+        let lockFile = temporary.appendingPathComponent("lock-ms")
+        if MacTiming.path != nil { process.environment?["AGENT_S_LOCK_TIMING"] = lockFile.path }
+        defer {
+            if MacTiming.path != nil, let raw = try? String(contentsOf: lockFile, encoding: .utf8),
+               let seconds = Double(raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+               seconds.isFinite, (0...120).contains(seconds) {
+                MacTiming.record("screen_lock", id: step, since: MacTiming.now - seconds)
+            }
+        }
         process.currentDirectoryURL = home
         process.standardInput = FileHandle.nullDevice
         let pipe = Pipe()
