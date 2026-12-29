@@ -19,6 +19,15 @@ struct SlackMCPTests {
         #expect(args.count == 3)
     }
 
+    @Test func nestedMessageContext() throws {
+        let result = ["content": [["type": "text", "text": #"{"message_context":{"channel_id":"D","message_ts":"3.4"}}"#]]]
+        let sent = try SlackMCP.receipt(result, channel: "D", text: "test", thread: nil)
+        #expect(sent.ts == "3.4")
+        #expect(throws: SlackAPIError.self) {
+            try SlackMCP.receipt(result, channel: "C", text: "test", thread: nil)
+        }
+    }
+
     @Test func requiresReceipt() throws {
         let result = ["content": [["type": "text", "text": #"{"channel":"C","ts":"3.4"}"#]]]
         let sent = try SlackMCP.receipt(result, channel: "C", text: "test", thread: nil)
