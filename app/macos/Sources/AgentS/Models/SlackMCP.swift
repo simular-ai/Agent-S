@@ -49,9 +49,11 @@ enum SlackMCP {
             }
         }
         let message = payload?["message"] as? Object
+        let context = payload?["message_context"] as? Object
         let target = (payload?["channel"] ?? payload?["channel_id"]) as? String
         guard payload?["ok"] as? Bool != false, target == nil || target == channel,
-              let ts = (payload?["ts"] ?? payload?["message_ts"] ?? message?["ts"]) as? String,
+              context == nil || context?["channel_id"] as? String == channel,
+              let ts = (payload?["ts"] ?? payload?["message_ts"] ?? message?["ts"] ?? context?["message_ts"]) as? String,
               ts.range(of: #"^[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil else {
             throw SlackAPIError(code: "delivery_unknown_check_slack_before_retrying")
         }
