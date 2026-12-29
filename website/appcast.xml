@@ -6,6 +6,23 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Agent S</title>
         <item>
+            <title>0.3.23</title>
+            <pubDate>Mon, 28 Dec 2026 23:01:08 -0800</pubDate>
+            <sparkle:version>21</sparkle:version>
+            <sparkle:shortVersionString>0.3.23</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[### What's new
+
+- Download files from agent replies in individual and group chats.
+- This Mac can return updated controls after clicks and typing, and opens apps without a fixed delay.
+- Approved Slack messages now use Slack’s official MCP server. Inbox sync stays the same.
+
+[Windows downloads remain available in v0.3.21](https://github.com/simular-ai/Agent-S/releases/tag/v0.3.21).
+]]></description>
+            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.23/Agent-S-macOS-0.3.23-arm64.dmg" length="193186592" type="application/octet-stream" sparkle:edSignature="Hzuv7szJf71rwjKPbYTQXPUJ2Qong85S+6/KBre4zZ1Vi6pozn45FgQqNSVvH2TM7ULa2IkhLALxdV8Ps3fiDA=="/>
+        </item>
+        <item>
             <title>0.3.22</title>
             <pubDate>Thu, 24 Dec 2026 20:34:09 -1000</pubDate>
             <sparkle:version>20</sparkle:version>
@@ -223,6 +240,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: 5oqDVVGb5CwDNIzssnOuvich6xUErUlIAuCna3lMwFHcbOpzX1mOko7FvaDxHZqDerJU8dhXCoMG1YWiKDmTDg==
-length: 18304
+edSignature: Z+68X76BOMqvcB7ae/nFxI3V5YeBB2Wkog1BFyeBZTbXuoL2MuJA0ihbhD8G6lv108pfCznwYrPomJnGZ5lBCw==
+length: 19468
 -->
