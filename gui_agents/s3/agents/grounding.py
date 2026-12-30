@@ -253,7 +253,7 @@ class OSWorldACI(ACI):
         # Clean text by removing leading and trailing spaces and non-alphabetical characters, but keeping punctuation
         for i, word in enumerate(image_data["text"]):
             image_data["text"][i] = re.sub(
-                r"^[^a-zA-Z\s.,!?;:\-\+]+|[^a-zA-Z\s.,!?;:\-\+]+$", "", word
+                r"^[^a-zA-Z0-9\s.,!?;:\-\+]+|[^a-zA-Z0-9\s.,!?;:\-\+]+$", "", word
             )
 
         ocr_elements = []
