@@ -1,4 +1,6 @@
 import Foundation
+import AgentSCore
+import OSLog
 #if canImport(FoundationModels)
 import FoundationModels
 #endif
@@ -34,6 +36,52 @@ enum HandoffDraftService {
     }
 
     static func draft(instructions: String, prompt: String, using backend: Backend) async throws -> String {
+        guard ProcessInfo.processInfo.environment["AGENT_S_EXECUTION_ENGINE"] == "1" else {
+            return try await generate(instructions, prompt, backend).text
+        }
+        return try await executeDraft(prompt, using: backend) { input in
+            try await generate(instructions, input, backend)
+        }
+    }
+
+    static func executeDraft(_ prompt: String, using backend: Backend,
+                             infer: @escaping @Sendable (String) async throws -> Engine.Output) async throws -> String {
+        let kind: Engine.Kind
+        switch backend {
+        case .onDevice, .ollama: kind = .local
+        case .openRouter, .openAICompatible: kind = .hosted
+        }
+        let result = try await engine.execute(
+            input: prompt, workflow: "handoff-v1",
+            plan: { Engine.batch([.generate, .validate]) },
+            routes: { step, _ in
+                switch step {
+                case .generate:
+                    return [Engine.Route("selected", kind: kind) { state in
+                        try await infer(state.input)
+                    }]
+                case .validate:
+                    return [Engine.Route("check", kind: .deterministic) { state in
+                        Engine.Output(try checkedText(state.latest))
+                    }]
+                }
+            },
+            // The caller has already selected the only permitted, tool-free backend.
+            authorize: { step, id, _ in step == .generate ? id == "selected" : id == "check" },
+            verify: { _, _, output in !output.text.isEmpty },
+            complete: { steps, _ in steps == [.generate, .validate] },
+            trace: { event in
+                let metrics = "route=\(event.route) elapsed=\(event.elapsed) calls=\(event.modelCalls) tokens=\(event.tokens.map(String.init) ?? "unknown") verified=\(event.verified) replay=\(event.replay)"
+                Logger(subsystem: "AgentS", category: "ExecutionEngine").debug("\(metrics, privacy: .public)")
+            })
+        return result.latest
+    }
+
+    enum Step: Sendable { case generate, validate }
+    typealias Engine = ExecutionEngine<Step>
+    private static let engine = Engine()
+
+    private static func generate(_ instructions: String, _ prompt: String, _ backend: Backend) async throws -> Engine.Output {
         try Task.checkCancellation()
         switch backend {
         case .onDevice:
@@ -48,7 +96,7 @@ enum HandoffDraftService {
                     throw Failure.unavailable
                 }
                 try Task.checkCancellation()
-                return try checkedText(text)
+                return Engine.Output(try checkedText(text))
             }
             #endif
             throw Failure.unavailable
@@ -65,7 +113,16 @@ enum HandoffDraftService {
             try Task.checkCancellation()
             guard let response = response as? HTTPURLResponse, response.url == request.url,
                   (200..<300).contains(response.statusCode) else { throw Failure.unavailable }
-            return try responseText(data, using: backend)
+            guard let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw Failure.invalidResponse
+            }
+            let text = try responseText(body, using: backend)
+            var tokens = (body["usage"] as? [String: Any])?["total_tokens"] as? Int
+            if case .ollama = backend, let input = body["prompt_eval_count"] as? Int,
+               let output = body["eval_count"] as? Int, input >= 0, output >= 0, input <= Int.max - output {
+                tokens = input + output
+            }
+            return Engine.Output(text, tokens: tokens)
         }
     }
 
@@ -127,8 +184,14 @@ enum HandoffDraftService {
     }
 
     static func responseText(_ data: Data, using backend: Backend) throws -> String {
-        guard let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              body["error"] == nil else { throw Failure.invalidResponse }
+        guard let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw Failure.invalidResponse
+        }
+        return try responseText(body, using: backend)
+    }
+
+    private static func responseText(_ body: [String: Any], using backend: Backend) throws -> String {
+        guard body["error"] == nil else { throw Failure.invalidResponse }
         let message: [String: Any]
         switch backend {
         case .onDevice: throw Failure.invalidResponse
