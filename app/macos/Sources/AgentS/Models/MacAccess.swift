@@ -45,14 +45,21 @@ enum MacAccess {
         let fm = FileManager.default
         try fm.createDirectory(at: bin, withIntermediateDirectories: true)
         try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: bin.deletingLastPathComponent().path)
-        let files: [(String, String, Int)] = [
-            (macTool, MacAgent.macTool, 0o700),
-            (bin.appendingPathComponent("mac-ui.mts").path, MacAgent.macUIScript, 0o600),
-        ]
-        for (path, content, mode) in files {
-            try Data(content.utf8).write(to: URL(fileURLWithPath: path), options: .atomic)
-            try fm.setAttributes([.posixPermissions: mode], ofItemAtPath: path)
-        }
+        let quoted = "'" + contents.path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        let wrapper = MacAgent.macTool.replacingOccurrences(of: "__APP_CONTENTS__", with: quoted)
+        try Data(wrapper.utf8).write(to: URL(fileURLWithPath: macTool), options: .atomic)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: macTool)
+    }
+
+    private static var contents: URL { Bundle.main.bundleURL.appendingPathComponent("Contents") }
+
+    static var hasAutomationRuntime: Bool {
+        let fm = FileManager.default
+        let runtime = contents.appendingPathComponent("Resources/MacRuntime")
+        return fm.isExecutableFile(atPath: contents.appendingPathComponent("Helpers/node").path)
+            && ["mac-ui.mts", "node_modules/@simular-ai/simulang-js/wrapped.js",
+                "node_modules/@simular-ai/simulang-js-darwin-arm64/simulang-js.darwin-arm64.node"]
+                .allSatisfy { fm.isReadableFile(atPath: runtime.appendingPathComponent($0).path) }
     }
 
     /// Remove the files from older releases without following redirected directories or removing directories.
@@ -68,8 +75,8 @@ enum MacAccess {
         _ = unlinkat(tools, "approve-hook", 0)
     }
 
-    /// simulang, from npm (nvm, Homebrew's node or the system's).
-    static var simulang: URL? {
+    /// Preserve existing PATH discovery for user-installed command-line tools.
+    private static var simulang: URL? {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         var candidates = ["/opt/homebrew/bin/simulang", "/usr/local/bin/simulang"]
         let nvm = "\(home)/.nvm/versions/node"

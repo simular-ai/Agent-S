@@ -26,7 +26,7 @@ if ! echo "$NODE_SHA256  $archive" | shasum -a 256 -c - >/dev/null 2>&1; then
   mv "$archive.part" "$archive"
 fi
 
-stamp=$(cat "$0" DeepSeekRuntime/package.json DeepSeekRuntime/package-lock.json DeepSeekRuntime/packages.txt \
+stamp=$(cat "$0" MacRuntime/package.json MacRuntime/package-lock.json DeepSeekRuntime/package.json DeepSeekRuntime/package-lock.json DeepSeekRuntime/packages.txt \
   DeepSeekRuntime/tools/prune.py | shasum -a 256 | cut -c1-16)
 
 install() { # <folder>: the full, unpruned tree
@@ -37,6 +37,11 @@ install() { # <folder>: the full, unpruned tree
   (cd "$1" && HOME="$1/.npm-home" npm_config_cache="$CACHE/npm" "$1/node/bin/node" \
     "$1/node/lib/node_modules/npm/bin/npm-cli.js" ci --omit=dev --ignore-scripts --no-audit --no-fund --no-update-notifier --loglevel=error)
   rm -rf "$1/.npm-home"
+  # Use the same verified Node/npm distribution, with a separate lock and module tree.
+  mkdir -p "$1/MacRuntime"
+  cp MacRuntime/package*.json "$1/MacRuntime/"
+  (cd "$1/MacRuntime" && npm_config_cache="$CACHE/npm" "$1/node/bin/node" \
+    "$1/node/lib/node_modules/npm/bin/npm-cli.js" ci --ignore-scripts --no-bin-links --no-audit --no-fund)
   mv "$1/node/bin/node" "$1/bin/node"
   mv "$1/node/LICENSE" "$1/NODE-LICENSE"
   rm -rf "$1/node"

@@ -92,7 +92,9 @@ public enum MacAgent {
 #   mac key <keys...>                press keys, e.g. mac key cmd+l   mac key return
 #   mac gui_plan '<json>'            run a checked sequence in one window
 #   mac screenshot                   save a screenshot and print its path
-here="$(cd "$(dirname "$0")" && pwd)"
+contents=__APP_CONTENTS__
+unset NODE_OPTIONS NODE_PATH NAPI_RS_NATIVE_LIBRARY_PATH
+export NAPI_RS_ENFORCE_VERSION_CHECK=1
 verb="${1:-}"
 if [ "$verb" != apps ]; then
   # Keep the lock file in place, so every invocation waits on the same inode.
@@ -148,19 +150,19 @@ case "$verb" in
     ;;
   gui_plan)
     # Pass the JSON through unchanged. Leave screen ownership cleared after a plan.
-    AGENT_S_MAC_PLAN_PID="$$" RUST_LOG=off simulang run "$here/mac-ui.mts" "$@" \
+    AGENT_S_MAC_PLAN_PID="$$" RUST_LOG=off "$contents/Helpers/node" "$contents/Resources/MacRuntime/mac-ui.mts" "$@" \
       2> >(grep -v -e OPENROUTER -e '^\[info\]' >&2)
     exit $?
     ;;
   *)
-    # `simulang run` would take --flags as its own; hand them to the script as plain words.
+    # Preserve the script’s internal flag format.
     args=()
     if [[ "$1" == click || "$1" == type ]] && [[ "$2" == --changes ]]; then
       args+=("$1" +changes)
       shift 2
     fi
     for a in "$@"; do case "$a" in --enter) args+=(+enter)  ;; --all) args+=(+all) ;; *) args+=("$a") ;; esac; done
-    RUST_LOG=off simulang run "$here/mac-ui.mts" "${args[@]}" 2> >(grep -v -e OPENROUTER -e '^\[info\]' >&2)
+    RUST_LOG=off "$contents/Helpers/node" "$contents/Resources/MacRuntime/mac-ui.mts" "${args[@]}" 2> >(grep -v -e OPENROUTER -e '^\[info\]' >&2)
     ;;
 esac
 status=$?
@@ -168,298 +170,6 @@ if [ "$verb" != apps ] && [ "$status" -eq 0 ]; then
   printf '%s\n' "$owner" > "$owner_file" || exit 1
 fi
 exit "$status"
-"""#
-
-    /// The simulang script behind `mac tree`, `mac click`, `mac type` and `mac key`.
-    public static let macUIScript = #"""
-// The Mac's front window through its accessibility tree, run by `mac`.
-// Refs number the elements in tree order, so they stay valid until the window changes.
-import {
-  AccessibilityTree, Window, KeyboardController, MouseController, Button, Direction, Coordinate,
-  type AccessibilityNodeJs,
-  keyFromString, ariaRoleToString, enableAccessibilityForFrontmostApp,
-} from '@simular-ai/simulang-js'
-
-const [command = 'tree', ...args] = process.argv.slice(2)
-
-function tree(): AccessibilityTree {
-  try { enableAccessibilityForFrontmostApp() } catch {}
-  return AccessibilityTree.fromForeground()
-}
-
-// Roles a person would act on, even without a name.
-const actionable = new Set(['button', 'link', 'textbox', 'searchbox', 'combobox', 'checkbox', 'radio',
-  'switch', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'slider', 'spinbutton'])
-
-function accessibleName(node: AccessibilityNodeJs): string {
-  return String(node.name || node.description || '').replace(/\s+/g, ' ').trim()
-}
-
-function print(all: boolean, t = tree(), root: any = t.snapshot(true)): string {
-  const lines: string[] = [`Window: ${t.windowTitle}`]
-  const walk = (node: any, depth: number) => {
-    const role = ariaRoleToString(node.role)
-    const name = accessibleName(node).slice(0, 100)
-    const value = String(node.value || '').replace(/\s+/g, ' ').trim().slice(0, 60)
-    const show = all || name || value || actionable.has(role)
-    let next = depth
-    if (show && node.refId !== undefined) {
-      const parts = [`${'  '.repeat(Math.min(depth, 12))}- ${role}`]
-      if (name) parts.push(`"${name}"`)
-      if (value && value !== name) parts.push(`value="${value}"`)
-      if (node.isEnabled === false) parts.push('[disabled]')
-      parts.push(`[ref=${node.refId}]`)
-      lines.push(parts.join(' '))
-      next = depth + 1
-    }
-    for (const child of node.children || []) walk(child, next)
-  }
-  walk(root, 0)
-  if (lines.length === 1) {
-    lines.push('(The front app shows no window. Open one with mac open <App>, or click into it, then run mac tree again.)')
-  }
-  try {
-    const windows = Window.allForPid(t.windowId)
-    if (windows.length === 1 && windows[0].title.trim()) {
-      lines.splice(1, 0, `Plan window (PID ${t.windowId}): ${windows[0].title}`)
-    }
-  } catch {} // A plan window is optional for ordinary tree reads.
-  const max = 400
-  if (lines.length > max) {
-    return lines.slice(0, max).join('\n') + `\n… ${lines.length - max} more elements not shown. Act on what is shown, or narrow the window first.`
-  }
-  return lines.join('\n')
-}
-
-// Include only current refs. A removed control must never become a suggested target.
-async function changes(before: string, pid: number) {
-  try {
-    for (const delay of [0, 60, 140]) {
-      if (delay) await new Promise(resolve => setTimeout(resolve, delay))
-      const current = tree()
-      if (current.windowId !== pid) break
-      const after = print(false, current)
-      if (before === after) continue
-      const old = new Set(before.split('\n'))
-      const rows = after.split('\n').filter(line => !old.has(line) && line.includes('[ref='))
-      console.log(after.split('\n')[0])
-      if (!rows.length) break
-      console.log('Changed controls (partial snapshot):')
-      console.log(rows.slice(0, 30).join('\n'))
-      return
-    }
-  } catch {} // Observation failure must never cause a successful action to be replayed.
-  console.log('No usable updated refs. Inspect mac tree before continuing.')
-}
-
-function ref(value: string | undefined): number {
-  const n = Number(value)
-  if (!Number.isInteger(n) || n < 0) {
-    console.error(`Expected a ref number from mac tree, got "${value ?? ''}"`)
-    process.exit(2)
-  }
-  return n
-}
-
-function pointerClick(t: AccessibilityTree, n: number) {
-  const b: any = t.getBounds(n)
-  const x = b.x + b.width / 2, y = b.y + b.height / 2
-  const mouse = new MouseController()
-  mouse.moveMouse(Math.round(x), Math.round(y), Coordinate.Abs)
-  mouse.button(Button.Left, Direction.Click)
-}
-
-const names: Record<string, string> = { cmd: 'Meta', command: 'Meta', ctrl: 'Control', control: 'Control',
-  alt: 'Alt', opt: 'Alt', option: 'Alt', shift: 'Shift', return: 'Return', enter: 'Return', tab: 'Tab',
-  esc: 'Escape', escape: 'Escape', backspace: 'Backspace', delete: 'Delete', space: 'Space',
-  up: 'UpArrow', down: 'DownArrow', left: 'LeftArrow', right: 'RightArrow',
-  home: 'Home', end: 'End', pageup: 'PageUp', pagedown: 'PageDown' }
-
-function press(combo: string) {
-  const keyboard = new KeyboardController()
-  const parts = combo.split('+').filter(Boolean)
-  const main = parts.pop() ?? ''
-  const mods = parts.map((p) => keyFromString(names[p.toLowerCase()] ?? p))
-  for (const m of mods) keyboard.key(m, Direction.Press)
-  try {
-    if (main.length === 1) keyboard.keyUnicode(main.toLowerCase(), Direction.Click)
-    else keyboard.key(keyFromString(names[main.toLowerCase()] ?? main), Direction.Click)
-  } finally {
-    for (const m of mods.reverse()) keyboard.key(m, Direction.Release)
-  }
-}
-
-type Selector = { role: string, name: string, value?: string }
-type Step = { action: 'click', target: Selector, expect: Selector }
-  | { action: 'fill', target: Selector, text: string }
-type Plan = { pid: number, window: string, steps: Step[] }
-
-function fields(value: unknown, required: string[], optional: string[] = []): value is Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
-  const keys = Object.keys(value)
-  return required.every(key => keys.includes(key)) && keys.every(key => required.includes(key) || optional.includes(key))
-}
-
-function selector(value: unknown, allowsValue = false): value is Selector {
-  return fields(value, ['role', 'name'], allowsValue ? ['value'] : [])
-    && typeof value.role === 'string' && /^[a-z][a-z0-9]*$/.test(value.role)
-    && typeof value.name === 'string' && value.name.trim().length > 0
-    && (value.value === undefined || typeof value.value === 'string')
-}
-
-function parsePlan(): Plan {
-  const usage = 'Expected one JSON plan with a positive pid, a window title, and 1–8 click or fill steps.'
-  if (args.length !== 1 || args[0].length > 16_384) throw new Error(usage)
-  let plan: unknown
-  try { plan = JSON.parse(args[0]) } catch { throw new Error(usage) }
-  if (!fields(plan, ['pid', 'window', 'steps']) || typeof plan.pid !== 'number'
-    || !Number.isSafeInteger(plan.pid) || plan.pid <= 0
-    || typeof plan.window !== 'string' || !plan.window.trim()
-    || !Array.isArray(plan.steps) || plan.steps.length < 1 || plan.steps.length > 8) throw new Error(usage)
-  for (const [index, step] of plan.steps.entries()) {
-    if (fields(step, ['action', 'target', 'expect']) && step.action === 'click'
-      && selector(step.target) && selector(step.expect, true) && actionable.has(step.target.role)) continue
-    if (fields(step, ['action', 'target', 'text']) && step.action === 'fill'
-      && selector(step.target) && ['textbox', 'searchbox', 'combobox'].includes(step.target.role)
-      && typeof step.text === 'string') continue
-    throw new Error(`Invalid action, target, or expectation in step ${index + 1}.`)
-  }
-  return plan as Plan
-}
-
-function matchingNodes(root: AccessibilityNodeJs, selector: Selector): AccessibilityNodeJs[] {
-  const matches: AccessibilityNodeJs[] = []
-  const pending = [root]
-  while (pending.length && matches.length < 2) {
-    const node = pending.pop()!
-    if (ariaRoleToString(node.role) === selector.role && accessibleName(node) === selector.name) matches.push(node)
-    for (const child of node.children || []) pending.push(child)
-  }
-  return matches
-}
-
-function observed(root: AccessibilityNodeJs, expected: Selector): boolean {
-  const matches = matchingNodes(root, expected)
-  if (matches.length > 1) throw new Error('The expected control matches more than one element.')
-  return matches.length === 1 && (expected.value === undefined || matches[0].value === expected.value)
-}
-
-function checkPlanWindow(plan: Plan) {
-  const front = AccessibilityTree.fromForeground()
-  if (front.windowId !== plan.pid) throw new Error('The front app does not match the plan.')
-  const windows = Window.allForPid(plan.pid)
-  if (windows.length !== 1 || windows[0].title !== plan.window) {
-    throw new Error('The front app must have one visible window with the title in the plan.')
-  }
-  for (const parent of [process.env.AGENT_S_MAC_COMMAND_PID, process.env.AGENT_S_MAC_PLAN_PID]) {
-    if (parent) {
-      try { process.kill(Number(parent), 0) } catch { throw new Error('The Mac command was cancelled.') }
-    }
-  }
-  return windows[0]
-}
-
-function planSnapshot(plan: Plan) {
-  const scoped = AccessibilityTree.fromWindow(checkPlanWindow(plan))
-  const root = scoped.snapshot(true)
-  checkPlanWindow(plan)
-  return { scoped, root }
-}
-
-async function runPlan(plan: Plan) {
-  try { enableAccessibilityForFrontmostApp() } catch {}
-  let verified = 0
-  for (const [index, step] of plan.steps.entries()) {
-    let attempted = false
-    try {
-      const { scoped, root } = planSnapshot(plan)
-      const matches = matchingNodes(root, step.target)
-      const target = matches[0]
-      if (matches.length !== 1 || target.isEnabled !== true || target.refId === undefined) {
-        throw new Error('The target must identify one enabled accessibility control.')
-      }
-      const expected = step.action === 'fill' ? { ...step.target, value: step.text } : step.expect
-      const alreadyObserved = observed(root, expected)
-      if (step.action === 'click' && alreadyObserved) {
-        throw new Error('The expected result is already present before the click.')
-      }
-      if (!alreadyObserved) {
-        checkPlanWindow(plan)
-        attempted = true
-        if (step.action === 'click') scoped.activate(target.refId)
-        else scoped.setValue(target.refId, step.text)
-
-        const deadline = performance.now() + 1500
-        while (!observed(planSnapshot(plan).root, expected)) {
-          if (performance.now() >= deadline) throw new Error('The expected result did not appear.')
-          await new Promise(resolve => setTimeout(resolve, 100))
-        }
-      }
-      verified++
-      console.log(`Step ${index + 1} verified.`)
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : 'Accessibility operation failed.'
-      const state = attempted ? 'This action may have taken effect.' : 'This action was not run.'
-      console.error(`Stopped at step ${index + 1}: ${detail} ${state} ${verified} of ${plan.steps.length} steps verified. Inspect the current UI before continuing.`)
-      process.exitCode = 1
-      return
-    }
-  }
-  console.log(`Verified all ${verified} plan steps.`)
-}
-
-switch (command) {
-  case 'gui_plan': {
-    let plan: Plan
-    try { plan = parsePlan() } catch (error) {
-      console.error(error instanceof Error ? error.message : 'Invalid GUI plan.')
-      process.exit(2)
-    }
-    await runPlan(plan)
-    break
-  }
-  case 'tree':
-    console.log(print(args.includes('+all')))
-    break
-  case 'click': {
-    const observe = args[0] === '+changes'
-    if (observe) args.shift()
-    const t = tree()
-    const root = t.snapshot(true)
-    const before = observe ? print(false, t, root) : ''
-    const n = ref(args[0])
-    try { t.activate(n) } catch { pointerClick(t, n) }
-    console.log(`Clicked ref ${n}.`)
-    if (observe) await changes(before, t.windowId)
-    break
-  }
-  case 'type': {
-    const observe = args[0] === '+changes'
-    if (observe) args.shift()
-    const t = tree()
-    const root = t.snapshot(true)
-    const before = observe ? print(false, t, root) : ''
-    const n = ref(args[0])
-    const enter = args.includes('+enter')
-    const text = args.slice(1).filter((a) => a !== '+enter').join(' ')
-    try { t.setValue(n, text) } catch {
-      pointerClick(t, n)
-      press('cmd+a')
-      new KeyboardController().text(text)
-    }
-    if (enter) press('return')
-    console.log(`Typed into ref ${n}${enter ? ' and pressed Return' : ''}.`)
-    if (observe) await changes(before, t.windowId)
-    break
-  }
-  case 'key':
-    for (const combo of args) press(combo)
-    console.log(`Pressed ${args.join(' ')}.`)
-    break
-  default:
-    console.error(`Unknown command "${command}". Use: mac apps | mac open <App> [url] | mac tree | mac click <ref> | mac type <ref> <text> [--enter] | mac key <keys> | mac screenshot | mac gui_plan '<json>'`)
-    process.exit(2)
-}
 """#
 }
 

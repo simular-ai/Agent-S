@@ -2042,7 +2042,7 @@ struct MacAccessRows: View {
                 }
             }
             if showsHarnessSetup {
-                row("simulang", detail: "npm install -g @simular-ai/simulang", ok: MacAccess.simulang != nil) { EmptyView() }
+                row("Mac automation", detail: "Included with Agent S", ok: MacAccess.hasAutomationRuntime) { EmptyView() }
                 if model.harness == .claudeCode {
                     row("Claude Code", detail: "claude.com/claude-code", ok: BoxAccount.claude != nil) { EmptyView() }
                 }

@@ -4,6 +4,8 @@ Run from app/macos with an optional baseline git revision. No real UI or model.
 """
 import os
 from pathlib import Path
+import shlex
+import shutil
 import statistics
 import subprocess
 import sys
@@ -37,9 +39,19 @@ def executable(path, script):
 
 def measure(folder, code, updated):
     wrapper = folder / "mac"
-    wrapper.write_text(extract(code, "macTool"))
-    ui = extract(code, "macUIScript").split("from '@simular-ai/simulang-js'")[1]
-    (folder / "mac-ui.mts").write_text(mock + ui)
+    tool = extract(code, "macTool")
+    if "__APP_CONTENTS__" in tool:
+        tool = tool.replace("__APP_CONTENTS__", shlex.quote(str(folder)))
+        (folder / "Helpers").mkdir()
+        (folder / "Helpers/node").symlink_to(shutil.which("node"))
+        target = folder / "Resources/MacRuntime/mac-ui.mts"
+        target.parent.mkdir(parents=True)
+        script = Path("MacRuntime/mac-ui.mts").read_text()
+    else:
+        target = folder / "mac-ui.mts"
+        script = extract(code, "macUIScript")
+    wrapper.write_text(tool)
+    target.write_text(mock + script.split("from '@simular-ai/simulang-js'")[1])
     executable(folder / "open", "exit 0")
     executable(folder / "simulang", 'shift; exec node "$@"')
     timing = folder / "timing"
