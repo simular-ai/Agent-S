@@ -156,4 +156,5 @@ codesign --force --sign "${IDENTITY:--}" --options runtime "$@" \
   --entitlements "$APP_ENTITLEMENTS" "$APP"
 codesign --verify --deep --strict --verbose=1 "$APP"
 "$APP/Contents/Helpers/node" "$MAC_RUNTIME/mac-ui.mts" check-runtime
+"$APP/Contents/Helpers/node" scripts/test-mac-runtime.mjs "$MAC_RUNTIME"
 echo "Built $APP"

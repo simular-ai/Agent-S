@@ -1,16 +1,21 @@
 // The Mac's front window through its accessibility tree, run by `mac`.
 // Refs number the elements in tree order, so they stay valid until the window changes.
 import {
-  AccessibilityTree, Window, KeyboardController, MouseController, Button, Direction, Coordinate,
+  AccessibilityTree, Instance, Machine, Button, Direction, Coordinate,
   type AccessibilityNodeJs,
-  keyFromString, ariaRoleToString, enableAccessibilityForFrontmostApp,
+  keyFromString, ariaRoleToString,
 } from '@simular-ai/simulang-js'
 
 const [command = 'tree', ...args] = process.argv.slice(2)
 
-function tree(): AccessibilityTree {
-  try { enableAccessibilityForFrontmostApp() } catch {}
-  return AccessibilityTree.fromForeground()
+const machine = Machine.local()
+
+function tree() {
+  const app = machine.foregroundApp()
+  try { app.enableAccessibility() } catch {}
+  const pid = app.pid
+  if (pid == null) throw new Error('The foreground app has no process ID.')
+  return { app, pid, t: AccessibilityTree.fromInstance(app) }
 }
 
 // Roles a person would act on, even without a name.
@@ -21,7 +26,8 @@ function accessibleName(node: AccessibilityNodeJs): string {
   return String(node.name || node.description || '').replace(/\s+/g, ' ').trim()
 }
 
-function print(all: boolean, t = tree(), root: any = t.snapshot(true)): string {
+function print(all: boolean, context = tree(), root: any = context.t.snapshot(true)): string {
+  const { t, app, pid } = context
   const lines: string[] = [`Window: ${t.windowTitle}`]
   const walk = (node: any, depth: number) => {
     const role = ariaRoleToString(node.role)
@@ -45,9 +51,9 @@ function print(all: boolean, t = tree(), root: any = t.snapshot(true)): string {
     lines.push('(The front app shows no window. Open one with mac open <App>, or click into it, then run mac tree again.)')
   }
   try {
-    const windows = Window.allForPid(t.windowId)
+    const windows = app.windows()
     if (windows.length === 1 && windows[0].title.trim()) {
-      lines.splice(1, 0, `Plan window (PID ${t.windowId}): ${windows[0].title}`)
+      lines.splice(1, 0, `Plan window (PID ${pid}): ${windows[0].title}`)
     }
   } catch {} // A plan window is optional for ordinary tree reads.
   const max = 400
@@ -63,7 +69,7 @@ async function changes(before: string, pid: number) {
     for (const delay of [0, 60, 140]) {
       if (delay) await new Promise(resolve => setTimeout(resolve, delay))
       const current = tree()
-      if (current.windowId !== pid) break
+      if (current.pid !== pid) break
       const after = print(false, current)
       if (before === after) continue
       const old = new Set(before.split('\n'))
@@ -88,11 +94,11 @@ function ref(value: string | undefined): number {
 }
 
 function pointerClick(t: AccessibilityTree, n: number) {
-  const b: any = t.getBounds(n)
-  const x = b.x + b.width / 2, y = b.y + b.height / 2
-  const mouse = new MouseController()
-  mouse.moveMouse(Math.round(x), Math.round(y), Coordinate.Abs)
-  mouse.button(Button.Left, Direction.Click)
+  const b = t.getBounds(n)
+  const x = (b.left + b.right) / 2, y = (b.top + b.bottom) / 2
+  if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error("Invalid accessibility bounds.")
+  machine.moveMouse(Math.round(x), Math.round(y), Coordinate.Abs)
+  machine.mouseButton(Button.Left, Direction.Click)
 }
 
 const names: Record<string, string> = { cmd: 'Meta', command: 'Meta', ctrl: 'Control', control: 'Control',
@@ -102,16 +108,15 @@ const names: Record<string, string> = { cmd: 'Meta', command: 'Meta', ctrl: 'Con
   home: 'Home', end: 'End', pageup: 'PageUp', pagedown: 'PageDown' }
 
 function press(combo: string) {
-  const keyboard = new KeyboardController()
   const parts = combo.split('+').filter(Boolean)
   const main = parts.pop() ?? ''
   const mods = parts.map((p) => keyFromString(names[p.toLowerCase()] ?? p))
-  for (const m of mods) keyboard.key(m, Direction.Press)
+  for (const m of mods) machine.key(m, Direction.Press)
   try {
-    if (main.length === 1) keyboard.keyUnicode(main.toLowerCase(), Direction.Click)
-    else keyboard.key(keyFromString(names[main.toLowerCase()] ?? main), Direction.Click)
+    if (main.length === 1) machine.keyUnicode(main.toLowerCase(), Direction.Click)
+    else machine.key(keyFromString(names[main.toLowerCase()] ?? main), Direction.Click)
   } finally {
-    for (const m of mods.reverse()) keyboard.key(m, Direction.Release)
+    for (const m of mods.reverse()) machine.key(m, Direction.Release)
   }
 }
 
@@ -171,9 +176,9 @@ function observed(root: AccessibilityNodeJs, expected: Selector): boolean {
 }
 
 function checkPlanWindow(plan: Plan) {
-  const front = AccessibilityTree.fromForeground()
-  if (front.windowId !== plan.pid) throw new Error('The front app does not match the plan.')
-  const windows = Window.allForPid(plan.pid)
+  const front = machine.foregroundApp()
+  if (front.pid !== plan.pid) throw new Error('The front app does not match the plan.')
+  const windows = front.windows()
   if (windows.length !== 1 || windows[0].title !== plan.window) {
     throw new Error('The front app must have one visible window with the title in the plan.')
   }
@@ -193,7 +198,7 @@ function planSnapshot(plan: Plan) {
 }
 
 async function runPlan(plan: Plan) {
-  try { enableAccessibilityForFrontmostApp() } catch {}
+  try { machine.foregroundApp().enableAccessibility() } catch {}
   let verified = 0
   for (const [index, step] of plan.steps.entries()) {
     let attempted = false
@@ -237,11 +242,11 @@ async function runPlan(plan: Plan) {
 switch (command) {
   case 'check-runtime':
     for (const method of [
-      AccessibilityTree.fromForeground, AccessibilityTree.fromWindow, Window.allForPid,
-      KeyboardController.prototype.key,
-      KeyboardController.prototype.keyUnicode, KeyboardController.prototype.text,
-      MouseController.prototype.moveMouse, MouseController.prototype.button,
-      keyFromString, ariaRoleToString, enableAccessibilityForFrontmostApp,
+      AccessibilityTree.fromInstance, AccessibilityTree.fromWindow, machine.foregroundApp,
+      Instance.prototype.windows, Instance.prototype.enableAccessibility,
+      machine.key, machine.keyUnicode, machine.typeText, machine.moveMouse, machine.mouseButton,
+      machine.screenshot, machine.scroll,
+      keyFromString, ariaRoleToString,
     ]) {
       if (typeof method !== 'function') throw new Error('Incompatible Simulang API')
     }
@@ -262,32 +267,34 @@ switch (command) {
   case 'click': {
     const observe = args[0] === '+changes'
     if (observe) args.shift()
-    const t = tree()
+    const context = tree()
+    const { t, pid } = context
     const root = t.snapshot(true)
-    const before = observe ? print(false, t, root) : ''
+    const before = observe ? print(false, context, root) : ''
     const n = ref(args[0])
     try { t.activate(n) } catch { pointerClick(t, n) }
     console.log(`Clicked ref ${n}.`)
-    if (observe) await changes(before, t.windowId)
+    if (observe) await changes(before, pid)
     break
   }
   case 'type': {
     const observe = args[0] === '+changes'
     if (observe) args.shift()
-    const t = tree()
+    const context = tree()
+    const { t, pid } = context
     const root = t.snapshot(true)
-    const before = observe ? print(false, t, root) : ''
+    const before = observe ? print(false, context, root) : ''
     const n = ref(args[0])
     const enter = args.includes('+enter')
     const text = args.slice(1).filter((a) => a !== '+enter').join(' ')
     try { t.setValue(n, text) } catch {
       pointerClick(t, n)
       press('cmd+a')
-      new KeyboardController().text(text)
+      machine.typeText(text)
     }
     if (enter) press('return')
     console.log(`Typed into ref ${n}${enter ? ' and pressed Return' : ''}.`)
-    if (observe) await changes(before, t.windowId)
+    if (observe) await changes(before, pid)
     break
   }
   case 'key':

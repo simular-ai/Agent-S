@@ -18,6 +18,7 @@ original = subprocess.check_output(["git", "show", base + ":app/macos/" + str(so
 mock = """
 let value = 'initial'
 const ariaRoleToString = role => role
+const Machine = {local: () => ({foregroundApp: () => ({pid: 11, windows: () => []})})}
 const Window = {allForPid: () => []}
 const AccessibilityTree = {fromForeground: () => ({
   windowId: 11, windowTitle: 'Fixture',
@@ -25,6 +26,7 @@ const AccessibilityTree = {fromForeground: () => ({
   activate: () => value = 'clicked',
   setValue: (_, text) => value = text
 })}
+AccessibilityTree.fromInstance = AccessibilityTree.fromForeground
 """
 
 
@@ -84,4 +86,5 @@ def measure(folder, code, updated):
 
 with tempfile.TemporaryDirectory() as directory:
     measure(Path(directory), original, False)
+with tempfile.TemporaryDirectory() as directory:
     measure(Path(directory), source.read_text(), True)

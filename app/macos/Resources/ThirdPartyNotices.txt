@@ -548,6 +548,6 @@ SOFTWARE.
 
 ========================================================================
 
-Simulang JS 10.1.0 and its macOS arm64 native binding
+Simulang JS 19.0.0 and its macOS arm64 native binding
 The MIT license is bundled at
 Contents/Resources/MacRuntime/node_modules/@simular-ai/simulang-js/LICENSE.
