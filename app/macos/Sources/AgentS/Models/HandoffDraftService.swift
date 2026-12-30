@@ -5,6 +5,15 @@ import OSLog
 import FoundationModels
 #endif
 
+enum ExecutionEnginePreference {
+    static let key = "executionEngineEnabled"
+    static let launchDefault = ProcessInfo.processInfo.environment["AGENT_S_EXECUTION_ENGINE"] == "1"
+
+    static func isEnabled(in defaults: UserDefaults = .standard, fallback: Bool = launchDefault) -> Bool {
+        defaults.object(forKey: key) as? Bool ?? fallback
+    }
+}
+
 /// Generates handoff text without opening an agent session or supplying tools.
 enum HandoffDraftService {
     enum Backend: Sendable {
@@ -36,7 +45,7 @@ enum HandoffDraftService {
     }
 
     static func draft(instructions: String, prompt: String, using backend: Backend) async throws -> String {
-        guard ProcessInfo.processInfo.environment["AGENT_S_EXECUTION_ENGINE"] == "1" else {
+        guard ExecutionEnginePreference.isEnabled() else {
             return try await generate(instructions, prompt, backend).text
         }
         return try await executeDraft(prompt, using: backend) { input in
