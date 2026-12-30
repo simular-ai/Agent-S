@@ -158,7 +158,7 @@ sandbox and choose **Sign in** above the composer.
 ### This Mac
 
 1. Install the CLI you chose for the agent. [Claude Code setup](https://code.claude.com/docs/en/setup) · [Codex CLI setup](https://learn.chatgpt.com/docs/cli). Agent S includes [DeepSeek Harness](#deepseek-harness).
-2. Install simulang with `npm install -g @simular-ai/simulang`.
+2. Agent S includes Node.js and Simulang for Mac automation. No global npm installation is required.
 3. In **Settings → Mac Permissions**, allow **Accessibility**. Enable **Screen Recording**
    if you want the agent to take screenshots. These permissions apply to Agent S and are
    shared across its agents. Screen Recording may require reopening the app.

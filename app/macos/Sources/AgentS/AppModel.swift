@@ -1828,7 +1828,7 @@ final class AppModel: ObservableObject {
                     return error.localizedDescription
                 }
             }
-            if MacAccess.simulang == nil { return "Install simulang first: npm install -g @simular-ai/simulang" }
+            if !MacAccess.hasAutomationRuntime { return "Mac automation files are missing. Reinstall Agent S." }
             if !macAccessibility { return "Allow Accessibility in Settings to use this Mac" }
             return nil
         }
