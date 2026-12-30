@@ -5,6 +5,8 @@ import AgentSCore
 struct SetupView: View {
     @EnvironmentObject private var model: AppModel
 
+    @AppStorage(ExecutionEnginePreference.key) private var engineEnabled = ExecutionEnginePreference.launchDefault
+
     let showGitHubActionItems: () -> Void
 
     var body: some View {
@@ -53,6 +55,12 @@ struct SetupView: View {
                     Text("Restart the sandbox to apply this change.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+            }
+
+            Section("Experimental") {
+                Toggle("Execution Engine", isOn: $engineEnabled)
+                Text("Reuse the steps for drafting handoff messages until you quit the app. Each draft still makes a fresh model request. Regular chats are unaffected.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
 
             MCPSettings()

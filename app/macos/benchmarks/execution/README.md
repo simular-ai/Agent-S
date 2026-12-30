@@ -1,7 +1,9 @@
 # Checked execution experiment
 
-Launch the macOS app with `AGENT_S_EXECUTION_ENGINE=1` to run handoff drafting through
-the engine. Unset it and relaunch to roll back and discard process-local plans.
+Use Settings → Experimental → Execution Engine to enable or disable the engine
+for the next handoff draft. The choice persists across launches. Before a choice
+is saved, the default is off unless launched with `AGENT_S_EXECUTION_ENGINE=1`.
+Quitting discards process-local plans.
 The caller selects one tool-free backend. Every draft still makes a fresh request.
 The debug log category ExecutionEngine reports timing, attempted calls, available token
 counts, verification and replay status. No prompts or outputs are logged by the engine.
