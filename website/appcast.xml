@@ -6,6 +6,21 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Agent S</title>
         <item>
+            <title>0.3.24</title>
+            <pubDate>Wed, 30 Dec 2026 22:09:13 -0800</pubDate>
+            <sparkle:version>22</sparkle:version>
+            <sparkle:shortVersionString>0.3.24</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[### What's new
+
+- Group chats reuse transcript rows and combine automatic scroll updates to reduce stalls in long conversations.
+- Mac automation now includes Simulang 19, so you can use it without a separate global installation.
+- Try the Execution Engine in Settings → Experimental. It reuses execution plans for handoff drafts during the current session. Each draft still makes a fresh model request. This option is off by default.
+]]></description>
+            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.24/Agent-S-macOS-0.3.24-arm64.dmg" length="199816610" type="application/octet-stream" sparkle:edSignature="W01xtXeP994f3VJ+q/bElvVS5izioLq2rRA5hUJuoTzxx9MEWw4A6nFPHuODITX9dTz1mDez2byYOiTMT5YNBQ=="/>
+        </item>
+        <item>
             <title>0.3.23</title>
             <pubDate>Mon, 28 Dec 2026 23:01:08 -0800</pubDate>
             <sparkle:version>21</sparkle:version>
@@ -240,6 +255,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: Z+68X76BOMqvcB7ae/nFxI3V5YeBB2Wkog1BFyeBZTbXuoL2MuJA0ihbhD8G6lv108pfCznwYrPomJnGZ5lBCw==
-length: 19468
+edSignature: lLWLuKhP1XE9yRq030UDqkuddfo1kXb4mfFdPknmKKAdDKBUawvItE7e8vCVSXdf3R5HBV18PWI+5cpJFHXrAw==
+length: 20682
 -->
