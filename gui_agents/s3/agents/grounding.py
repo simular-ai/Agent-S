@@ -1,3 +1,4 @@
+import hashlib
 import re
 from collections import defaultdict
 from io import BytesIO
@@ -246,7 +247,17 @@ class OSWorldACI(ACI):
         return [int(numericals[0]), int(numericals[1])]
 
     # Calls pytesseract to generate word level bounding boxes for text grounding
-    def get_ocr_elements(self, b64_image_data: str) -> Tuple[str, List]:
+    def get_ocr_elements(self, b64_image_data: bytes) -> Tuple[str, List]:
+        # Both endpoints of a highlight need the same OCR, but separate model calls.
+        if not isinstance(b64_image_data, bytes):
+            b64_image_data = BytesIO(b64_image_data).getvalue()
+        digest = hashlib.sha256(b64_image_data).digest()
+        cached = getattr(self, "_last_ocr", None)
+        if cached is not None and cached[0] == digest:
+            _, table, elements = cached
+            return table, [word.copy() for word in elements]
+
+        self._last_ocr = None
         image = Image.open(BytesIO(b64_image_data))
         image_data = pytesseract.image_to_data(image, output_type=Output.DICT)
 
@@ -280,6 +291,8 @@ class OSWorldACI(ACI):
                 )
                 ocr_id += 1
 
+        if ocr_elements:
+            self._last_ocr = digest, ocr_table, [word.copy() for word in ocr_elements]
         return ocr_table, ocr_elements
 
     # Given the state and worker's text phrase, generate the coords of the first/last word in the phrase
@@ -331,6 +344,8 @@ class OSWorldACI(ACI):
 
     def set_task_instruction(self, task_instruction: str):
         """Set the current task instruction for the code agent."""
+        if task_instruction != getattr(self, "current_task_instruction", None):
+            self._last_ocr = None
         self.current_task_instruction = task_instruction
 
     # Resize from grounding model dim into OSWorld dim (1920 * 1080)
