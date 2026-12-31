@@ -37,6 +37,9 @@ struct AgentMemoryView: View {
 struct MemoryDocumentEditor: View {
     let memory: AgentMemory
     let scope: AgentMemoryScope
+    var mentionFormatting: ChatMentionFormatting? = nil
+    @State private var original: String?
+    @State private var draft = ""
     let commit: (String, Bool) throws -> Void
     @State private var failure: String?
     @State private var preview: AgentMemory.Snapshot?
@@ -44,22 +47,24 @@ struct MemoryDocumentEditor: View {
     var body: some View {
         let versions = memory.versions(scope)
         let text = memory.document(scope)
-        TextEditor(text: Binding(get: { memory.document(scope) }, set: { save($0) }))
-            .font(.body).padding(6).frame(minHeight: 260)
-            .background(.background, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
-            .accessibilityLabel("Memory document")
+        let editing = original != nil
+        let conflict = editing && original != text
         HStack {
-            if let current = versions.first {
-                Text(current.automatic ? "Agent updated" : "Saved")
-                Text(current.date.formatted(date: .abbreviated, time: .shortened))
+            if editing {
+                Button("Cancel") { original = nil; failure = nil; draft = "" }
+                Button("Done") {
+                    if draft == text { original = nil }
+                    else { save(draft) }
+                }.disabled(conflict || draft.utf8.count > AgentMemory.documentLimit)
+            } else {
+                Button("Edit") { original = text; draft = text; failure = nil }
             }
             Spacer()
             Menu("History") {
                 ForEach(versions.dropFirst()) { version in
                     Button(version.date.formatted(date: .abbreviated, time: .standard)) { preview = version }
                 }
-            }.fixedSize().disabled(versions.count < 2)
+            }.fixedSize().disabled(editing || versions.count < 2)
         }.font(.caption).foregroundStyle(.secondary)
         .sheet(item: $preview) { version in
             VStack(alignment: .leading, spacing: 14) {
@@ -73,8 +78,31 @@ struct MemoryDocumentEditor: View {
                 }
             }.padding().frame(width: 440, height: 360)
         }
-        if text.utf8.count > AgentMemory.documentLimit {
-            Text("Shorten to \(AgentMemory.documentLimit) UTF-8 bytes to enable automatic updates.")
+        if editing {
+            TextEditor(text: $draft)
+                .font(.body).padding(6).frame(minHeight: 260)
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
+                .accessibilityLabel("Memory document")
+            if conflict {
+                Text("Memory changed while you were editing. Copy your edits, then cancel to see the latest version.")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+        } else if text.isEmpty {
+            Text("No memory yet.").foregroundStyle(.secondary)
+        } else {
+            ScrollView {
+                ChatMarkdown(markdown: text, mentionFormatting: mentionFormatting)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(minHeight: 160, maxHeight: 360)
+        }
+        if let current = versions.first {
+            HStack {
+                Text(current.automatic ? "Agent updated" : "Saved")
+                Text(current.date.formatted(date: .abbreviated, time: .shortened))
+            }.font(.caption).foregroundStyle(.secondary)
+        }
+        if (editing ? draft : text).utf8.count > AgentMemory.documentLimit {
+            Text("Shorten to \(AgentMemory.documentLimit) UTF-8 bytes to save.")
                 .font(.caption).foregroundStyle(.orange)
         }
         if let failure { Text(failure).font(.caption).foregroundStyle(.red) }
@@ -87,6 +115,8 @@ struct MemoryDocumentEditor: View {
         }
         do {
             try commit(text, restoring)
+            original = nil
+            draft = ""
             failure = nil
         } catch { failure = error.localizedDescription }
     }

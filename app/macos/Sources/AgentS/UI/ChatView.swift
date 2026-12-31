@@ -5,6 +5,7 @@ import AgentSCore
 /// The conversation: messages, replies, and expandable runs of tool steps.
 /// The pill on top switches the model; the Computer button opens the screen beside the chat.
 struct ChatView: View {
+    @State private var resizingTranscript = false
     @EnvironmentObject private var taskChats: TaskChats
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var agent: AgentSession
@@ -254,9 +255,12 @@ struct ChatView: View {
                                             createTask: { newTask = message }, openTask: openTask)
                                     }
                                 }
-                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
-                                    guard row.id == rows.last?.id, followsLatest else { return }
-                                    scrollToLatest(proxy, target: target)
+                                .background {
+                                    if row.id == rows.last?.id && !resizingTranscript {
+                                        Color.clear.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
+                                            if followsLatest { scrollToLatest(proxy, target: target) }
+                                        }
+                                    }
                                 }
                                 .id(TranscriptAnchor.row(row.id))
                         }
@@ -270,6 +274,7 @@ struct ChatView: View {
                         }
                     }
                     .padding(.horizontal, 24).padding(.vertical, 16)
+                    .transcriptWidth(resizing: $resizingTranscript)
                     .frame(maxWidth: 820, alignment: .leading)
                     .frame(maxWidth: .infinity)
                 }
@@ -278,10 +283,13 @@ struct ChatView: View {
                         followsLatest = document.bounds.maxY - scrollView.contentView.bounds.maxY <= Self.nearBottom
                     }
                 })
+                .onChange(of: resizingTranscript) {
+                    if !resizingTranscript && followsLatest { scrollToLatest(proxy, target: target) }
+                }
                 .onGeometryChange(for: CGSize?.self) { geometry in
                     geometry.bounds(of: NamedCoordinateSpace.scrollView(axis: .vertical))?.size
                 } action: { size in
-                    if let size, size.height > 0 { trackViewport(size, proxy: proxy, target: target) }
+                    if !resizingTranscript, let size, size.height > 0 { trackViewport(size, proxy: proxy, target: target) }
                 }
             }
             .overlay(alignment: .bottom) {
@@ -1806,6 +1814,7 @@ struct ChatRow: View {
                 handoffAttribution
                 ChatReplyContent(text: item.text, messageID: item.id, isEmailDraftEditable: isEmailDraftEditable,
                                  preparesMarkdownInBackground: preparesMarkdownInBackground)
+                    .equatable()
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 4)

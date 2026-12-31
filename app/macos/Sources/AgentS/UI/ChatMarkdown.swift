@@ -16,7 +16,12 @@ struct ChatMentionFormatting: Equatable, Sendable {
     }
 }
 
-struct ChatMarkdown: View {
+struct ChatMarkdown: View, Equatable {
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.markdown == rhs.markdown && lhs.mentionFormatting == rhs.mentionFormatting
+            && lhs.latestBlockOnly == rhs.latestBlockOnly && lhs.preparesInBackground == rhs.preparesInBackground
+    }
+
     let markdown: String
     var mentionFormatting: ChatMentionFormatting? = nil
     var latestBlockOnly = false
@@ -350,7 +355,7 @@ struct ChatMarkdown: View {
                 return CGSize(width: width, height: cached.height)
             }
             let size = measurement.sizeThatFits(ProposedViewSize(width: width, height: nil))
-            if content.heights.count == 4 { content.heights.removeFirst() }
+            if content.heights.count >= 24 { content.heights.removeFirst() }
             content.heights.append((width, size.height))
             return size
         }
