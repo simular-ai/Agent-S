@@ -9,7 +9,7 @@ from pytesseract import Output
 
 from gui_agents.s3.memory.procedural_memory import PROCEDURAL_MEMORY
 from gui_agents.s3.core.mllm import LMMAgent
-from gui_agents.s3.utils.common_utils import call_llm_safe
+from gui_agents.s3.utils.common_utils import call_llm_safe, split_thinking_response
 from gui_agents.s3.agents.code_agent import CodeAgent
 import logging
 
@@ -288,6 +288,8 @@ class OSWorldACI(ACI):
     ) -> List[int]:
 
         ocr_table, ocr_elements = self.get_ocr_elements(obs["screenshot"])
+        if not ocr_elements:
+            raise ValueError("No OCR words available for text selection")
 
         alignment_prompt = ""
         if alignment == "start":
@@ -307,11 +309,21 @@ class OSWorldACI(ACI):
         # Obtain the target element
         response = call_llm_safe(self.text_span_agent)
         print("TEXT SPAN AGENT RESPONSE:", response)
-        numericals = re.findall(r"\d+", response)
-        if len(numericals) > 0:
-            text_id = int(numericals[-1])
-        else:
-            text_id = 0
+        # The prompt allows reasoning before the final word ID. Require an
+        # answer on its own line or in a final sentence, not any trailing number.
+        answer, _ = split_thinking_response(response)
+        final = re.split(r"\n|(?<=[.!?])\s+", answer)[-1].strip()
+        match = re.fullmatch(
+            r"(?:(?:the )?(?:(?:word )?id|(?:final )?answer)\b\s*(?:is\b|[:=])?\s*)?"
+            r"[*`]*(\d+)[*`]*\.?",
+            final,
+            re.IGNORECASE,
+        )
+        if not match:
+            raise ValueError("Missing or invalid OCR word ID")
+        text_id = int(match.group(1))
+        if text_id >= len(ocr_elements):
+            raise ValueError("OCR word ID out of range")
         elem = ocr_elements[text_id]
 
         # Compute the element coordinates

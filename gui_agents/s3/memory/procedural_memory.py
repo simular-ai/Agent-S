@@ -150,7 +150,7 @@ class PROCEDURAL_MEMORY:
 
     To be successful, it is very important to follow all these rules:
     1. First, think step by step and generate your reasoning about which word id to click on.
-    2. Then, output the unique word id. Remember, the word id is the 1st number in each row of the text table.
+    2. On the final line, output only the word id (the first number in the matching row). If no word matches, output NO_MATCH on that line.
     3. If there are multiple occurrences of the same word, use the surrounding context in the phrase to choose the correct one. Pay very close attention to punctuation and capitalization.
 
     """)

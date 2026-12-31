@@ -135,6 +135,70 @@ def test_worker_waits_after_three_rejected_actions(worker):
     assert rejected not in info["plan"]
 
 
+@pytest.fixture
+def highlight_worker(worker):
+    worker.generator_agent.get_response.return_value = (
+        '```python\nagent.highlight_text_span("First", "Last")\n```'
+    )
+    worker.grounding_agent.text_span_agent = Mock()
+    worker.grounding_agent.get_ocr_elements = Mock(
+        return_value=(
+            "Word id\tText\n0\tFirst\n1\tLast\n",
+            [
+                dict(left=10, top=20, width=20, height=10),
+                dict(left=40, top=20, width=30, height=10),
+            ],
+        )
+    )
+    return worker
+
+
+def test_highlight_stops_at_invalid_start_id(highlight_worker):
+    model = highlight_worker.grounding_agent.text_span_agent
+    model.get_response.side_effect = ["No match", "1"]
+    _, actions = highlight_worker.generate_next_action("Highlight", {"screenshot": b""})
+    model.get_response.assert_called_once()
+    assert actions == ["import time; time.sleep(1.333)"]
+
+
+@pytest.mark.parametrize(
+    "answer", ["", "NO_MATCH", "No match in row 1", "0 1", "-1", "0.1", "2"]
+)
+def test_highlight_waits_for_invalid_end_id(highlight_worker, answer):
+    model = highlight_worker.grounding_agent.text_span_agent
+    model.get_response.side_effect = ["0", answer]
+    _, actions = highlight_worker.generate_next_action("Highlight", {"screenshot": b""})
+    assert model.get_response.call_count == 2
+    assert actions == ["import time; time.sleep(1.333)"]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "1",
+        "Word ID: 1",
+        "The word ID is 1.",
+        "I ruled out 0.\n**1**",
+        "<answer>1</answer>",
+    ],
+)
+def test_highlight_accepts_zero_and_final_id(highlight_worker, answer):
+    model = highlight_worker.grounding_agent.text_span_agent
+    model.get_response.side_effect = ["0", answer]
+    _, actions = highlight_worker.generate_next_action("Highlight", {"screenshot": b""})
+    assert "moveTo(10, 25)" in actions[0]
+    assert "dragTo(70, 25," in actions[0]
+
+
+def test_highlight_skips_model_when_ocr_finds_no_words(highlight_worker):
+    agent = highlight_worker.grounding_agent
+    agent.get_ocr_elements.return_value = ("Word id\tText\n", [])
+    agent.text_span_agent.get_response.return_value = "0"
+    _, actions = highlight_worker.generate_next_action("Highlight", {"screenshot": b""})
+    assert actions == ["import time; time.sleep(1.333)"]
+    agent.text_span_agent.get_response.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "value",
     [str(10**400), '"1e400"', '"nan"'],
