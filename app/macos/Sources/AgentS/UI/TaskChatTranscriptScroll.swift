@@ -8,20 +8,9 @@ struct TaskChatTranscriptScroll<Content: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var followsLatest = true
     @State private var showsJumpToLatest = false
-    @State private var layout = Layout()
 
     private static var nearBottom: CGFloat { 40 }
     private enum Anchor { case bottom }
-
-    private struct Layout: Equatable {
-        var contentHeight: CGFloat = 0
-        var viewportHeight: CGFloat = 0
-    }
-
-    private struct Update: Equatable {
-        let sendRevision: Int
-        let layout: Layout
-    }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -31,15 +20,11 @@ struct TaskChatTranscriptScroll<Content: View>: View {
                     // Keep the scroll target outside the lazy rows, including newly inserted replies.
                     Color.clear.frame(height: 1).id(Anchor.bottom).accessibilityHidden(true)
                 }
-                .background(TranscriptScrollObserver { scrollView in
+                .background(TranscriptScrollObserver(followLatest: { followsLatest && canFollow }) { scrollView in
                     if let document = scrollView.documentView {
                         followsLatest = document.bounds.maxY - scrollView.contentView.bounds.maxY <= Self.nearBottom
                     }
                 })
-                .onGeometryChange(for: Layout.self) { geometry in
-                    let viewport = geometry.bounds(of: .scrollView(axis: .vertical))
-                    return Layout(contentHeight: geometry.size.height, viewportHeight: viewport?.height ?? 0)
-                } action: { layout = $0 }
                 .onGeometryChange(for: Bool.self) { geometry in
                     let space = NamedCoordinateSpace.scrollView(axis: .vertical)
                     let frame = geometry.frame(in: space)
@@ -50,10 +35,11 @@ struct TaskChatTranscriptScroll<Content: View>: View {
                 } action: { showsJumpToLatest = $0 }
             }
             .onChange(of: sendRevision) { followsLatest = true }
-            .task(id: Update(sendRevision: sendRevision, layout: layout)) {
+            .task(id: sendRevision) {
+                // Only explicit sends need an identity lookup. Layout changes follow via the clip view.
+                guard sendRevision > 0 else { return }
                 await Task.yield()
-                guard !Task.isCancelled, followsLatest, canFollow,
-                      layout.viewportHeight > 0, layout.contentHeight > layout.viewportHeight else { return }
+                guard !Task.isCancelled, followsLatest, canFollow else { return }
                 proxy.scrollTo(Anchor.bottom, anchor: .bottom)
             }
             .overlay(alignment: .bottom) {
