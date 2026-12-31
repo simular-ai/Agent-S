@@ -169,6 +169,29 @@ sandbox and choose **Sign in** above the composer.
    **Approve for this task** approves the remaining actions in the current turn.
    You can stop a turn from either window.
 
+#### If `mac tree` reports a missing `KeyboardController` export
+
+Simulang CLI 6.0.0 can install `@simular-ai/simulang-js` 19.0.0, which lacks the
+keyboard and mouse controllers used by `mac-ui.mts`. Check which library the script
+loads. For development builds, replace `.agent-s` with `.agent-s-dev` in both steps.
+
+```sh
+simulang which "$HOME/.agent-s/bin/mac-ui.mts"
+```
+
+If it reports `19.0.0` with `source: bundled`, install a compatible version next to
+the script as a temporary workaround. This leaves the global CLI unchanged.
+
+```sh
+npm install --prefix "$HOME/.agent-s/bin" --no-save --ignore-scripts @simular-ai/simulang-js@10.1.0
+simulang which "$HOME/.agent-s/bin/mac-ui.mts"
+```
+
+Look for `10.1.0` and `source: script-local`, then retry the action in Agent S.
+Unlike library version 6.0.0, 10.1.0 also provides `AccessibilityTree.fromWindow`
+for `mac gui_plan`. Agent S rewrites `mac-ui.mts` on each turn, so edits to that
+file won't persist.
+
 ### Sai computer
 
 Create a **Private Cloud Computer → Sai computer** agent. Add your Sai API key in **Settings → Accounts**
