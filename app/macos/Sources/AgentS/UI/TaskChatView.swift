@@ -1,4 +1,5 @@
 import AppKit
+import OSLog
 import SwiftUI
 import UniformTypeIdentifiers
 import AgentSCore
@@ -127,7 +128,7 @@ struct TaskChatView: View {
 
     @FocusState private var composerFocused: Bool
 
-    fileprivate enum ScrollAnchor: Hashable {
+    enum ScrollAnchor: Hashable {
         case message(UUID)
         case activity(UUID)
         case approval(String)
@@ -139,7 +140,7 @@ struct TaskChatView: View {
         let requestedWork: String
     }
 
-    private enum TranscriptRow: Identifiable {
+    enum TranscriptRow: Identifiable {
         case message(TaskChatMessage)
         case activity(TaskChatRun)
 
@@ -306,16 +307,59 @@ struct TaskChatView: View {
             .contentShape(Capsule())
     }
 
+    // One snapshot per open view. Array equality has a shared-storage fast path for
+    // unchanged rooms, while edits with the same message ID still invalidate the index.
+    @State private var transcriptCache = TranscriptCache()
+
+    @MainActor final class TranscriptCache {
+        struct Snapshot {
+            let messagesByID: [UUID: TaskChatMessage]
+            let rows: [TranscriptRow]
+            let editableEmailDraftID: ScrollAnchor?
+        }
+
+        private static let logger = Logger(subsystem: "AgentS", category: "GroupTranscript")
+        private var previous: [TaskChatMessage] = []
+        private var previousRuns: [TaskChatRun] = []
+        private var cached: Snapshot?
+        private(set) var builds = 0
+
+        func snapshot(_ messages: [TaskChatMessage], runs: [TaskChatRun]) -> Snapshot {
+            if let cached, messages == previous, runs.elementsEqual(previousRuns, by: {
+                $0.session === $1.session && $0.startedAt == $1.startedAt &&
+                $0.originalUserMessageID == $1.originalUserMessageID && $0.member == $1.member &&
+                $0.cloneNumber == $1.cloneNumber && $0.transcriptOrder == $1.transcriptOrder
+            }) { return cached }
+
+            let start = ContinuousClock.now
+            defer {
+                let elapsed = start.duration(to: .now)
+                if elapsed >= .milliseconds(100) {
+                    Self.logger.warning("Slow transcript rebuild: \(messages.count) messages in \(elapsed.description)")
+                }
+            }
+            let index = Dictionary(messages.lazy.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let rows = (messages.map(TranscriptRow.message) + runs.map(TranscriptRow.activity))
+                .sorted { $0.order < $1.order }
+            let editable = rows.last { row in
+                guard case let .message(message) = row, message.agentAuthorID != nil,
+                      message.wasStopped != true else { return false }
+                return ChatEmailDraft(reply: message.text) != nil
+            }?.id
+            let result = Snapshot(messagesByID: index, rows: rows, editableEmailDraftID: editable)
+            previous = messages
+            previousRuns = runs
+            cached = result
+            builds += 1
+            return result
+        }
+    }
+
     private func transcript(_ room: TaskChatRoom) -> some View {
-        let messagesByID = Dictionary(room.messages.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let activeRuns = taskChats.activeRuns(for: room.id)
-        let rows = (room.messages.map(TranscriptRow.message) + activeRuns.map(TranscriptRow.activity))
-            .sorted { $0.order < $1.order }
-        let editableEmailDraftID = rows.last { row in
-            guard case let .message(message) = row, message.agentAuthorID != nil,
-                  message.wasStopped != true else { return false }
-            return ChatEmailDraft(reply: message.text) != nil
-        }?.id
+        let snapshot = transcriptCache.snapshot(room.messages, runs: taskChats.activeRuns(for: room.id))
+        let messagesByID = snapshot.messagesByID
+        let rows = snapshot.rows
+        let editableEmailDraftID = snapshot.editableEmailDraftID
         let busyOffers = taskChats.busyOffers(in: room.id, agents: model.agents)
         let steeringStatuses = taskChats.steeringStatuses(in: room.id)
         let queue = taskChats.replyQueue(in: room.id, excluding: Set(busyOffers.map(\.id)))
@@ -345,46 +389,47 @@ struct TaskChatView: View {
                     .frame(maxWidth: .infinity)
                 }
                 ForEach(rows) { row in
-                    switch row {
-                    case let .message(message):
-                        let request = message.author == .user ? message
-                            : message.requestMessageID.flatMap { messagesByID[$0] }
-                        let example = request.flatMap(TaskChatResponder.assignmentExample)
-                        let quote = TaskChatReply.quotedMessageID(for: message).flatMap { messagesByID[$0] }
-                        TaskChatMessageRow(message: message, mentionFormatting: room.mentionFormatting,
-                                           quote: quote,
-                                           revealOriginal: revealOriginal,
-                                           attachmentURL: { taskChats.savedAttachment(for: message, at: $0, in: room.id) },
-                                           generatedURL: { taskChats.taskFileURL($0, from: message, in: room) },
-                                           taskActions: ChatTaskMessageMenu(index: room.taskIndex ?? GroupChatTaskIndex(), message: message,
-                                               moveToTask: { taskChats.moveToTask($0, message: $1, in: room.id) },
-                                               createTask: { newTask = message }, openTask: openTask),
-                                           reply: {
-                                               replyTargets[room.id] = message.id
-                                               composerFocused = true
-                                           },
-                                           rememberAssignment: example == nil || room.members.count < 2 ? nil : {
-                                               if let request {
-                                                   editing = .assignmentCorrection(room.id, request.id)
-                                               }
-                                           },
-                                           isEmailDraftEditable: row.id == editableEmailDraftID)
-                            .id(row.id)
-                    case let .activity(active):
-                        TaskChatLiveRun(name: active.displayName, session: active.session,
-                                        mentionFormatting: room.mentionFormatting,
-                                        quote: messagesByID[active.originalUserMessageID],
-                                        revealOriginal: revealOriginal,
-                                        stop: { taskChats.stopRun(active.session) },
-                                        revealApproval: {
-                                            pauseFollowing()
-                                            proxy.scrollTo(ScrollAnchor.approval($0), anchor: .top)
-                                        },
-                                        revealActivity: {
-                                            pauseFollowing()
-                                            proxy.scrollTo(row.id, anchor: .top)
-                                        })
-                            .id(row.id)
+                    // A constant child count lets LazyVStack resolve IDs without building every row.
+                    VStack(alignment: .leading, spacing: 0) {
+                        switch row {
+                        case let .message(message):
+                            let request = message.author == .user ? message
+                                : message.requestMessageID.flatMap { messagesByID[$0] }
+                            let example = request.flatMap(TaskChatResponder.assignmentExample)
+                            let quote = TaskChatReply.quotedMessageID(for: message).flatMap { messagesByID[$0] }
+                            TaskChatMessageRow(message: message, mentionFormatting: room.mentionFormatting,
+                                               quote: quote,
+                                               revealOriginal: revealOriginal,
+                                               attachmentURL: { taskChats.savedAttachment(for: message, at: $0, in: room.id) },
+                                               generatedURL: { taskChats.taskFileURL($0, from: message, in: room) },
+                                               taskActions: ChatTaskMessageMenu(index: room.taskIndex ?? GroupChatTaskIndex(), message: message,
+                                                   moveToTask: { taskChats.moveToTask($0, message: $1, in: room.id) },
+                                                   createTask: { newTask = message }, openTask: openTask),
+                                               reply: {
+                                                   replyTargets[room.id] = message.id
+                                                   composerFocused = true
+                                               },
+                                               rememberAssignment: example == nil || room.members.count < 2 ? nil : {
+                                                   if let request {
+                                                       editing = .assignmentCorrection(room.id, request.id)
+                                                   }
+                                               },
+                                               isEmailDraftEditable: row.id == editableEmailDraftID)
+                        case let .activity(active):
+                            TaskChatLiveRun(name: active.displayName, session: active.session,
+                                            mentionFormatting: room.mentionFormatting,
+                                            quote: messagesByID[active.originalUserMessageID],
+                                            revealOriginal: revealOriginal,
+                                            stop: { taskChats.stopRun(active.session) },
+                                            revealApproval: {
+                                                pauseFollowing()
+                                                proxy.scrollTo(ScrollAnchor.approval($0), anchor: .top)
+                                            },
+                                            revealActivity: {
+                                                pauseFollowing()
+                                                proxy.scrollTo(row.id, anchor: .top)
+                                            })
+                        }
                     }
                 }
                 if showsQueue {

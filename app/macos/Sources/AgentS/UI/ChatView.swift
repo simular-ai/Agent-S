@@ -1627,13 +1627,25 @@ private struct ChatAttachmentChip: View {
 
 /// Listens to user scrolling in the transcript, separately from programmatic layout changes.
 struct TranscriptScrollObserver: NSViewRepresentable {
+    var followLatest: (() -> Bool)? = nil
     let onScroll: (NSScrollView) -> Void
 
     func makeNSView(context: Context) -> ObserverView { ObserverView() }
-    func updateNSView(_ view: ObserverView, context: Context) { view.onScroll = onScroll }
+    func updateNSView(_ view: ObserverView, context: Context) {
+        view.onScroll = onScroll
+        view.followLatest = followLatest
+    }
 
     final class ObserverView: NSView {
         var onScroll: ((NSScrollView) -> Void)?
+        var followLatest: (() -> Bool)?
+        private var followPending = false
+        private struct Heights: Equatable {
+            let viewport: CGFloat
+            let document: CGFloat
+        }
+        private var lastSize: Heights?
+        private var clampPending = false
         /// Whether a gesture owns the offset right now. Set at the gesture's start notification,
         /// which arrives before its first bounds change.
         private(set) var isTrackingLiveScroll = false
@@ -1666,6 +1678,8 @@ struct TranscriptScrollObserver: NSViewRepresentable {
                 center.addObserver(self, selector: #selector(layoutChanged(_:)),
                                    name: NSWindow.didResizeNotification, object: window)
             }
+            lastSize = nil
+            scheduleFollow(scrollView)
             Self.clamp(scrollView)
         }
 
@@ -1689,13 +1703,48 @@ struct TranscriptScrollObserver: NSViewRepresentable {
             if let scrollView = notification.object as? NSScrollView { Self.clamp(scrollView) }
         }
 
+        // Ignore offset-only notifications, including our own correction. Sample the latest
+        // dimensions once per burst so streaming cannot enqueue a scroll per layout pass.
+        private func scheduleFollow(_ scrollView: NSScrollView) {
+            guard followLatest != nil, !followPending, let document = scrollView.documentView else { return }
+            let size = Heights(viewport: scrollView.contentView.bounds.height, document: document.bounds.height)
+            guard size != lastSize else { return }
+            lastSize = size
+            guard followLatest?() == true else { return }
+            followPending = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(32)) { [weak self] in
+                guard let self else { return }
+                self.followPending = false
+                guard !self.isTrackingLiveScroll, self.followLatest?() == true,
+                      let scroll = self.enclosingScrollView, let document = scroll.documentView else { return }
+                let clip = scroll.contentView
+                self.lastSize = Heights(viewport: clip.bounds.height, document: document.bounds.height)
+                guard let y = Self.followOriginY(clip.bounds.origin.y, documentHeight: document.bounds.height,
+                                                 viewportHeight: clip.bounds.height) else { return }
+                clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: y))
+                scroll.reflectScrolledClipView(clip)
+            }
+        }
+
+        nonisolated static func followOriginY(_ origin: CGFloat, documentHeight: CGFloat,
+                                              viewportHeight: CGFloat) -> CGFloat? {
+            let bottom = documentHeight - viewportHeight
+            guard viewportHeight > 0, bottom > 0, bottom - origin > 0.5 else { return nil }
+            return bottom
+        }
+
         @objc private func layoutChanged(_ notification: Notification) {
             // A gesture owns the offset, including the rubber band past the end.
             guard !isTrackingLiveScroll else { return }
+            if let scroll = enclosingScrollView { scheduleFollow(scroll) }
             // A bounds change can arrive in the middle of SwiftUI applying layout, followed by the
             // real one. Correct after the pass has settled, and only if the user hasn't taken over.
+            guard !clampPending else { return }
+            clampPending = true
             DispatchQueue.main.async { [weak self] in
-                guard let self, !self.isTrackingLiveScroll, let scrollView = self.enclosingScrollView else { return }
+                guard let self else { return }
+                self.clampPending = false
+                guard !self.isTrackingLiveScroll, let scrollView = self.enclosingScrollView else { return }
                 Self.clamp(scrollView)
             }
         }
