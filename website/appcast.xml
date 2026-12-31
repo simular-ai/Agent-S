@@ -1,11 +1,13 @@
-<?xml version="1.0" standalone="yes"?><!-- sparkle-sign-warning:
+<?xml version="1.0" standalone="yes"?>
+<!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+-->
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
     <channel>
         <title>Agent S</title>
         <item>
             <title>0.3.24</title>
-            <pubDate>Wed, 30 Dec 2026 22:07:58 -0800</pubDate>
+            <pubDate>Wed, 30 Dec 2026 22:09:13 -0800</pubDate>
             <sparkle:version>22</sparkle:version>
             <sparkle:shortVersionString>0.3.24</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
@@ -16,10 +18,243 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
 - Mac automation now includes Simulang 19, so you can use it without a separate global installation.
 - Try the Execution Engine in Settings → Experimental. It reuses execution plans for handoff drafts during the current session. Each draft still makes a fresh model request. This option is off by default.
 ]]></description>
-            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.24/Agent-S-macOS-0.3.24-arm64.dmg" length="199816610" type="application/octet-stream" sparkle:edSignature="W01xtXeP994f3VJ+q/bElvVS5izioLq2rRA5hUJuoTzxx9MEWw4A6nFPHuODITX9dTz1mDez2byYOiTMT5YNBQ=="></enclosure>
+            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.24/Agent-S-macOS-0.3.24-arm64.dmg" length="199816610" type="application/octet-stream" sparkle:edSignature="W01xtXeP994f3VJ+q/bElvVS5izioLq2rRA5hUJuoTzxx9MEWw4A6nFPHuODITX9dTz1mDez2byYOiTMT5YNBQ=="/>
+        </item>
+        <item>
+            <title>0.3.23</title>
+            <pubDate>Mon, 28 Dec 2026 23:01:08 -0800</pubDate>
+            <sparkle:version>21</sparkle:version>
+            <sparkle:shortVersionString>0.3.23</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[### What's new
+
+- Download files from agent replies in individual and group chats.
+- This Mac can return updated controls after clicks and typing, and opens apps without a fixed delay.
+- Approved Slack messages now use Slack’s official MCP server. Inbox sync stays the same.
+
+[Windows downloads remain available in v0.3.21](https://github.com/simular-ai/Agent-S/releases/tag/v0.3.21).
+]]></description>
+            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.23/Agent-S-macOS-0.3.23-arm64.dmg" length="193186592" type="application/octet-stream" sparkle:edSignature="Hzuv7szJf71rwjKPbYTQXPUJ2Qong85S+6/KBre4zZ1Vi6pozn45FgQqNSVvH2TM7ULa2IkhLALxdV8Ps3fiDA=="/>
+        </item>
+        <item>
+            <title>0.3.22</title>
+            <pubDate>Thu, 24 Dec 2026 20:34:09 -1000</pubDate>
+            <sparkle:version>20</sparkle:version>
+            <sparkle:shortVersionString>0.3.22</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[## macOS
+
+- Configure MCP servers for individual agents and edit agent memory in Markdown.
+- Manage connectors in Settings → Connectors. The chat Context panel and group header menu have been removed. Rename or delete groups from the sidebar.
+- See why a group reply is waiting and browse sandbox files in the group computer panel. Failed or empty replies can be handed to another member.
+- Scroll wide Markdown tables independently in chat.
+
+[Windows downloads remain available in v0.3.21](https://github.com/simular-ai/Agent-S/releases/tag/v0.3.21).
+]]></description>
+            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.22/Agent-S-macOS-0.3.22-arm64.dmg" length="191952781" type="application/octet-stream" sparkle:edSignature="7k3lg0fpa140laRGfWoSH3lKECGd5Jhs34NhSGZo5JQydXZfCkkngFaEZB+0iVudU0V0KY0Ip0slSuwF9n2pBQ=="/>
+        </item>
+        <item>
+            <title>0.3.21</title>
+            <pubDate>Thu, 17 Dec 2026 20:58:11 -0800</pubDate>
+            <sparkle:version>19</sparkle:version>
+            <sparkle:shortVersionString>0.3.21</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[## macOS
+
+- Browse the models reported by Codex and Claude Code in the chat model menu and Agent Settings. Search by name or model ID, see the default and sign-in status, and set thinking levels for models that support them.
+- Choose Linux Sandbox or macOS Sandbox when setting up agents. macOS Sandbox setup shows download progress on supported Apple silicon Macs.
+- Connect OpenRouter in the browser or add a key manually. DeepSeek Harness also supports Cerebras (ZDR).
+- Agents can run short sequences of clicks and text entry with a check after each step. Group replies and streaming chat keep the app responsive while it saves activity.
+
+## Windows
+
+- Enable Auto approve for group chats and choose whether an agent brings its memory when joining another group.
+- Group chat assigns tasks using agent names, fit, and current load.
+- Connect GitHub from the sidebar and create a token for an organization from the connection flow.
+]]></description>
+            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.21/Agent-S-macOS-0.3.21-arm64.dmg" length="191903279" type="application/octet-stream" sparkle:edSignature="YWtydVU6l4pZvBcshNs6+2SGcjlsGUru5C3Fo7v3e6bfu+mSvA3eyN4zVLHvSHooOdm18Waq6UpruAd3LIu6Dw=="/>
+        </item>
+        <item>
+            <title>0.3.20</title>
+            <pubDate>Sun, 13 Dec 2026 15:17:30 -0800</pubDate>
+            <sparkle:version>18</sparkle:version>
+            <sparkle:shortVersionString>0.3.20</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[## Agent S 0.3.20
+
+- Connect GitHub in the macOS sidebar to see assigned issues, assigned pull requests, and review requests in Action Items. Enable macOS notifications for new items.
+- View image previews in quoted group replies and see attached images wrap within the conversation.
+- Delete a group chat from its header, get clearer Codex approval prompts, and route standalone lookups through the group.
+]]></description>
+            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.20/Agent-S-macOS-0.3.20-arm64.dmg" length="192167250" type="application/octet-stream" sparkle:edSignature="xo8PKODbqoFsJzIeOfA5M54LUdogQqnND5u0832YCmhNIju+8Fbq/wDYAemOU3gCy/6udgMBp3fvtY9BxUBtBA=="/>
+        </item>
+        <item>
+            <title>0.3.19</title>
+            <pubDate>Sat, 12 Dec 2026 01:59:28 -0800</pubDate>
+            <sparkle:version>17</sparkle:version>
+            <sparkle:shortVersionString>0.3.19</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[## macOS
+
+- The Context panel adds GitHub and read-only Gmail. Slack context shows threads and supports drafting replies in the shared message editor.
+- The Action Items tab brings computer work into one place. Group chats can learn if-then-else assignment preferences.
+- When an automatically assigned agent's sandbox is off, the chat offers a button to turn it on or resume it. An available group member on another computer can pick up the request.
+- Email drafts stay editable when an agent includes notes around them. Wide Markdown tables fit narrow chats, and reopening a group chat can reuse its rendered transcript.
+- Updated Claude compatibility for Sonnet 5 and Opus 4.8 while retaining support for earlier models.
+
+## Windows
+
+- Group chat adds member mentions, automatic assignment, clearer activity, and improved reply and attachment layout.
+- Clone an agent from the sidebar. Agent S also adds GitHub Context, live steering, sandbox files, chat links, and weekly usage.
+- Improved Simular Box support and fixed DeepSeek startup.
+]]></description>
+            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.19/Agent-S-macOS-0.3.19-arm64.dmg" length="193659295" type="application/octet-stream" sparkle:edSignature="vb3QovyqjUwi6rkQC+wDKTBaASYc9NnC2ZssuLcvfXxyfcPYj3IR5/2dCCayBim9ZheDWlEag8Kz9hT8K8HABQ=="/>
+        </item>
+        <item>
+            <title>0.3.18</title>
+            <pubDate>Tue, 08 Dec 2026 19:02:52 -0800</pubDate>
+            <sparkle:version>16</sparkle:version>
+            <sparkle:shortVersionString>0.3.18</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[## macOS
+
+- **Slack context.** Connect a workspace from Context → Connect Slack, paste a user token and pick the channels to follow. Agent S checks for new messages about once a minute while the app is open, and This Mac agents can read the synced transcript on demand. Every Slack message an agent sends needs its own approval, showing the destination and the text. Slack text an agent reads is sent to that agent's model provider.
+- **Plain-language terminal steps.** The activity list now says "Check Git status, then run Swift tests" or "Search file contents" where it used to say "Run a terminal command". Expand a step to see the original command and its output; a command Agent S cannot describe reliably keeps the generic label.
+- **Group chats keep their place.** A streaming reply no longer replaces the paragraph before it, sending a message no longer leaves the transcript blank, and a finished reply joins the end of the conversation instead of landing above newer messages. A writing member shows one line while it works.
+- **A stop hands over.** When a member stops for a reason the request did not cause, the group hands the same request to the next member whose profile fits, once per request, and tells the new member what went wrong. Assignment also skips a setup that recently stopped for ten minutes, or thirty after two stops in a row.
+- **Sidebar panels are tabs.** The conversation header keeps one Computer button, and the panel carries its own tabs: Computer, Tasks and, in a group chat, Memory. Assignment memory opens beside the conversation instead of in a sheet.
+- **Email drafts open in Mail or Gmail.** The draft card's "Open in" menu carries the same recipients, subject and body. Only the newest draft in a chat stays editable; earlier ones stay collapsed and read-only with any saved edits.
+- **Sandbox files and disk.** A file dragged into a chat is staged where the agent can find it with a plain listing, and follow-up messages can still reach it. The sandbox now frees rebuildable space before a turn runs, instead of failing at the next write once the disk fills.
+- **Tasks get their real titles back.** Tasks created by an earlier build that copied the classifier's example title are re-titled from the request that created them.
+- **A project card in the agent's folder.** A fresh agent is told the repository path, the machine, the build and test commands and the merge rule once, written only when no `AGENTS.md` exists.
+- Claude weekly usage loads when the usage panel opens.
+
+## Windows
+
+- The sidebar is grouped into Computer, Tasks and Memory tabs.
+- The same project card is written into the agent's folder.
+]]></description>
+            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.18/Agent-S-macOS-0.3.18-arm64.dmg" length="187121009" type="application/octet-stream" sparkle:edSignature="ZZXm/xYcd1XQrIldfgU0uMHXIPq2FQA3R7xl64eZixW4VYnEfFcX7o9/QumounVzh2aeSM0o+FjygrU+hWJgAA=="/>
+        </item>
+        <item>
+            <title>0.3.17</title>
+            <pubDate>Mon, 07 Dec 2026 00:39:57 -0800</pubDate>
+            <sparkle:version>15</sparkle:version>
+            <sparkle:shortVersionString>0.3.17</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[## Agent S v0.3.17
+
+- Group chats can queue handoffs from quoted replies while an agent is busy.
+- Group chats show one reply status line and keep typing responsive in long conversations.
+- Edit and save email drafts directly in chat, then copy the draft, open it in Mail, or ask the agent to send the edited content.
+- Group chats learn assignment preferences automatically. You can edit or remove preferences in Assignment memory.
+- Updated the bundled DeepSeek runtime to address a security issue in its `cross-spawn` dependency.
+]]></description>
+            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.17/Agent-S-macOS-0.3.17-arm64.dmg" length="192211191" type="application/octet-stream" sparkle:edSignature="B+i4v/KQooksnT+N5D0g9UftDHSKX0Kpuy0z6L9h/GSzxR/DjHnGXfToX1va9ORtEkmg+Y73UWFIWgiE6MNTCw=="/>
+        </item>
+        <item>
+            <title>0.3.16</title>
+            <pubDate>Sun, 06 Dec 2026 18:44:20 -0800</pubDate>
+            <sparkle:version>14</sparkle:version>
+            <sparkle:shortVersionString>0.3.16</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[## macOS
+
+- Save assignment preferences per group chat and review or clear them from the group header.
+- Choose Wait, Clone, or Steer when a delegated request needs a busy teammate’s reply. Handoffs that can run in the background queue without interrupting the conversation.
+- See which agent is queued to reply, and jump to the message that triggered the reply.
+- Keep live updates and stopped replies in a single row.
+- Share oversized attachments by file path with This Mac agents.
+- Keep the private sandbox toolbar within the sidebar while it loads.
+]]></description>
+            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.16/Agent-S-macOS-0.3.16-arm64.dmg" length="185930892" type="application/octet-stream" sparkle:edSignature="r2GPyYeUhHcLJc5hWWbCY2hjbAtRWC3Yg+3PTMyYSLXTGptvp1mH9L5AaJCnfLpCYltEg9SD7u8ekd47tFfwDQ=="/>
+        </item>
+        <item>
+            <title>0.3.15</title>
+            <pubDate>Sat, 05 Dec 2026 14:31:17 -0800</pubDate>
+            <sparkle:version>13</sparkle:version>
+            <sparkle:shortVersionString>0.3.15</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[## macOS
+
+- Take over the private sandbox during an active group chat run. Release control to let the agent resume using the desktop.
+- Claude on This Mac can inspect attached images directly, and automatically selected responders launch correctly in group chats.
+- Steer an active group agent from the floating panel and see whether the message was delivered. Retry steering messages that were not confirmed.
+- See unread replies in the Tasks sidebar. Long chats render faster, and task suggestions are generated in the background.
+- Use the shared Chromium sign-in from sandbox browser tasks. The agent switches to desktop controls for native browser popups.
+
+## Windows
+
+- Run multiple turns concurrently on the Private sandbox.
+- Chat scrolls to new messages more reliably.
+]]></description>
+            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.15/Agent-S-macOS-0.3.15-arm64.dmg" length="188189988" type="application/octet-stream" sparkle:edSignature="sG0laDIR6rcmmvzqPyJc/1oJZQBk45IENEUVOQ7/mAFYbEjLl5/C1quXUqg1KfS0ropOIP7elYIhD6Fj23/QDg=="/>
+        </item>
+        <item>
+            <title>0.3.14</title>
+            <pubDate>Fri, 04 Dec 2026 00:14:08 -0800</pubDate>
+            <sparkle:version>12</sparkle:version>
+            <sparkle:shortVersionString>0.3.14</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[## macOS
+
+- Switch between Computer and Tasks in chat. Group chats keep their previous pane width after you expand and restore a computer preview.
+- Paste hyperlinks into individual and group chats, quote and reply to group messages, and jump to the latest reply.
+- Separate agents can run sandbox tasks in parallel. They share access to the desktop when they need it.
+- Group chats verify Claude Code sign-in before starting a reply, and the private desktop restores its clipboard when an agent finishes.
+
+## Windows
+
+- The app includes the DeepSeek runtime. Private computer startup keeps the app responsive, and the WSL desktop supports clipboard shortcuts.
+- **Show floating chat** can reveal the desktop. The model picker stays left-aligned, and update availability appears in the chat header.
+- The app includes a compatibility fix for startup on Windows 10 22H2.
+]]></description>
+            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.14/Agent-S-macOS-0.3.14-arm64.dmg" length="190416690" type="application/octet-stream" sparkle:edSignature="fzj9zW6+/auriOQbusogpBaLZEjSvysEYKTY8JXyr5RTwkrCuDjNw2iw4JJxFsRUqtVysyrXye1gWSi0fCPKBg=="/>
+        </item>
+        <item>
+            <title>0.3.13</title>
+            <pubDate>Mon, 30 Nov 2026 23:15:54 -0800</pubDate>
+            <sparkle:version>11</sparkle:version>
+            <sparkle:shortVersionString>0.3.13</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <sparkle:releaseNotesLink sparkle:edSignature="D11XpptcsYSgE2ym8lxnzTp1yc7golCRsxAp5hwqjVa0zzpzf7uwEhhGCBnVpgTAq0HmHMFPbXxMvlrZ1QrQBw==" sparkle:length="797">https://agent-s.ai/Agent-S-macOS-0.3.13-arm64.md</sparkle:releaseNotesLink>
+            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.13/Agent-S-macOS-0.3.13-arm64.dmg" length="189152714" type="application/octet-stream" sparkle:edSignature="YCdvqtS2m0nh+w7oMBcZumU/NEvbwNedTYzn+9oXSQHrenep05VotObW0hCgp0Vc9Qy6xrJFb/E1KaKfRB+TDA=="/>
+        </item>
+        <item>
+            <title>0.3.12</title>
+            <pubDate>Mon, 30 Nov 2026 00:29:20 -0800</pubDate>
+            <sparkle:version>10</sparkle:version>
+            <sparkle:shortVersionString>0.3.12</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[## macOS
+
+- Start on your Mac with a local model and a private Linux sandbox. When you need to step away, use **Continue in cloud** to hand off the task to your Sai Computer or Simular Box.
+- Bring multiple agents into a group chat. Open **Profile** to see what each agent can do, what it can access, and its role in the group. Agent S uses those profiles to choose who to ask, and you can address an agent directly with an @mention.
+- Keep independent tasks moving in parallel and switch between chats while agents work in the background.
+- Choose how much filesystem access a local Codex agent gets and grant additional access from the chat when needed.
+
+## Windows
+
+- Use Claude Code and Codex account providers in Agent S.
+- Choose the x64 installer for per-user setup and in-app updates, or download the portable ZIP.
+]]></description>
+            <enclosure url="https://github.com/simular-ai/Agent-S/releases/download/v0.3.12/Agent-S-macOS-0.3.12-arm64.dmg" length="186868702" type="application/octet-stream" sparkle:edSignature="cZTsdm9OmVuLlunHuBxMwJMzdbp8P+mDJ2NKzOuBE8M3OvYNF1zXaANkfIJsVZyTeXbtjY81+Gx36FY0LBB8BQ=="/>
         </item>
     </channel>
-</rss><!-- sparkle-signatures:
-edSignature: pA6h4hhukoYOZ7KBspUm5UJNYhWKRfY5gdV3lKe+8qLVCKs0M5l29IcsSdrwj6uhBvh7XrSSn9QLgVG5I2/wCg==
-length: 1653
+</rss>
+<!-- sparkle-signatures:
+edSignature: lLWLuKhP1XE9yRq030UDqkuddfo1kXb4mfFdPknmKKAdDKBUawvItE7e8vCVSXdf3R5HBV18PWI+5cpJFHXrAw==
+length: 20682
 -->
