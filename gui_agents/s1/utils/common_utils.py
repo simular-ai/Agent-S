@@ -1,3 +1,4 @@
+import ast
 import base64
 import io
 import json
@@ -8,13 +9,32 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 from io import BytesIO
-from typing import Dict, List, Tuple, Union
+from typing import Dict, List, Optional, Tuple, Union
 from xml.etree.ElementTree import Element
 
 import numpy as np
 import tiktoken
 from PIL import Image, ImageDraw, ImageFont
 from pydantic import BaseModel, ValidationError
+
+
+def parse_int_pair(
+    raw: Optional[str], default: Tuple[int, int] = (-1, -1)
+) -> Tuple[int, int]:
+    """Safely parse a '(x, y)' integer tuple attribute without bare eval()."""
+    if not raw or not isinstance(raw, str):
+        return default
+    try:
+        val = ast.literal_eval(raw)
+    except (ValueError, SyntaxError, TypeError):
+        return default
+    if (
+        isinstance(val, tuple)
+        and len(val) == 2
+        and all(isinstance(v, int) and not isinstance(v, bool) for v in val)
+    ):
+        return val
+    return default
 
 
 def find_leaf_nodes(xlm_file_str):
@@ -161,11 +181,11 @@ def judge_node(node: Element, platform="ubuntu", check_image=False) -> bool:
     #      or node.get("{{{:}}}checkable".format(state_ns), "false") == "true"
     #      ) \
 
-    coordinates: Tuple[int, int] = eval(
-        node.get("{{{:}}}screencoord".format(component_ns), "(-1, -1)")
+    coordinates: Tuple[int, int] = parse_int_pair(
+        node.get("{{{:}}}screencoord".format(component_ns))
     )
-    sizes: Tuple[int, int] = eval(
-        node.get("{{{:}}}size".format(component_ns), "(-1, -1)")
+    sizes: Tuple[int, int] = parse_int_pair(
+        node.get("{{{:}}}size".format(component_ns))
     )
     keeps = (
         keeps
