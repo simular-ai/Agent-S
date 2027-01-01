@@ -9,7 +9,7 @@ extension EnvironmentValues {
     @Entry var requestEmailSend: RequestEmailSend? = nil
 }
 
-struct ChatReplyContent: View {
+struct ChatReplyContent: View, Equatable {
     let text: String
     let messageID: String
     var mentionFormatting: ChatMentionFormatting? = nil
@@ -39,7 +39,7 @@ struct ChatReplyContent: View {
 
     private func markdown(_ source: String) -> some View {
         ChatMarkdown(markdown: source, mentionFormatting: mentionFormatting, latestBlockOnly: latestBlockOnly,
-                     preparesInBackground: preparesMarkdownInBackground)
+                     preparesInBackground: preparesMarkdownInBackground).equatable()
     }
 }
 

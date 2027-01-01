@@ -19,9 +19,11 @@ struct TaskChatAssignmentMemory: View {
                 Text("Group memory").font(.headline)
                 Text("Shared with all members. You can edit it here, and agents can update it after replies.")
                     .font(.caption).foregroundStyle(.secondary)
-                MemoryDocumentEditor(memory: room?.sharedMemory ?? AgentMemory(), scope: .private) { text, restoring in
+                MemoryDocumentEditor(memory: room?.sharedMemory ?? AgentMemory(), scope: .private,
+                                     mentionFormatting: room?.mentionFormatting) { text, restoring in
                     try taskChats.saveGroupMemory(text, in: roomID, restoring: restoring)
                 }
+                .id(roomID)
                 Divider()
                 DisclosureGroup("Assignment rules", isExpanded: $showAssignments) {
                     VStack(alignment: .leading, spacing: 14) {

@@ -105,6 +105,7 @@ private struct TaskSidebarAvatars: View {
 }
 
 struct TaskChatView: View {
+    @State private var resizingTranscript = false
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var taskChats: TaskChats
     let sidebarControls: ChatSidebarControls
@@ -449,6 +450,7 @@ struct TaskChatView: View {
                 }
             }
             .padding(.horizontal, 24).padding(.vertical, 16)
+            .transcriptWidth(resizing: $resizingTranscript)
             .frame(maxWidth: 820, alignment: .leading)
             .frame(maxWidth: .infinity)
             .task(id: continuationRevision) {
@@ -1104,6 +1106,7 @@ struct TaskChatMessageRow: View {
                 ChatReplyContent(text: message.text, messageID: sourceMessageID ?? message.id.uuidString,
                                  mentionFormatting: mentionFormatting, latestBlockOnly: message.wasStopped == true,
                                  isEmailDraftEditable: isEmailDraftEditable)
+                    .equatable()
                 GeneratedAttachments(text: message.text, resolve: generatedURL)
             }
         }
@@ -1333,7 +1336,7 @@ private struct TaskChatAgentReply: View {
                 TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal,
                                        mentionFormatting: mentionFormatting)
             }
-            ChatMarkdown(markdown: text, mentionFormatting: mentionFormatting)
+            ChatMarkdown(markdown: text, mentionFormatting: mentionFormatting).equatable()
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
