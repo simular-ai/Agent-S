@@ -1,0 +1,4 @@
+# GitHub-hosted runner with Swift 6.4 via Xcode 27.
+self-hosted-runner:
+  labels:
+    - xcode-27

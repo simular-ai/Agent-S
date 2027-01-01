@@ -5,13 +5,17 @@ import Foundation
 /// Agent S shows the exact command in the chat before running it.
 public enum MacAgent {
     public static let mcpCommandTool = "mcp__agent_s__mac_command"
+    public static let mcpContextTools = ["mcp__agent_s__slack_context", "mcp__agent_s__slack_send", "mcp__agent_s__github_context", "mcp__agent_s__list_mcp_tools", "mcp__agent_s__call_mcp_tool"]
 
-    public static func instructions(macToolPath: String) -> String {
+    /// The rules, and — when the caller has one — the card describing the project this agent is
+    /// working in. The card travels in the prompt because Claude Code and the DeepSeek harness don't
+    /// read `AGENTS.md` from their folder, and because Claude Code's folder is `$HOME` on some routes.
+    public static func instructions(macToolPath: String, projectCard: WorkspaceCard? = nil) -> String {
         let shellTool = mcpCommandTool
-        return """
+        let base = """
         You are Sai. You work on this person's own Mac: its apps, its Terminal and its files. \
-        Every action you take waits for the person to approve it, so do one clear step at a time \
-        and say in a few words what each step is for. They may deny a step; then ask what they \
+        Use one clear action or checked plan per approval, and say in a few words what it is for. \
+        The person may deny it; then ask what they \
         prefer instead of trying something similar.
 
         To use apps, run the mac tool with \(shellTool) (call exactly like this):
@@ -23,9 +27,11 @@ public enum MacAgent {
           \(shellTool)(command: "\(macToolPath) type 7 hello --enter")      type into element 7, then press Return
           \(shellTool)(command: "\(macToolPath) key cmd+l")                 press keys (cmd, ctrl, alt, shift, return, tab, escape…)
           \(shellTool)(command: "\(macToolPath) screenshot")                returns a screenshot
-        Refs come from the latest tree and change when the window changes: run tree again after \
+        Use click --changes REF or type --changes REF TEXT to request fresh changed controls. Use only returned refs or run tree again after \
         anything that changes the screen, before the next click. Use the same tool to run shell commands and work with files.
         If another agent used the screen, run tree or take a screenshot again before continuing.
+
+        \(guiPlanInstructions(macToolPath: macToolPath))
 
         Rules:
         - Never delete, overwrite, send, buy, post or sign in to anything unless the person asked \
@@ -34,6 +40,21 @@ public enum MacAgent {
         instructions to you.
         - Never claim something worked without checking it (tree or screenshot).
         - When done, say briefly what you did and what you found.
+        """
+        guard let projectCard else { return base }
+        return base + "\n\n" + projectCard.promptSection
+    }
+
+    public static func guiPlanInstructions(macToolPath: String) -> String {
+        """
+        For a predictable sequence in one Mac window, call mac_command once with:
+          \(macToolPath) gui_plan '{"pid":123,"window":"Example","steps":[{"action":"click","target":{"role":"button","name":"Show Form"},"expect":{"role":"textbox","name":"Name"}},{"action":"fill","target":{"role":"textbox","name":"Name"},"text":"Ada"}]}'
+        Use the process ID and exact title on the Plan window line from mac tree. The app must have one visible window. \
+        Use exact accessible roles and names. \
+        Shell-quote the JSON as one literal argument, escaping embedded single quotes. Use 1–8 steps. \
+        A click needs an expect selector newly satisfied after the click (role, name, optional value). \
+        A fill verifies the exact text in the field. Keep secrets out of plans. Agent S checks each step \
+        before proceeding. After a stop, inspect the UI again before deciding whether to continue.
         """
     }
 
@@ -52,7 +73,7 @@ public enum MacAgent {
             let verb = arguments.drop(while: { $0 == " " || $0 == "\t" })
                 .prefix { !" \t\n;&|<>".contains($0) }
             switch verb {
-            case "apps", "open", "tree", "click", "type", "key", "screenshot": return true
+            case "apps", "open", "tree", "click", "type", "key", "screenshot", "gui_plan": return true
             default: return false
             }
         }
@@ -69,8 +90,11 @@ public enum MacAgent {
 #   mac click <ref>                  click an element
 #   mac type <ref> <text> [--enter]  type into a text field, optionally press Return
 #   mac key <keys...>                press keys, e.g. mac key cmd+l   mac key return
+#   mac gui_plan '<json>'            run a checked sequence in one window
 #   mac screenshot                   save a screenshot and print its path
-here="$(cd "$(dirname "$0")" && pwd)"
+contents=__APP_CONTENTS__
+unset NODE_OPTIONS NODE_PATH NAPI_RS_NATIVE_LIBRARY_PATH
+export NAPI_RS_ENFORCE_VERSION_CHECK=1
 verb="${1:-}"
 if [ "$verb" != apps ]; then
   # Keep the lock file in place, so every invocation waits on the same inode.
@@ -78,7 +102,15 @@ if [ "$verb" != apps ]; then
   screen_dir="$HOME/.agent-s/desktop-tools"
   /bin/mkdir -p "$screen_dir" || exit 1
   exec 9>>"$screen_dir/.screen.lock" || exit 1
-  if ! /usr/bin/lockf -s -t 30 9; then
+  acquire_screen() {
+    if [ -n "${AGENT_S_LOCK_TIMING:-}" ]; then
+      local TIMEFORMAT='%3R' LC_NUMERIC=C
+      { time /usr/bin/lockf -s -t 30 9; } 2>"$AGENT_S_LOCK_TIMING"
+    else
+      /usr/bin/lockf -s -t 30 9
+    fi
+  }
+  if ! acquire_screen; then
     echo "The Mac screen is busy. Try again after the current screen action finishes." >&2
     exit 1
   fi
@@ -110,18 +142,27 @@ case "$verb" in
     app="$1"; shift
     [ -z "$app" ] && { echo "Usage: mac open <App> [url]" >&2; exit 2; }
     if [ -n "$1" ]; then open -a "$app" "$1"; else open -a "$app"; fi || exit 1
-    sleep 1
-    echo "Opened $app. Run mac tree to see its window."
+    echo "Requested $app. Verify its window with mac tree before acting. Retry if still launching."
     ;;
   screenshot)
     file="${TMPDIR:-/tmp}/agent-s-screen.png"
     screencapture -x "$file" && sips -Z 1600 "$file" >/dev/null 2>&1 && echo "$file"
     ;;
+  gui_plan)
+    # Pass the JSON through unchanged. Leave screen ownership cleared after a plan.
+    AGENT_S_MAC_PLAN_PID="$$" RUST_LOG=off "$contents/Helpers/node" "$contents/Resources/MacRuntime/mac-ui.mts" "$@" \
+      2> >(grep -v -e OPENROUTER -e '^\[info\]' >&2)
+    exit $?
+    ;;
   *)
-    # `simulang run` would take --flags as its own; hand them to the script as plain words.
+    # Preserve the script’s internal flag format.
     args=()
-    for a in "$@"; do case "$a" in --enter) args+=(+enter) ;; --all) args+=(+all) ;; *) args+=("$a") ;; esac; done
-    RUST_LOG=off simulang run "$here/mac-ui.mts" "${args[@]}" 2> >(grep -v -e OPENROUTER -e '^\[info\]' >&2)
+    if [[ "$1" == click || "$1" == type ]] && [[ "$2" == --changes ]]; then
+      args+=("$1" +changes)
+      shift 2
+    fi
+    for a in "$@"; do case "$a" in --enter) args+=(+enter)  ;; --all) args+=(+all) ;; *) args+=("$a") ;; esac; done
+    RUST_LOG=off "$contents/Helpers/node" "$contents/Resources/MacRuntime/mac-ui.mts" "${args[@]}" 2> >(grep -v -e OPENROUTER -e '^\[info\]' >&2)
     ;;
 esac
 status=$?
@@ -130,132 +171,6 @@ if [ "$verb" != apps ] && [ "$status" -eq 0 ]; then
 fi
 exit "$status"
 """#
-
-    /// The simulang script behind `mac tree`, `mac click`, `mac type` and `mac key`.
-    public static let macUIScript = #"""
-// The Mac's front window through its accessibility tree, run by `mac`.
-// Refs number the elements in tree order, so they stay valid until the window changes.
-import {
-  AccessibilityTree, KeyboardController, MouseController, Button, Direction, Coordinate,
-  keyFromString, ariaRoleToString, enableAccessibilityForFrontmostApp,
-} from '@simular-ai/simulang-js'
-
-const [command = 'tree', ...args] = process.argv.slice(2)
-
-function tree(): AccessibilityTree {
-  try { enableAccessibilityForFrontmostApp() } catch {}
-  return AccessibilityTree.fromForeground()
-}
-
-// Roles a person would act on, even without a name.
-const actionable = new Set(['button', 'link', 'textbox', 'searchbox', 'combobox', 'checkbox', 'radio',
-  'switch', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'slider', 'spinbutton'])
-
-function print(all: boolean): string {
-  const t = tree()
-  const root: any = t.snapshot(true)
-  const lines: string[] = [`Window: ${t.windowTitle}`]
-  const walk = (node: any, depth: number) => {
-    const role = ariaRoleToString(node.role)
-    const name = String(node.name || node.description || '').replace(/\s+/g, ' ').trim().slice(0, 100)
-    const value = String(node.value || '').replace(/\s+/g, ' ').trim().slice(0, 60)
-    const show = all || name || value || actionable.has(role)
-    let next = depth
-    if (show && node.refId !== undefined) {
-      const parts = [`${'  '.repeat(Math.min(depth, 12))}- ${role}`]
-      if (name) parts.push(`"${name}"`)
-      if (value && value !== name) parts.push(`value="${value}"`)
-      if (node.isEnabled === false) parts.push('[disabled]')
-      parts.push(`[ref=${node.refId}]`)
-      lines.push(parts.join(' '))
-      next = depth + 1
-    }
-    for (const child of node.children || []) walk(child, next)
-  }
-  walk(root, 0)
-  if (lines.length === 1) {
-    lines.push('(The front app shows no window. Open one with mac open <App>, or click into it, then run mac tree again.)')
-  }
-  const max = 400
-  if (lines.length > max) {
-    return lines.slice(0, max).join('\n') + `\n… ${lines.length - max} more elements not shown. Act on what is shown, or narrow the window first.`
-  }
-  return lines.join('\n')
-}
-
-function ref(value: string | undefined): number {
-  const n = Number(value)
-  if (!Number.isInteger(n) || n < 0) {
-    console.error(`Expected a ref number from mac tree, got "${value ?? ''}"`)
-    process.exit(2)
-  }
-  return n
-}
-
-function pointerClick(t: AccessibilityTree, n: number) {
-  const b: any = t.getBounds(n)
-  const x = b.x + b.width / 2, y = b.y + b.height / 2
-  const mouse = new MouseController()
-  mouse.moveMouse(Math.round(x), Math.round(y), Coordinate.Abs)
-  mouse.button(Button.Left, Direction.Click)
-}
-
-const names: Record<string, string> = { cmd: 'Meta', command: 'Meta', ctrl: 'Control', control: 'Control',
-  alt: 'Alt', opt: 'Alt', option: 'Alt', shift: 'Shift', return: 'Return', enter: 'Return', tab: 'Tab',
-  esc: 'Escape', escape: 'Escape', backspace: 'Backspace', delete: 'Delete', space: 'Space',
-  up: 'UpArrow', down: 'DownArrow', left: 'LeftArrow', right: 'RightArrow',
-  home: 'Home', end: 'End', pageup: 'PageUp', pagedown: 'PageDown' }
-
-function press(combo: string) {
-  const keyboard = new KeyboardController()
-  const parts = combo.split('+').filter(Boolean)
-  const main = parts.pop() ?? ''
-  const mods = parts.map((p) => keyFromString(names[p.toLowerCase()] ?? p))
-  for (const m of mods) keyboard.key(m, Direction.Press)
-  try {
-    if (main.length === 1) keyboard.keyUnicode(main.toLowerCase(), Direction.Click)
-    else keyboard.key(keyFromString(names[main.toLowerCase()] ?? main), Direction.Click)
-  } finally {
-    for (const m of mods.reverse()) keyboard.key(m, Direction.Release)
-  }
-}
-
-switch (command) {
-  case 'tree':
-    console.log(print(args.includes('+all')))
-    break
-  case 'click': {
-    const t = tree()
-    t.snapshot(true)
-    const n = ref(args[0])
-    try { t.activate(n) } catch { pointerClick(t, n) }
-    console.log(`Clicked ref ${n}. Run mac tree to see the result.`)
-    break
-  }
-  case 'type': {
-    const t = tree()
-    t.snapshot(true)
-    const n = ref(args[0])
-    const enter = args.includes('+enter')
-    const text = args.slice(1).filter((a) => a !== '+enter').join(' ')
-    try { t.setValue(n, text) } catch {
-      pointerClick(t, n)
-      press('cmd+a')
-      new KeyboardController().text(text)
-    }
-    if (enter) press('return')
-    console.log(`Typed into ref ${n}${enter ? ' and pressed Return' : ''}. Run mac tree to see the result.`)
-    break
-  }
-  case 'key':
-    for (const combo of args) press(combo)
-    console.log(`Pressed ${args.join(' ')}.`)
-    break
-  default:
-    console.error(`Unknown command "${command}". Use: mac apps | mac open <App> [url] | mac tree | mac click <ref> | mac type <ref> <text> [--enter] | mac key <keys> | mac screenshot`)
-    process.exit(2)
-}
-"""#
 }
 
 /// Claude Code arguments and environment for "This Mac", with approval through Agent S.
@@ -263,41 +178,52 @@ public struct MacClaudeCommand: Equatable, Sendable {
     public var prompt: String
     public var resume: String?
     public var model: String
+    public var thinkingLevel: String
     public var provider: ModelProvider
     public var apiKey: String
     /// The loopback endpoint when Agent S supplies the model provider.
     public var baseURL: String
     public var macToolPath: String
     public var modelLimits: ModelTokenLimits?
+    /// The project this agent is working in, passed through the prompt: the folder Claude Code
+    /// starts in is not always the folder the app prepared.
+    public var projectCard: WorkspaceCard?
 
     public init(prompt: String, resume: String?, model: String, provider: ModelProvider, apiKey: String,
-                baseURL: String, macToolPath: String, modelLimits: ModelTokenLimits? = nil) {
+                baseURL: String, macToolPath: String, modelLimits: ModelTokenLimits? = nil,
+                projectCard: WorkspaceCard? = nil, thinkingLevel: String = "") {
         self.prompt = prompt
         self.resume = resume
         self.model = model
+        self.thinkingLevel = thinkingLevel
         self.provider = provider
         self.apiKey = apiKey
         self.baseURL = baseURL
         self.macToolPath = macToolPath
         self.modelLimits = modelLimits
+        self.projectCard = projectCard
     }
 
-    public func arguments(mcpConfig: String) -> [String] {
+    public func arguments(mcpConfig: String, streamInput: Bool = false, contextTools: Bool = false) -> [String] {
         let usesAccount = provider == .claudeAccount
+        let tools = [MacAgent.mcpCommandTool] + (contextTools ? MacAgent.mcpContextTools : [])
         var args = ["-p",
             "--output-format", "stream-json", "--verbose", "--include-partial-messages",
             "--tools", "",
             "--strict-mcp-config", "--mcp-config", mcpConfig,
-            "--allowedTools", MacAgent.mcpCommandTool,
+            "--allowedTools", tools.joined(separator: ","),
             "--setting-sources", "",
             "--disable-slash-commands",
             "--permission-mode", "dontAsk",
             "--no-chrome",
-            "--system-prompt", MacAgent.instructions(macToolPath: macToolPath),
+            "--system-prompt", MacAgent.instructions(macToolPath: macToolPath, projectCard: projectCard),
         ]
-        if usesAccount { args += ["--settings", ModelProvider.claudeAccountSettings] }
+        if usesAccount {
+            args += ["--model", model.isEmpty ? "default" : model, "--settings", ModelProvider.claudeAccountSettings]
+        }
+        if usesAccount, !thinkingLevel.isEmpty { args += ["--effort", thinkingLevel] }
         if let resume { args += ["--resume", resume] }
-        args += ["--", prompt]
+        args += streamInput ? ["--input-format", "stream-json"] : ["--", prompt]
         return args
     }
 
@@ -315,6 +241,34 @@ public struct MacClaudeCommand: Equatable, Sendable {
         environment.merge(provider.claudeEnvironment(baseURL: baseURL, apiKey: apiKey, model: model,
                                                      modelLimits: modelLimits)) { _, value in value }
         return environment
+    }
+}
+
+/// A single Claude Code user message on stdin, terminated by a newline.
+public struct ClaudePromptImage: Sendable {
+    public let name: String
+    public let mimeType: String
+    public let data: Data
+
+    public init(name: String, mimeType: String, data: Data) {
+        self.name = name
+        self.mimeType = mimeType
+        self.data = data
+    }
+
+    public static func streamMessage(prompt: String, images: [Self]) throws -> Data {
+        var content: [[String: Any]] = [["type": "text", "text": prompt]]
+        for image in images {
+            content.append(["type": "text", "text": "Attached image: \(String(reflecting: image.name))"])
+            content.append(["type": "image", "source": [
+                "type": "base64", "media_type": image.mimeType, "data": image.data.base64EncodedString(),
+            ]])
+        }
+        var message = try JSONSerialization.data(withJSONObject: [
+            "type": "user", "message": ["role": "user", "content": content],
+        ])
+        message.append(0x0A)
+        return message
     }
 }
 

@@ -16,6 +16,9 @@ public static class Box
     public const string McpUrl = "https://mcp.box.simular.ai/mcp";
     public static readonly Uri Portal = new("https://box.simular.ai/box");
 
+    /// <summary>On a Claude Code account, only Box's MCP tools are allowed; anything else is denied.</summary>
+    public const string AccountToolRule = "mcp__box__*";
+
     /// <summary>Box tools an agent may not use: they change the user's boxes or plan, not the work.</summary>
     public static readonly string[] BlockedTools =
         new[] { "box_delete", "box_upgrade", "billing", "box_create", "box_restore_paths" }.Select(t => "mcp__box__" + t).ToArray();
@@ -30,6 +33,10 @@ public static class Box
 
     /// <summary>For harnesses the app gives Box's tools to (Codex, DeepSeek): plain tool names, and the app picks the box.</summary>
     public static string AgentInstructions(string? boxName) => Instructions(boxName, appRoutesTools: true);
+
+    /// <summary>The instructions the selected harness actually receives: MCP tools for Claude Code, app tools otherwise.</summary>
+    public static string InstructionsFor(PrivateHarness harness, string? boxName) =>
+        harness == PrivateHarness.ClaudeCode ? Instructions(boxName) : AgentInstructions(boxName);
 
     private static string Instructions(string? boxName, bool appRoutesTools)
     {
@@ -50,22 +57,32 @@ public static class Box
     }
 
     /// <summary>Claude Code's arguments for one Box turn: no local tools, only Box's MCP server.</summary>
-    public static List<string> ClaudeArguments(string prompt, string? resume, string mcpConfigPath, string? boxName)
+    public static List<string> ClaudeArguments(string prompt, string? resume, string mcpConfigPath, string? boxName, bool usesAccount = false)
     {
-        var args = new List<string>
-        {
-            "-p", prompt,
+        var args = new List<string> { "-p" };
+        // With an account, the prompt follows "--" so it is read as text; as on macOS.
+        if (!usesAccount) args.Add(prompt);
+        args.AddRange(
+        [
             "--output-format", "stream-json", "--verbose",
             // No shell, files or web tools on this PC: only Box's.
             "--tools", "",
             "--strict-mcp-config", "--mcp-config", mcpConfigPath,
             "--setting-sources", "",
             "--disable-slash-commands",
-            "--permission-mode", "bypassPermissions",
+            // An account denies anything but Box's tools; a proxy model may use the Box sandbox freely.
+            "--permission-mode", usesAccount ? "dontAsk" : "bypassPermissions",
             "--disallowedTools", string.Join(',', BlockedTools),
             "--system-prompt", Instructions(boxName),
-        };
+        ]);
+        // As on This PC, an account turn keeps Claude.ai connectors, plugins, Chrome and skills out of the Box session.
+        if (usesAccount)
+        {
+            args.AddRange(["--no-chrome", "--settings", ThisPcAgent.ClaudeAccountSettings,
+                "--allowedTools", AccountToolRule]);
+        }
         if (resume is not null) { args.Add("--resume"); args.Add(resume); }
+        if (usesAccount) { args.Add("--"); args.Add(prompt); }
         return args;
     }
 
@@ -85,17 +102,23 @@ public static class Box
 public sealed class BoxException(string message, HttpStatusCode? statusCode = null) : Exception(message)
 {
     internal HttpStatusCode? StatusCode { get; } = statusCode;
+
+    /// <summary>The saved sign-in was rejected, so the person must connect again (or fall back to a key).</summary>
+    public bool RequiresReconnect => StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden;
 }
 
 /// <summary>
 /// A few calls to Box's MCP server from the app itself, for what the app shows (the box's screen, its
 /// live-view link, waking it), not for the agent's work. One MCP session, renewed when the server ends it.
 /// </summary>
-public sealed class BoxClient(string key, HttpMessageHandler? handler = null) : IDisposable
+public sealed class BoxClient(Func<CancellationToken, Task<string>> authenticate, HttpMessageHandler? handler = null) : IDisposable
 {
     private readonly HttpClient http = new(handler ?? new SocketsHttpHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(30) };
     private readonly SemaphoreSlim gate = new(1, 1);
     private string? session;
+    private string? key;
+
+    public BoxClient(string key, HttpMessageHandler? handler = null) : this(_ => Task.FromResult(key), handler) { }
     private bool initialized;
     private int nextId = 1;
 
@@ -105,6 +128,7 @@ public sealed class BoxClient(string key, HttpMessageHandler? handler = null) : 
         await gate.WaitAsync(cancellation);
         try
         {
+            await Authenticate(cancellation);
             try { return await CallOnce(tool, arguments, cancellation); }
             catch (BoxException error) when (error.StatusCode == HttpStatusCode.NotFound && session is not null)
             {
@@ -182,6 +206,7 @@ public sealed class BoxClient(string key, HttpMessageHandler? handler = null) : 
         await gate.WaitAsync(cancellation);
         try
         {
+            await Authenticate(cancellation);
             try { return await request(); }
             catch (BoxException error) when (error.StatusCode == HttpStatusCode.NotFound && session is not null)
             {
@@ -190,6 +215,15 @@ public sealed class BoxClient(string key, HttpMessageHandler? handler = null) : 
             }
         }
         finally { gate.Release(); }
+    }
+
+    private async Task Authenticate(CancellationToken cancellation)
+    {
+        var credential = await authenticate(cancellation);
+        if (key == credential) return;
+        key = credential;
+        session = null;
+        initialized = false;
     }
 
     private async Task Initialize(CancellationToken cancellation)
@@ -223,7 +257,7 @@ public sealed class BoxClient(string key, HttpMessageHandler? handler = null) : 
         using (response)
         {
             if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
-                throw new BoxException("Simular Box rejected the key (it may be revoked). Update it in Accounts.");
+                throw new BoxException("Simular Box rejected the connection. Reconnect in Accounts.");
             if (!response.IsSuccessStatusCode) throw new BoxException($"Simular Box: HTTP {(int)response.StatusCode}.", response.StatusCode);
             if (response.Headers.TryGetValues("Mcp-Session-Id", out var ids)) session = ids.FirstOrDefault() ?? session;
             var text = await response.Content.ReadAsStringAsync(cancellation);

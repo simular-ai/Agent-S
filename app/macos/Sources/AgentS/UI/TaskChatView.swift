@@ -1,4 +1,5 @@
 import AppKit
+import OSLog
 import SwiftUI
 import UniformTypeIdentifiers
 import AgentSCore
@@ -7,22 +8,28 @@ struct TaskChatSidebarSection: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var taskChats: TaskChats
     @State private var editing: TaskChatEditSheet?
+    @State private var roomToDelete: TaskChatRoom?
+    @State private var deletionError: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             SideHeader(title: "Group Chats", symbol: "bubble.left.and.bubble.right")
             ForEach(taskChats.rooms, id: \.id) { room in
                 let selected = taskChats.selectedID == room.id
-                Button { taskChats.select(room.id) } label: {
+                let platforms = computerPlatforms(for: room)
+                let memberCount = room.members.count == 1 ? "1 member" : "\(room.members.count) members"
+                SidebarRow(title: room.title, selected: selected, verticalPadding: 7,
+                           accessibilityValue: ([memberCount] + platforms.map(\.label)).joined(separator: ", "),
+                           select: { taskChats.select(room.id) }) {
                     HStack(spacing: 12) {
                         TaskSidebarAvatars(members: room.members)
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(verbatim: room.title).font(.body.weight(.medium)).lineLimit(1)
                             HStack(spacing: 4) {
-                                Text(room.members.count == 1 ? "1 member" : "\(room.members.count) members")
+                                Text(memberCount)
                                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                ForEach(computerPlatforms(for: room), id: \.self) { platform in
+                                ForEach(platforms, id: \.self) { platform in
                                     AgentComputerBadge(platform: platform)
                                 }
                             }
@@ -30,19 +37,18 @@ struct TaskChatSidebarSection: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         if taskChats.active(for: room.id) != nil { ProgressView().controlSize(.small) }
                     }
-                    .padding(.horizontal, 10).padding(.vertical, 7)
-                    .background(selected ? Theme.bubble.opacity(1.6) : .clear, in: RoundedRectangle(cornerRadius: 12))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? [.isSelected] : [])
-                .contextMenu {
+                } actions: {
                     Button("Rename", systemImage: "pencil") { editing = .rename(room) }
                     Button("Manage members", systemImage: "person.2") { editing = .members(room) }
+                    Divider()
+                    Button(role: .destructive) { roomToDelete = room } label: {
+                        Label("Delete group chat", systemImage: "trash")
+                    }
                 }
             }
         }
         .sheet(item: $editing) { $0.content }
+        .modifier(GroupChatDeletionPrompt(room: $roomToDelete, failure: $deletionError))
     }
 
     private func computerPlatforms(for room: TaskChatRoom) -> [AgentComputerPlatform] {
@@ -99,29 +105,34 @@ private struct TaskSidebarAvatars: View {
 }
 
 struct TaskChatView: View {
+    @State private var resizingTranscript = false
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var taskChats: TaskChats
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Binding var showsComputer: Bool
+    let sidebarControls: ChatSidebarControls
+    let showsSidebar: Bool
+    @Binding var selectedTask: UUID?
+    @Binding var sourceMessage: UUID?
+    @Binding var newTask: TaskChatMessage?
+    let showTasks: () -> Void
     @State private var attachmentDrafts: [UUID: ComposerAttachmentDraft] = [:]
     @State private var attachmentPickerRoom: UUID?
     @State private var showsAttachmentPicker = false
-    @State private var isImageDropTargeted = false
-    @State private var highlightedMember: UUID?
+    @State private var isFileDropTargeted = false
     /// The message each group chat's composer is replying to.
     @State private var replyTargets: [UUID: UUID] = [:]
-    @State private var hidesSuggestions = false
+    /// The member each group chat's quoted reply is addressed to, when it is not the quoted author.
+    @State private var replyChoices: [UUID: UUID] = [:]
     @State private var editing: TaskChatEditSheet?
     @State private var isTitleHovered = false
-    @State private var showsJumpToLatest = false
+    @State private var sendRevision = 0
+    @State private var createdTask: UUID?
+
     @FocusState private var composerFocused: Bool
 
-    fileprivate enum ScrollAnchor: Hashable {
+    enum ScrollAnchor: Hashable {
         case message(UUID)
         case activity(UUID)
-        case busy(UUID)
         case approval(String)
-        case queued
         case continuation
     }
 
@@ -130,15 +141,7 @@ struct TaskChatView: View {
         let requestedWork: String
     }
 
-    private struct TranscriptRevision: Equatable {
-        let lastMessage: UUID?
-        let target: ScrollAnchor?
-        let queued: Int
-        let busy: [UUID]
-        let continuations: [ContinuationRevision]
-    }
-
-    private enum TranscriptRow: Identifiable {
+    enum TranscriptRow: Identifiable {
         case message(TaskChatMessage)
         case activity(TaskChatRun)
 
@@ -164,48 +167,63 @@ struct TaskChatView: View {
             }
         }
         .sheet(item: $editing) { $0.content }
-        .fileImporter(isPresented: $showsAttachmentPicker, allowedContentTypes: [.image],
-                      allowsMultipleSelection: true, onCompletion: attachPickedImages)
+        .sheet(item: $newTask, onDismiss: {
+            if let createdTask {
+                openTask(createdTask)
+                self.createdTask = nil
+            }
+        }) { message in
+            if let room = taskChats.rooms.first(where: { $0.id == taskChats.selectedID }) {
+                let requestID = (room.taskIndex ?? GroupChatTaskIndex()).requestID(for: message)
+                let request = room.messages.first(where: { $0.id == requestID }) ?? message
+                GroupChatTaskTitleSheet(title: "Create task", value: TaskChatReply.preview(of: request, limit: 100), showsGroupError: true) { title in
+                    guard let taskID = taskChats.createTask(from: message, title: title, in: room.id) else { return false }
+                    createdTask = taskID
+                    return true
+                }
+            }
+        }
+        .fileImporter(isPresented: $showsAttachmentPicker, allowedContentTypes: [.item],
+                      allowsMultipleSelection: true, onCompletion: attachPickedFiles)
         .onChange(of: taskChats.selectedID) {
             composerFocused = false
-            highlightedMember = nil
-            hidesSuggestions = false
-            isImageDropTargeted = false
+            isFileDropTargeted = false
             isTitleHovered = false
+            createdTask = nil
         }
         .onChange(of: taskChats.rooms.map(\.id)) { _, rooms in
             attachmentDrafts = attachmentDrafts.filter { rooms.contains($0.key) }
             replyTargets = replyTargets.filter { rooms.contains($0.key) }
+            replyChoices = replyChoices.filter { rooms.contains($0.key) }
         }
     }
 
     private func chat(_ room: TaskChatRoom) -> some View {
-        let draft = draftBinding(for: room.id)
-        let suggestions = replyTarget(in: room)?.agentAuthorID == nil
-            ? mentionSuggestions(in: draft.wrappedValue, members: room.members) : []
-        let action = composerAction(in: draft.wrappedValue, room: room, suggestions: suggestions)
-        let selectedMember = if case let .completeMention(id) = action { id } else { nil as UUID? }
-        return VStack(spacing: 0) {
+        VStack(spacing: 0) {
             header(room)
             Divider()
-            transcript(room)
-            VStack(alignment: .leading, spacing: 6) {
-                if let error = taskChats.sendError(for: room.id) ?? taskChats.error {
-                    Text(verbatim: error).font(.caption).foregroundStyle(.red)
-                }
-                if !suggestions.isEmpty {
-                    mentionPicker(suggestions, selectedMember: selectedMember) { chooseMention($0, in: draft) }
-                }
-                composer(draft: draft, room: room, suggestions: suggestions, action: action,
-                         selectedMember: selectedMember)
+            VStack(spacing: 0) {
+                transcript(room)
+                TaskChatComposer(room: room, draft: taskChats.draft(for: room.id), target: replyTarget(in: room),
+                                 replyTo: $replyTargets[room.id], replyChoice: $replyChoices[room.id],
+                                 attachments: $attachmentDrafts[room.id],
+                                 isFileDropTargeted: isFileDropTargeted, composerFocused: $composerFocused,
+                                 pickAttachments: {
+                                     attachmentPickerRoom = room.id
+                                     showsAttachmentPicker = true
+                                 }, pasteImages: { pasteImages(in: room.id) }, didSend: { sendRevision += 1 })
+                    .id(room.id)
             }
-            .frame(maxWidth: 820, alignment: .leading)
-            .padding(.horizontal, 24).padding(.top, 8).padding(.bottom, 16)
+            .onDrop(of: [.fileURL, .image], isTargeted: $isFileDropTargeted) { acceptFileDrop($0, in: room.id) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.canvas)
         .modifier(GroupSubscriptionLimits(memberIDs: room.members.map(\.id)))
-        .onDrop(of: [.fileURL, .image], isTargeted: $isImageDropTargeted) { acceptImageDrop($0, in: room.id) }
+    }
+
+    private func openTask(_ id: UUID) {
+        selectedTask = id
+        showTasks()
     }
 
     private func header(_ room: TaskChatRoom) -> some View {
@@ -251,6 +269,7 @@ struct TaskChatView: View {
                 headerActions(room, compact: false)
                 headerActions(room, compact: true)
             }
+            if !showsSidebar { sidebarControls }
         }
         .padding(.horizontal, 16)
         .frame(height: Theme.titleBarHeight)
@@ -260,9 +279,11 @@ struct TaskChatView: View {
         let memberCount = room.members.count
         let selection = room.approvalSelection
         let scope = selection == nil ? "Sandbox runs start automatically. Other computers ask for approval."
-            : "Applies to new agent runs in this group."
+            : "Applies to routine actions and task starts in this group."
+        let filesystemNote = room.members.contains { room.approvedCodexSandboxMode(for: $0.id) == .sandbox }
+            ? "Codex asks before expanding filesystem access." : nil
         return HStack(spacing: 8) {
-            ChatApprovalMenu(selection: selection, scope: scope, compact: compact) {
+            ChatApprovalMenu(selection: selection, scope: scope, compact: compact, filesystemNote: filesystemNote) {
                 taskChats.setAutoApproveActions($0, for: room.id)
             }
             Button { editing = .members(room) } label: {
@@ -274,197 +295,338 @@ struct TaskChatView: View {
             .accessibilityLabel("Group members")
             .accessibilityValue(memberCount == 1 ? "1 member" : "\(memberCount) members")
             .help("Manage group members")
-            Button { showsComputer.toggle() } label: {
-                headerControl("display", active: showsComputer)
-            }
-            .buttonStyle(.plain)
-            .modifier(ChatButtonHover())
-            .fixedSize()
-            .accessibilityLabel("Group computers")
-            .accessibilityAddTraits(showsComputer ? [.isSelected] : [])
-            .help(showsComputer ? "Hide group computers" : "Show group computers")
         }
         .fixedSize()
     }
 
-    private func headerControl(_ symbol: String, active: Bool = false) -> some View {
+    private func headerControl(_ symbol: String) -> some View {
         Image(systemName: symbol)
             .font(.callout.weight(.medium))
             .padding(.horizontal, 11).padding(.vertical, 7)
-            .background(active ? Theme.bubble.opacity(2) : Theme.card, in: Capsule())
+            .background(Theme.card, in: Capsule())
             .overlay { Capsule().strokeBorder(Theme.hairline).allowsHitTesting(false) }
             .contentShape(Capsule())
     }
 
-    private func transcript(_ room: TaskChatRoom) -> some View {
-        let messagesByID = Dictionary(room.messages.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let activeRuns = taskChats.activeRuns(for: room.id)
-        let rows = (room.messages.map(TranscriptRow.message) + activeRuns.map(TranscriptRow.activity))
-            .sorted { $0.order < $1.order }
-        let busyOffers = taskChats.busyOffers(in: room.id)
-        let queued = taskChats.pendingCount(for: room.id) - busyOffers.count
-        let waitingReason = taskChats.waitingReason(for: room.id)
-        let showsQueue = queued > 0 || waitingReason != nil
-        let continuations = room.continuationOffers
-        let target: ScrollAnchor?
-        if !continuations.isEmpty {
-            target = .continuation
-        } else if let offer = busyOffers.last {
-            target = .busy(offer.id)
-        } else if showsQueue {
-            target = .queued
-        } else {
-            target = rows.last?.id
+    // One snapshot per open view. Array equality has a shared-storage fast path for
+    // unchanged rooms, while edits with the same message ID still invalidate the index.
+    @State private var transcriptCache = TranscriptCache()
+
+    @MainActor final class TranscriptCache {
+        struct Snapshot {
+            let messagesByID: [UUID: TaskChatMessage]
+            let rows: [TranscriptRow]
+            let editableEmailDraftID: ScrollAnchor?
         }
-        let revision = TranscriptRevision(lastMessage: room.messages.last?.id, target: target, queued: queued,
-                                          busy: busyOffers.map(\.id), continuations: continuations.map {
-                                              ContinuationRevision(member: $0.member, requestedWork: $0.requestedWork)
-                                          })
-        return ScrollViewReader { proxy in
-            let revealOriginal: (UUID) -> Void = { proxy.scrollTo(ScrollAnchor.message($0), anchor: .center) }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    if room.messages.isEmpty {
-                        VStack(spacing: 6) {
-                            Text(room.members.isEmpty ? "Add group members" : "Start the conversation")
-                                .font(.title3.weight(.medium))
-                            if !room.members.isEmpty {
-                                Text("An agent will reply. Use @ to choose who responds.")
-                                    .font(.callout).foregroundStyle(.secondary)
-                                    .multilineTextAlignment(.center)
-                            }
+
+        private static let logger = Logger(subsystem: "AgentS", category: "GroupTranscript")
+        private var previous: [TaskChatMessage] = []
+        private var previousRuns: [TaskChatRun] = []
+        private var cached: Snapshot?
+        private(set) var builds = 0
+
+        func snapshot(_ messages: [TaskChatMessage], runs: [TaskChatRun]) -> Snapshot {
+            if let cached, messages == previous, runs.elementsEqual(previousRuns, by: {
+                $0.session === $1.session && $0.startedAt == $1.startedAt &&
+                $0.originalUserMessageID == $1.originalUserMessageID && $0.member == $1.member &&
+                $0.cloneNumber == $1.cloneNumber && $0.transcriptOrder == $1.transcriptOrder
+            }) { return cached }
+
+            let start = ContinuousClock.now
+            defer {
+                let elapsed = start.duration(to: .now)
+                if elapsed >= .milliseconds(100) {
+                    Self.logger.warning("Slow transcript rebuild: \(messages.count) messages in \(elapsed.description)")
+                }
+            }
+            let index = Dictionary(messages.lazy.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let rows = (messages.map(TranscriptRow.message) + runs.map(TranscriptRow.activity))
+                .sorted { $0.order < $1.order }
+            let editable = rows.last { row in
+                guard case let .message(message) = row, message.agentAuthorID != nil,
+                      message.wasStopped != true else { return false }
+                return ChatEmailDraft(reply: message.text) != nil
+            }?.id
+            let result = Snapshot(messagesByID: index, rows: rows, editableEmailDraftID: editable)
+            previous = messages
+            previousRuns = runs
+            cached = result
+            builds += 1
+            return result
+        }
+    }
+
+    private func transcript(_ room: TaskChatRoom) -> some View {
+        let snapshot = transcriptCache.snapshot(room.messages, runs: taskChats.activeRuns(for: room.id))
+        let messagesByID = snapshot.messagesByID
+        let rows = snapshot.rows
+        let editableEmailDraftID = snapshot.editableEmailDraftID
+        let busyOffers = taskChats.busyOffers(in: room.id, agents: model.agents)
+        let steeringStatuses = taskChats.steeringStatuses(in: room.id)
+        let queue = taskChats.replyQueue(in: room.id, excluding: Set(busyOffers.map(\.id)))
+        let showsQueue = queue.count > 0
+        let continuations = room.continuationOffers
+        let continuationRevision = continuations.map {
+            ContinuationRevision(member: $0.member, requestedWork: $0.requestedWork)
+        }
+        return TaskChatTranscriptScroll(sendRevision: sendRevision, canFollow: sourceMessage == nil && continuations.isEmpty) {
+            proxy, pauseFollowing in
+            let revealOriginal: (UUID) -> Void = {
+                pauseFollowing()
+                proxy.scrollTo(ScrollAnchor.message($0), anchor: .center)
+            }
+            LazyVStack(alignment: .leading, spacing: 12) {
+                if room.messages.isEmpty {
+                    VStack(spacing: 6) {
+                        Text(room.members.isEmpty ? "Add group members" : "Start the conversation")
+                            .font(.title3.weight(.medium))
+                        if !room.members.isEmpty {
+                            Text("An agent will reply. Use @ to choose who responds.")
+                                .font(.callout).foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
                         }
-                        .padding(.vertical, 36)
-                        .frame(maxWidth: .infinity)
                     }
-                    ForEach(rows) { row in
+                    .padding(.vertical, 36)
+                    .frame(maxWidth: .infinity)
+                }
+                ForEach(rows) { row in
+                    // A constant child count lets LazyVStack resolve IDs without building every row.
+                    VStack(alignment: .leading, spacing: 0) {
                         switch row {
                         case let .message(message):
-                            TaskChatMessageRow(message: message, mentionRanges: room.mentionRanges(in:),
-                                               quote: TaskChatReply.quotedMessageID(for: message).flatMap { messagesByID[$0] },
+                            let request = message.author == .user ? message
+                                : message.requestMessageID.flatMap { messagesByID[$0] }
+                            let example = request.flatMap(TaskChatResponder.assignmentExample)
+                            let quote = TaskChatReply.quotedMessageID(for: message).flatMap { messagesByID[$0] }
+                            TaskChatMessageRow(message: message, mentionFormatting: room.mentionFormatting,
+                                               quote: quote,
                                                revealOriginal: revealOriginal,
+                                               attachmentURL: { taskChats.savedAttachment(for: message, at: $0, in: room.id) },
+                                               generatedURL: { taskChats.taskFileURL($0, from: message, in: room) },
+                                               taskActions: ChatTaskMessageMenu(index: room.taskIndex ?? GroupChatTaskIndex(), message: message,
+                                                   moveToTask: { taskChats.moveToTask($0, message: $1, in: room.id) },
+                                                   createTask: { newTask = message }, openTask: openTask),
                                                reply: {
                                                    replyTargets[room.id] = message.id
                                                    composerFocused = true
-                                               })
-                                .id(row.id)
+                                               },
+                                               rememberAssignment: example == nil || room.members.count < 2 ? nil : {
+                                                   if let request {
+                                                       editing = .assignmentCorrection(room.id, request.id)
+                                                   }
+                                               },
+                                               isEmailDraftEditable: row.id == editableEmailDraftID)
                         case let .activity(active):
                             TaskChatLiveRun(name: active.displayName, session: active.session,
-                                            mentionRanges: room.mentionRanges(in:),
+                                            mentionFormatting: room.mentionFormatting,
                                             quote: messagesByID[active.originalUserMessageID],
                                             revealOriginal: revealOriginal,
                                             stop: { taskChats.stopRun(active.session) },
-                                            revealApproval: { proxy.scrollTo(ScrollAnchor.approval($0), anchor: .top) },
-                                            revealActivity: { proxy.scrollTo(row.id, anchor: .top) },
-                                            revealReply: {
-                                                if rows.last?.id == row.id { proxy.scrollTo(row.id, anchor: .bottom) }
+                                            revealApproval: {
+                                                pauseFollowing()
+                                                proxy.scrollTo(ScrollAnchor.approval($0), anchor: .top)
+                                            },
+                                            revealActivity: {
+                                                pauseFollowing()
+                                                proxy.scrollTo(row.id, anchor: .top)
                                             })
-                                .id(row.id)
                         }
-                    }
-                    if showsQueue {
-                        let queueSummary = queued == 1 ? "1 reply queued" : "\(queued) replies queued"
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Label {
-                                    Text(verbatim: waitingReason ?? queueSummary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                } icon: {
-                                    Image(systemName: "clock")
-                                }
-                                .font(.caption).foregroundStyle(.secondary)
-                                Spacer()
-                                Button("Cancel queued replies", role: .destructive) { taskChats.cancelPending(in: room.id) }
-                                    .controlSize(.small)
-                                    .fixedSize()
-                            }
-                            if waitingReason != nil, queued > 1 {
-                                Text(queueSummary).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        .id(ScrollAnchor.queued)
-                    }
-                    ForEach(busyOffers) { offer in
-                        TaskChatBusyCard(offer: offer, session: offer.run.session) { choice in
-                            taskChats.resolveBusyOffer(offer.id, for: offer.run.session.id, choice: choice)
-                        }
-                        .id(ScrollAnchor.busy(offer.id))
-                    }
-                    if !continuations.isEmpty {
-                        TaskContinuationCard(roomID: room.id, offers: continuations)
-                            .id(ScrollAnchor.continuation)
                     }
                 }
-                .padding(.horizontal, 24).padding(.vertical, 16)
-                .frame(maxWidth: 820, alignment: .leading)
-                .frame(maxWidth: .infinity)
-                .onGeometryChange(for: Bool.self) { geometry in
-                    let space = NamedCoordinateSpace.scrollView(axis: .vertical)
-                    guard let viewport = geometry.bounds(of: space), viewport.height > 0 else { return false }
-                    return geometry.frame(in: space).maxY - viewport.height > 40
-                } action: { showsJumpToLatest = $0 }
-            }
-            .overlay(alignment: .bottom) {
-                Group {
-                    if showsJumpToLatest, let target {
-                        CircleButton(systemImage: "arrow.down", help: "Jump to latest message") {
-                            withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.88)) {
-                                proxy.scrollTo(target, anchor: .bottom)
-                            }
-                        }
-                        .accessibilityLabel("Jump to latest message")
-                        .padding(.bottom, 8)
-                        .transition(.opacity)
+                if showsQueue {
+                    TaskChatQueuedStatus(queue: queue) { taskChats.cancelPending(in: room.id) }
+                }
+                ForEach(busyOffers) { offer in
+                    TaskChatBusyCard(offer: offer, session: offer.run.session) { choice in
+                        taskChats.resolveBusyOffer(offer.id, for: offer.run.session.id, choice: choice, agents: model.agents)
                     }
                 }
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: showsJumpToLatest)
+                ForEach(steeringStatuses) { status in
+                    steeringCard(status)
+                }
+                if !continuations.isEmpty {
+                    TaskContinuationCard(roomID: room.id, offers: continuations)
+                        .id(ScrollAnchor.continuation)
+                }
             }
-            .task(id: revision) {
+            .padding(.horizontal, 24).padding(.vertical, 16)
+            .transcriptWidth(resizing: $resizingTranscript)
+            .frame(maxWidth: 820, alignment: .leading)
+            .frame(maxWidth: .infinity)
+            .task(id: continuationRevision) {
+                guard !continuationRevision.isEmpty, sourceMessage == nil else { return }
                 await Task.yield()
-                guard !Task.isCancelled, let target else { return }
-                // A real row can be measured when the heights of earlier Markdown rows are still estimated.
-                proxy.scrollTo(target, anchor: target == .continuation ? .top : .bottom)
+                guard !Task.isCancelled else { return }
+                proxy.scrollTo(ScrollAnchor.continuation, anchor: .top)
             }
+            .onChange(of: sourceMessage) {
+                guard let sourceMessage else { return }
+                revealOriginal(sourceMessage)
+                self.sourceMessage = nil
+            }
+        }
+        .environment(\.requestEmailSend) { draftID, draft in
+            taskChats.requestEmailSend(draft, in: room.id, replyingTo: draftID)
         }
         .id(room.id)
     }
 
-    private func composer(draft: Binding<String>, room: TaskChatRoom, suggestions: [TaskChatMember],
-                          action: TaskChatRouting.ComposerAction, selectedMember: UUID?) -> some View {
-        let text = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let attachments = attachmentDrafts[room.id] ?? ComposerAttachmentDraft()
-        let hasImages = !attachments.files.isEmpty
-        let target = replyTarget(in: room)
-        let recipients = room.addressedRecipients(in: text, hasAttachments: hasImages, replyingTo: target)
-        let recipientSummary = if target?.agentAuthorID != nil && recipients == nil {
-            "The agent you’re replying to is no longer in this group."
-        } else {
-            recipientLabel(recipients, members: room.members)
+    private func steeringCard(_ status: TaskChatSteeringStatus) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(verbatim: status.needsReview ? "Couldn’t confirm steering for \(status.memberName)"
+                 : "Steering \(status.memberName)’s current work…")
+                .font(.callout.weight(.medium))
+            Text(verbatim: status.text)
+                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            if status.needsReview {
+                Text("The agent may have received this message. Check its reply before sending it again.")
+                    .font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Button("Send as new turn") { taskChats.retryUnconfirmedSteering(status.id) }
+                    Button("Dismiss") { taskChats.dismissUnconfirmedSteering(status.id) }
+                }
+                .controlSize(.small)
+            }
         }
-        let importing = attachments.pendingDrops > 0
-        let dropTarget = isImageDropTargeted && !importing
-        let actionEnabled = action != .none
-        let actionLabel = if case .completeMention = action { "Select agent mention" } else { "Send message" }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func attachPickedFiles(_ result: Result<[URL], Error>) {
+        guard let roomID = attachmentPickerRoom else { return }
+        attachmentPickerRoom = nil
+        guard taskChats.rooms.contains(where: { $0.id == roomID }) else { return }
+        var draft = attachmentDrafts[roomID] ?? ComposerAttachmentDraft()
+        switch result {
+        case let .success(urls):
+            draft.error = nil
+            for url in urls where url.isFileURL { draft.append(ComposerFile(url: url)) }
+        case let .failure(error):
+            draft.error = "Couldn’t attach files. \(error.localizedDescription)"
+        }
+        attachmentDrafts[roomID] = draft
+        if taskChats.selectedID == roomID { composerFocused = true }
+    }
+
+    private func pasteImages(in roomID: UUID) -> Bool {
+        guard taskChats.selectedID == roomID else { return false }
+        var draft = attachmentDrafts[roomID] ?? ComposerAttachmentDraft()
+        guard draft.appendClipboardImages() else { return false }
+        attachmentDrafts[roomID] = draft
+        return true
+    }
+
+    private func acceptFileDrop(_ providers: [NSItemProvider], in roomID: UUID) -> Bool {
+        guard taskChats.selectedID == roomID, attachmentDrafts[roomID]?.pendingDrops ?? 0 == 0 else { return false }
+        let files = providers.filter(ComposerFile.accepts)
+        guard !files.isEmpty else { return false }
+        attachmentDrafts[roomID, default: ComposerAttachmentDraft()].pendingDrops = files.count
+        attachmentDrafts[roomID]?.error = nil
+        for provider in files {
+            ComposerFile.load(from: provider) { file in
+                Task { @MainActor in finishFileDrop(file, in: roomID) }
+            }
+        }
+        return true
+    }
+
+    private func finishFileDrop(_ file: ComposerFile?, in roomID: UUID) {
+        guard var draft = attachmentDrafts[roomID], draft.pendingDrops > 0,
+              taskChats.rooms.contains(where: { $0.id == roomID }) else { return }
+        if let file { draft.append(file) }
+        else { draft.error = "Couldn’t attach one or more dropped files." }
+        draft.pendingDrops -= 1
+        attachmentDrafts[roomID] = draft
+        if draft.pendingDrops == 0, taskChats.selectedID == roomID { composerFocused = true }
+    }
+
+    private func replyTarget(in room: TaskChatRoom) -> TaskChatMessage? {
+        guard let id = replyTargets[room.id] else { return nil }
+        return room.messages.first { $0.id == id }
+    }
+}
+
+private struct TaskChatComposer: View {
+    @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var taskChats: TaskChats
+    let room: TaskChatRoom
+    let draft: TaskChatDraft
+    let target: TaskChatMessage?
+    @Binding var replyTo: UUID?
+    @Binding var replyChoice: UUID?
+    @Binding var attachments: ComposerAttachmentDraft?
+    let isFileDropTargeted: Bool
+    @FocusState.Binding var composerFocused: Bool
+    let pickAttachments: () -> Void
+    let pasteImages: () -> Bool
+    let didSend: () -> Void
+    @State private var highlightedMember: UUID?
+    @State private var hidesSuggestions = false
+
+    var body: some View {
+        // Only the composer observes draft text. Transcript updates follow actual chat changes.
+        let text = Binding(get: { draft.text }, set: {
+            draft.text = $0
+            highlightedMember = nil
+            hidesSuggestions = false
+        })
+        // Mentions are offered inside a quoted reply as well: the reply reaches the quoted agent and
+        // every member its text names.
+        let suggestions = mentionSuggestions(in: draft.text, members: room.members)
+        let action = composerAction(in: draft.text, suggestions: suggestions)
+        let selectedMember = if case let .completeMention(id) = action { id } else { nil as UUID? }
+        return VStack(alignment: .leading, spacing: 6) {
+            if let error = taskChats.sendError(for: room.id) ?? taskChats.error {
+                Text(verbatim: error).font(.caption).foregroundStyle(.red)
+            }
+            if !suggestions.isEmpty {
+                mentionPicker(suggestions, selectedMember: selectedMember) { chooseMention($0, in: text) }
+            }
+            composer(text: text, suggestions: suggestions, selectedMember: selectedMember)
+        }
+        .frame(maxWidth: 820, alignment: .leading)
+        .padding(.horizontal, 24).padding(.top, 8).padding(.bottom, 16)
+        .onChange(of: draft.actionItem?.id) { _, itemID in
+            if itemID != nil { composerFocused = true }
+        }
+        .onChange(of: target?.id) { replyChoice = nil }
+    }
+
+    private func composer(text: Binding<String>, suggestions: [TaskChatMember],
+                          selectedMember: UUID?) -> some View {
+        let draftText = text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let attachmentDraft = attachments ?? ComposerAttachmentDraft()
+        let hasAttachments = !attachmentDraft.files.isEmpty
+        let recipients = room.addressedRecipients(in: draftText, hasAttachments: hasAttachments, replyingTo: target,
+                                                  chosenReply: replyAgent)
+        let recipientSummary = recipientLabel(recipients, members: room.members)
+        let importing = attachmentDraft.pendingDrops > 0
+        let dropTarget = isFileDropTargeted && !importing
+        let canSend = !importing && !room.members.isEmpty && (!draftText.isEmpty || hasAttachments) && recipients != nil
         return VStack(alignment: .leading, spacing: 5) {
-            Text(recipientSummary)
-                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                .padding(.leading, 4)
+            if let recipientSummary {
+                recipientSummaryLine(recipientSummary)
+            }
             VStack(alignment: .leading, spacing: 4) {
                 if let target {
-                    replyBanner(target, in: room.id)
+                    replyBanner(target)
                 }
-                attachmentDetails(attachments, in: room.id)
+                if let actionItem = draft.actionItem {
+                    ActionItemAttachment(item: actionItem) { draft.actionItem = nil }
+                }
+                attachmentDetails(attachmentDraft)
                 HStack(alignment: .top, spacing: 8) {
-                    attachmentButton(for: room.id)
+                    attachmentButton
                         .disabled(importing)
                     HStack(alignment: .bottom, spacing: 8) {
                         TextField(target?.agentAuthorID == nil ? "Message the group…" : "Write a reply…",
-                                  text: draft, axis: .vertical)
+                                  text: text, axis: .vertical)
                             .textFieldStyle(.plain)
                             .font(.body)
                             .lineLimit(1...6)
                             .focused($composerFocused)
-                            .onSubmit { submit(draft, room: room, suggestions: suggestions) }
+                            .onSubmit { submit(text, suggestions: suggestions) }
                             .onKeyPress(.return, phases: [.down, .repeat]) { press in
                                 let modifiers = press.modifiers.intersection([.shift, .command, .control, .option])
                                 let window = NSApp.currentEvent?.window ?? NSApp.keyWindow
@@ -483,11 +645,11 @@ struct TaskChatView: View {
                             }
                             .background(ComposerKeyboardShortcuts(
                                 isEnabled: composerFocused,
-                                onReturn: { submit(draft, room: room, suggestions: suggestions) },
-                                paste: { pasteImages(in: room.id) }
+                                onReturn: { submit(text, suggestions: suggestions) },
+                                pasteImages: pasteImages
                             ))
                             .padding(.vertical, 9)
-                        Button { submit(draft, room: room, suggestions: suggestions) } label: {
+                        Button { submit(text, suggestions: []) } label: {
                             Image(systemName: "arrow.up").font(.system(size: 14, weight: .bold))
                                 .foregroundStyle(Theme.onAccent)
                                 .frame(width: 34, height: 34)
@@ -496,10 +658,10 @@ struct TaskChatView: View {
                         .buttonStyle(.plain)
                         .modifier(ChatButtonHover(tint: Theme.onAccent.opacity(0.15)))
                         .keyboardShortcut(.return, modifiers: .command)
-                        .disabled(!actionEnabled)
-                        .opacity(actionEnabled ? 1 : 0.4)
-                        .accessibilityLabel(actionLabel)
-                        .help(actionLabel)
+                        .disabled(!canSend)
+                        .opacity(canSend ? 1 : 0.4)
+                        .accessibilityLabel("Send message")
+                        .help("Send message")
                     }
                 }
                 .padding(.leading, 8).padding(.trailing, 6)
@@ -514,11 +676,8 @@ struct TaskChatView: View {
         }
     }
 
-    private func attachmentButton(for roomID: UUID) -> some View {
-        Button {
-            attachmentPickerRoom = roomID
-            showsAttachmentPicker = true
-        } label: {
+    private var attachmentButton: some View {
+        Button(action: pickAttachments) {
             Image(systemName: "plus")
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(.secondary)
@@ -527,18 +686,18 @@ struct TaskChatView: View {
         }
         .buttonStyle(.plain)
         .modifier(ChatButtonHover())
-        .accessibilityLabel("Attach images")
-        .help("Attach images")
+        .accessibilityLabel("Attach files")
+        .help("Attach files")
     }
 
-    @ViewBuilder private func attachmentDetails(_ attachments: ComposerAttachmentDraft, in roomID: UUID) -> some View {
-        if !attachments.files.isEmpty {
+    @ViewBuilder private func attachmentDetails(_ attachmentDraft: ComposerAttachmentDraft) -> some View {
+        if !attachmentDraft.files.isEmpty {
             ScrollView(.horizontal) {
                 HStack(alignment: .bottom, spacing: 6) {
-                    ForEach(attachments.files) { file in
+                    ForEach(attachmentDraft.files) { file in
                         ChatAttachmentPreview(file: file) {
-                            attachmentDrafts[roomID]?.files.removeAll { $0.id == file.id }
-                            attachmentDrafts[roomID]?.error = nil
+                            attachments?.files.removeAll { $0.id == file.id }
+                            attachments?.error = nil
                             composerFocused = true
                         }
                     }
@@ -548,86 +707,70 @@ struct TaskChatView: View {
             .scrollIndicators(.hidden)
             .padding(.top, 4)
         }
-        if attachments.pendingDrops > 0 {
+        if attachmentDraft.pendingDrops > 0 {
             HStack(spacing: 6) {
                 ProgressView().controlSize(.mini).accessibilityHidden(true)
-                Text("Attaching images…").font(.caption).foregroundStyle(.secondary)
+                Text("Attaching files…").font(.caption).foregroundStyle(.secondary)
             }
             .padding(.horizontal, 14)
-        } else if let error = attachments.error {
+        } else if let error = attachmentDraft.error {
             Text(verbatim: error).font(.caption).foregroundStyle(.red)
+                .padding(.horizontal, 14)
+        } else if attachmentDraft.hasOversizedFiles {
+            Text("Files over 25 MB are shared by path with This Mac agents. Keep them in place until the reply finishes.")
+                .font(.caption).foregroundStyle(.secondary)
                 .padding(.horizontal, 14)
         }
     }
 
-    private func attachPickedImages(_ result: Result<[URL], Error>) {
-        guard let roomID = attachmentPickerRoom else { return }
-        attachmentPickerRoom = nil
-        guard taskChats.rooms.contains(where: { $0.id == roomID }) else { return }
-        var draft = attachmentDrafts[roomID] ?? ComposerAttachmentDraft()
-        switch result {
-        case let .success(urls):
-            let images = urls.filter(\.isFileURL).map { ComposerFile(url: $0) }.filter(\.isImage)
-            draft.error = images.count == urls.count ? nil : "Choose image files to attach."
-            for image in images { draft.append(image) }
-        case let .failure(error):
-            draft.error = "Couldn’t attach images. \(error.localizedDescription)"
-        }
-        attachmentDrafts[roomID] = draft
-        if taskChats.selectedID == roomID { composerFocused = true }
+    /// The member this reply answers: the one picked in the To menu, else the quoted author.
+    private var replyAgent: UUID? {
+        if let choice = replyChoice, room.members.contains(where: { $0.id == choice }) { return choice }
+        return target?.agentAuthorID
     }
 
-    private func pasteImages(in roomID: UUID) -> Bool {
-        guard taskChats.selectedID == roomID else { return false }
-        var draft = attachmentDrafts[roomID] ?? ComposerAttachmentDraft()
-        guard draft.appendClipboardImages() else { return false }
-        attachmentDrafts[roomID] = draft
-        return true
-    }
-
-    private func acceptImageDrop(_ providers: [NSItemProvider], in roomID: UUID) -> Bool {
-        guard taskChats.selectedID == roomID, attachmentDrafts[roomID]?.pendingDrops ?? 0 == 0 else { return false }
-        let images = providers.filter(ComposerFile.accepts)
-        guard !images.isEmpty else { return false }
-        attachmentDrafts[roomID, default: ComposerAttachmentDraft()].pendingDrops = images.count
-        attachmentDrafts[roomID]?.error = nil
-        for provider in images {
-            ComposerFile.load(from: provider) { file in
-                Task { @MainActor in finishImageDrop(file, in: roomID) }
+    /// While a message is quoted, the "To" line is a picker so the reply can answer another member
+    /// without dropping the quote.
+    @ViewBuilder private func recipientSummaryLine(_ summary: String) -> some View {
+        if target == nil {
+            Text(summary)
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                .padding(.leading, 4)
+        } else {
+            Menu {
+                ForEach(room.members, id: \.id) { member in
+                    Button {
+                        replyChoice = member.id
+                        composerFocused = true
+                    } label: {
+                        if member.id == replyAgent { Label("@\(member.handle)", systemImage: "checkmark") }
+                        else { Text("@\(member.handle)") }
+                    }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Text(summary).lineLimit(1)
+                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .contentShape(Rectangle())
             }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .padding(.leading, 4)
+            .help("Choose which member answers this reply")
+            .accessibilityLabel("Reply recipient: \(summary)")
         }
-        return true
     }
 
-    private func finishImageDrop(_ file: ComposerFile?, in roomID: UUID) {
-        guard var draft = attachmentDrafts[roomID], draft.pendingDrops > 0,
-              taskChats.rooms.contains(where: { $0.id == roomID }) else { return }
-        if let file, file.isImage { draft.append(file) }
-        else { draft.error = "Couldn’t attach one or more dropped images." }
-        draft.pendingDrops -= 1
-        attachmentDrafts[roomID] = draft
-        if draft.pendingDrops == 0, taskChats.selectedID == roomID { composerFocused = true }
-    }
-
-    private func recipientLabel(_ recipients: [UUID]?, members: [TaskChatMember]) -> String {
+    private func recipientLabel(_ recipients: [UUID]?, members: [TaskChatMember]) -> String? {
         guard !members.isEmpty else { return "Add members to send a message." }
-        guard let recipients else { return "Choose a group member for each @mention." }
-        if recipients.isEmpty { return "Responder selected automatically" }
+        guard let recipients else { return "The agent you’re replying to is no longer in this group." }
+        guard !recipients.isEmpty else { return nil }
         let chosen = recipients.compactMap { id in members.first(where: { $0.id == id }) }
         return "To " + chosen.map { "@\($0.handle)" }.joined(separator: ", ")
-    }
-
-    private func replyTarget(in room: TaskChatRoom) -> TaskChatMessage? {
-        guard let id = replyTargets[room.id] else { return nil }
-        return room.messages.first { $0.id == id }
-    }
-
-    private func draftBinding(for id: UUID) -> Binding<String> {
-        Binding(get: { taskChats.drafts[id, default: ""] }, set: { text in
-            taskChats.drafts[id] = text
-            highlightedMember = nil
-            hidesSuggestions = false
-        })
     }
 
     private func mentionRange(in text: String) -> Range<String.Index>? {
@@ -676,15 +819,18 @@ struct TaskChatView: View {
         }
     }
 
-    private func replyBanner(_ target: TaskChatMessage, in roomID: UUID) -> some View {
-        let quote = TaskChatQuoteExcerpt(message: target, inComposer: true)
+    private func replyBanner(_ target: TaskChatMessage) -> some View {
+        let preview = TaskChatReply.quotePreview(of: target)
+        let quote = TaskChatQuoteCard(message: target, preview: preview, mentionFormatting: room.mentionFormatting,
+                                      inComposer: true, isClipped: .constant(false))
         return HStack(spacing: 4) {
             quote
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text("Replying to \(quote.speaker): \(quote.preview)"))
+                .accessibilityLabel(Text("Replying to \(quote.speaker): \(preview.accessibilityText)"))
             Button {
-                replyTargets[roomID] = nil
+                replyTo = nil
+                replyChoice = nil
                 composerFocused = true
             } label: {
                 Image(systemName: "xmark")
@@ -699,8 +845,6 @@ struct TaskChatView: View {
             .help("Cancel reply")
         }
         .padding(.trailing, 4)
-        .background(Theme.bubble, in: RoundedRectangle(cornerRadius: 8))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
         .padding(.horizontal, 8)
     }
 
@@ -721,23 +865,25 @@ struct TaskChatView: View {
         return .handled
     }
 
-    private func composerAction(in draft: String, room: TaskChatRoom,
-                                suggestions: [TaskChatMember]) -> TaskChatRouting.ComposerAction {
+    private func composerAction(in draft: String, suggestions: [TaskChatMember]) -> TaskChatRouting.ComposerAction {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let attachments = attachmentDrafts[room.id] ?? ComposerAttachmentDraft()
-        let hasImages = !attachments.files.isEmpty
-        let canSend = attachments.pendingDrops == 0 && !room.members.isEmpty && (!text.isEmpty || hasImages)
-            && room.addressedRecipients(in: text, hasAttachments: hasImages, replyingTo: replyTarget(in: room)) != nil
+        let attachmentDraft = attachments ?? ComposerAttachmentDraft()
+        let hasAttachments = !attachmentDraft.files.isEmpty
+        let canSend = attachmentDraft.pendingDrops == 0 && !room.members.isEmpty && (!text.isEmpty || hasAttachments)
+            && room.addressedRecipients(in: text, hasAttachments: hasAttachments, replyingTo: target,
+                                        chosenReply: replyAgent) != nil
+        // Only the mention itself decides whether it is still unfinished; the quoted agent must not
+        // make a half-typed @handle look resolved.
         let unfinishedMention = !suggestions.isEmpty && mentionRange(in: draft).map {
-            room.addressedRecipients(in: String(draft[$0]))?.isEmpty != false
+            room.unfinishedMention(in: String(draft[$0]))
         } == true
         let selection = suggestions.first { $0.id == highlightedMember }
         return TaskChatRouting.composerAction(highlightedMember: selection?.id, suggestedMember: suggestions.first?.id,
                                               hasUnfinishedMention: unfinishedMention, canSend: canSend)
     }
 
-    private func submit(_ draft: Binding<String>, room: TaskChatRoom, suggestions: [TaskChatMember]) {
-        switch composerAction(in: draft.wrappedValue, room: room, suggestions: suggestions) {
+    private func submit(_ draft: Binding<String>, suggestions: [TaskChatMember]) {
+        switch composerAction(in: draft.wrappedValue, suggestions: suggestions) {
         case let .completeMention(memberID):
             if let member = suggestions.first(where: { $0.id == memberID }) { chooseMention(member, in: draft) }
             return
@@ -746,13 +892,16 @@ struct TaskChatView: View {
         case .send:
             break
         }
-        let text = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let attachments = attachmentDrafts[room.id] ?? ComposerAttachmentDraft()
-        if taskChats.send(text, to: room.id, attachmentURLs: attachments.files.map(\.url),
-                          replyTo: replyTargets[room.id]) {
+        let question = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = self.draft.actionItem?.discussionPrompt(question: question) ?? question
+        let attachmentDraft = attachments ?? ComposerAttachmentDraft()
+        if taskChats.send(text, to: room.id, attachmentURLs: attachmentDraft.files.map(\.url),
+                          replyTo: replyTo, replyRecipient: replyAgent) {
             draft.wrappedValue = ""
-            attachmentDrafts[room.id] = nil
-            replyTargets[room.id] = nil
+            self.draft.actionItem = nil
+            attachments = nil
+            replyTo = nil
+            didSend()
         }
     }
 }
@@ -818,23 +967,52 @@ private enum TaskChatMessageLayout {
     static let textLeadingInset = avatarSize + avatarSpacing + messageInset
 }
 
-private struct TaskChatMessageRow: View {
+private struct TaskChatAgentRow<Content: View>: View {
+    let avatar: AgentAvatar
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        HStack(alignment: .top, spacing: TaskChatMessageLayout.avatarSpacing) {
+            avatar.padding(.top, 8).accessibilityHidden(true)
+            content
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, TaskChatMessageLayout.messageInset)
+                .padding(.vertical, 8)
+        }
+    }
+}
+
+struct TaskChatMessageRow: View {
     @EnvironmentObject private var model: AppModel
     @State private var isHovered = false
     let message: TaskChatMessage
-    let mentionRanges: (String) -> [Range<String.Index>]
+    let mentionFormatting: ChatMentionFormatting?
     let quote: TaskChatMessage?
     let revealOriginal: (UUID) -> Void
-    let reply: () -> Void
+    var attachmentURL: ((Int) -> URL?)? = nil
+    var generatedURL: ((URL) -> URL?)? = nil
+    var taskActions: ChatTaskMessageMenu? = nil
+    var reply: (() -> Void)? = nil
+    var rememberAssignment: (() -> Void)? = nil
+    var sourceMessageID: String? = nil
+    var isEmailDraftEditable = false
 
     var body: some View {
         content
             .contentShape(Rectangle())
             .onHover { isHovered = $0 }
             .contextMenu {
-                Button("Reply to This Message", systemImage: "arrowshape.turn.up.left", action: reply)
+                if let reply {
+                    Button("Reply to This Message", systemImage: "arrowshape.turn.up.left", action: reply)
+                }
+                if let rememberAssignment { Button("Remember Assignment…", action: rememberAssignment) }
+                if let taskActions { taskActions }
             }
-            .accessibilityAction(named: Text("Reply to this message"), reply)
+            .accessibilityActions {
+                if let reply { Button("Reply to this message", action: reply) }
+                if let rememberAssignment { Button("Remember Assignment…", action: rememberAssignment) }
+                if let taskActions { taskActions }
+            }
     }
 
     @ViewBuilder
@@ -842,15 +1020,24 @@ private struct TaskChatMessageRow: View {
         switch message.author {
         case .user:
             userRow
-        case let .bot(id, name, avatarColor, avatarImage):
-            let platform = model.agents.first { $0.id == id }.map { model.computerPlatform(for: $0.config) }
+        case let .bot(id, name, avatarColor, avatarImage, harness):
+            let config = model.agents.first { $0.id == id }?.config
             let avatar = AgentAvatar(name: name, avatarImage: avatarImage, avatarColor: avatarColor,
-                                    size: TaskChatMessageLayout.avatarSize)
-            agentRow(name: name, avatar: avatar, platform: platform)
+                                    harness: harness ?? config?.harness, size: TaskChatMessageLayout.avatarSize)
+            agentRow(name: name, avatar: avatar, platform: config.map { model.computerPlatform(for: $0) })
         case .notice:
             VStack(alignment: .leading, spacing: 6) {
                 Text(verbatim: message.text).font(.callout).foregroundStyle(.secondary)
                 if message.needsOpenRouterKey == true { OpenRouterKeyRecovery() }
+                if message.sandboxWasOff == true, model.canTurnOnSandbox {
+                    Button(model.hasSavedSandbox ? "Resume sandbox" : "Turn on sandbox", systemImage: "power") {
+                        Task {
+                            guard model.canTurnOnSandbox else { return }
+                            await model.start()
+                        }
+                    }
+                    .controlSize(.small)
+                }
             }
             .padding(.leading, TaskChatMessageLayout.textLeadingInset)
         }
@@ -862,14 +1049,18 @@ private struct TaskChatMessageRow: View {
             Spacer(minLength: 24)
             replyButton.padding(.top, hasBubble ? 5 : 0)
             VStack(alignment: .trailing, spacing: 4) {
+                if message.isSteering == true {
+                    Text("Steering · Sent to current turn").font(.caption).foregroundStyle(.secondary)
+                }
                 if hasBubble {
                     let shape = RoundedRectangle(cornerRadius: 20)
                     VStack(alignment: .leading, spacing: 4) {
                         if let quote {
-                            TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal, onBlack: true)
+                            TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal,
+                                               mentionFormatting: mentionFormatting, onBlack: true)
                         }
                         if !message.text.isEmpty {
-                            UserPromptBubble(prompt: message.text, mentionRanges: mentionRanges, embedded: true)
+                            UserPromptBubble(prompt: message.text, mentionRanges: mentionFormatting?.ranges(in:), embedded: true)
                         }
                     }
                     .multilineTextAlignment(.leading)
@@ -882,14 +1073,14 @@ private struct TaskChatMessageRow: View {
                         shape.strokeBorder(.white.opacity(0.15)).allowsHitTesting(false)
                     }
                 }
-                ChatMessageAttachments(names: message.attachmentNames ?? [], previews: message.attachmentPreviews)
+                ChatMessageAttachments(names: message.attachmentNames ?? [], previews: message.attachmentPreviews,
+                                       attachmentURL: attachmentURL)
             }
         }
     }
 
     private func agentRow(name: String, avatar: AgentAvatar, platform: AgentComputerPlatform?) -> some View {
-        HStack(alignment: .top, spacing: TaskChatMessageLayout.avatarSpacing) {
-            avatar.padding(.top, 8).accessibilityHidden(true)
+        TaskChatAgentRow(avatar: avatar) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
                     Text(verbatim: name).font(.callout.weight(.semibold)).lineLimit(1).help(name)
@@ -905,19 +1096,28 @@ private struct TaskChatMessageRow: View {
                     replyButton
                 }
                 if message.isPartialReply == true {
-                    Text("Partial reply").font(.caption).foregroundStyle(.secondary)
+                    Text(message.wasStopped == true ? "Stopped" : "Partial reply")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 if let quote {
-                    TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal)
+                    TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal,
+                                       mentionFormatting: mentionFormatting)
                 }
-                ChatMarkdown(markdown: message.text, mentionRanges: mentionRanges)
+                ChatReplyContent(text: message.text, messageID: sourceMessageID ?? message.id.uuidString,
+                                 mentionFormatting: mentionFormatting, latestBlockOnly: message.wasStopped == true,
+                                 isEmailDraftEditable: isEmailDraftEditable)
+                    .equatable()
+                GeneratedAttachments(text: message.text, resolve: generatedURL)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, TaskChatMessageLayout.messageInset).padding(.vertical, 8)
         }
     }
 
+    @ViewBuilder
     private var replyButton: some View {
+        if let reply { replyControl(reply) }
+    }
+
+    private func replyControl(_ reply: @escaping () -> Void) -> some View {
         Button(action: reply) {
             Label("Reply", systemImage: "arrowshape.turn.up.left")
                 .font(.callout)
@@ -936,99 +1136,207 @@ private struct TaskChatMessageRow: View {
     }
 }
 
-private struct TaskChatReplyQuote: View {
+/// The quoted message above a reply, drawn like the message card's quote block: a rounded grey
+/// container with a left accent bar, several lines of rich text, and tap to expand in place.
+private struct TaskChatQuoteCard: View {
     let message: TaskChatMessage
-    let revealOriginal: (UUID) -> Void
+    let preview: TaskChatReply.QuotePreview
+    var mentionFormatting: ChatMentionFormatting? = nil
     var onBlack = false
-
-    var body: some View {
-        let excerpt = TaskChatQuoteExcerpt(message: message, onBlack: onBlack)
-        Button {
-            revealOriginal(message.id)
-        } label: {
-            excerpt
-                .padding(.vertical, 3)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text("In reply to \(excerpt.speaker): \(excerpt.preview)"))
-        .accessibilityHint("Jump to the original message")
-        .help("Jump to the original message")
-    }
-}
-
-private struct TaskChatQuoteExcerpt: View {
-    private static let accountName = NSFullUserName().trimmingCharacters(in: .whitespacesAndNewlines)
-    let message: TaskChatMessage
     var inComposer = false
-    var onBlack = false
+    var isExpanded = false
+    @Binding var isClipped: Bool
+
+    private static let collapsedLines = 4
+    private static let composerLines = 2
+    private static let accountName = NSFullUserName().trimmingCharacters(in: .whitespacesAndNewlines)
 
     var speaker: String {
         switch message.author {
         case .user: Self.accountName.isEmpty ? String(localized: "You") : Self.accountName
-        case let .bot(_, name, _, _): name
+        case let .bot(_, name, _, _, _): name
         case .notice: "Notice"
         }
     }
 
-    var preview: String { TaskChatReply.preview(of: message) }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            header
+            HStack(alignment: .top, spacing: 6) {
+                if preview.imageCount > 0 {
+                    imageHint
+                }
+                text
+                    .lineLimit(lineLimit)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .background {
+                        if !inComposer && !isExpanded { clippingProbe }
+                    }
+            }
+        }
+        .font(.callout)
+        .multilineTextAlignment(.leading)
+        .padding(.leading, 10)
+        .padding(.trailing, 8)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(backgroundFill, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 1)
+                .fill(accentFill)
+                .frame(width: 3)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private var imageHint: some View {
+        HStack(spacing: 4) {
+            Group {
+                if let data = preview.thumbnail, let image = NSImage(data: data) {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    Image(systemName: "photo")
+                        .font(.caption)
+                }
+            }
+            .frame(width: 24, height: 24)
+            .background(accentFill.opacity(0.25))
+            .clipShape(RoundedRectangle(cornerRadius: 4))
+            if preview.imageCount > 1 {
+                Text("+\(preview.imageCount - 1)")
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 2)
+                    .background(accentFill.opacity(0.25), in: Capsule())
+            }
+        }
+        .foregroundStyle(captionFill)
+        .fixedSize()
+        .accessibilityHidden(true)
+    }
+
+    private var lineLimit: Int? {
+        if inComposer { return Self.composerLines }
+        return isExpanded ? nil : Self.collapsedLines
+    }
+
+    private var header: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "arrowshape.turn.up.left")
+                .font(.caption2)
+                .foregroundStyle(captionFill)
+                .accessibilityHidden(true)
+            Text(verbatim: speaker)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(bodyFill)
+                .lineLimit(1)
+                .help(speaker)
+            if let sentAt = message.sentAt {
+                Text(sentAt, format: .dateTime.hour().minute())
+                    .font(.caption2)
+                    .foregroundStyle(captionFill)
+                    .fixedSize()
+                    .help(sentAt.formatted(date: .abbreviated, time: .shortened))
+            }
+            Spacer(minLength: 6)
+            if !inComposer && (isClipped || isExpanded) {
+                Label(isExpanded ? "Show less" : "Show more",
+                      systemImage: isExpanded ? "chevron.up" : "chevron.down")
+                    .font(.caption2)
+                    .foregroundStyle(captionFill)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    /// Links, emphasis and mentions as styled runs, so a quote keeps its rich content while the
+    /// card stays line-clamped.
+    private var text: Text {
+        Text(ChatMarkdown.inlineAttributed(preview.text, mentionFormatting: mentionFormatting))
+            .foregroundStyle(bodyFill)
+    }
+
+    /// Detects whether the full quote needs more than the clamped number of lines by drawing it
+    /// unclamped behind the visible copy and comparing heights.
+    private var clippingProbe: some View {
+        GeometryReader { displayed in
+            let height = displayed.size.height
+            text
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .hidden()
+                .accessibilityHidden(true)
+                .onGeometryChange(for: Bool.self) {
+                    $0.size.height > height + 0.5
+                } action: { clipped in
+                    isClipped = clipped
+                }
+        }
+    }
+
+    private var bodyFill: Color { onBlack ? .white.opacity(0.92) : .primary }
+    private var captionFill: Color { onBlack ? .white.opacity(0.65) : .secondary }
+    private var backgroundFill: Color { onBlack ? .white.opacity(0.12) : Theme.bubble }
+    private var accentFill: Color {
+        onBlack ? .white.opacity(0.5) : Color(nsColor: .secondaryLabelColor).opacity(0.5)
+    }
+}
+
+private struct TaskChatReplyQuote: View {
+    let message: TaskChatMessage
+    let revealOriginal: (UUID) -> Void
+    var mentionFormatting: ChatMentionFormatting? = nil
+    var onBlack = false
+
+    @State private var isExpanded = false
+    @State private var isClipped = false
+
+    private var isExpandable: Bool { isClipped || isExpanded }
 
     var body: some View {
-        if inComposer {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: speaker)
-                    .fontWeight(.semibold)
-                    .lineLimit(1)
-                Text(verbatim: preview)
-                    .foregroundStyle(Color(nsColor: .secondaryLabelColor))
-                    .lineLimit(1)
-            }
-            .font(.caption)
-            .multilineTextAlignment(.leading)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.leading, 10).padding(.trailing, 8).padding(.vertical, 5)
-            .overlay(alignment: .leading) {
-                Rectangle()
-                    .fill(Color.primary.opacity(0.5))
-                    .frame(width: 3)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-        } else {
-            let sender = Text(verbatim: speaker).bold()
-            let excerpt = Text(verbatim: preview)
-            let styledExcerpt = onBlack
-                ? excerpt.foregroundStyle(.white.opacity(0.75))
-                : excerpt.foregroundStyle(.secondary)
-            HStack(spacing: 6) {
-                Image(systemName: "arrowshape.turn.up.left")
-                    .accessibilityHidden(true)
-                Group {
-                    if preview.isEmpty {
-                        sender
-                    } else {
-                        Text("\(sender) · \(styledExcerpt)")
-                    }
-                }
-                .lineLimit(1)
-            }
-            .font(.callout)
+        let preview = TaskChatReply.quotePreview(of: message)
+        let quote = TaskChatQuoteCard(message: message, preview: preview, mentionFormatting: mentionFormatting,
+                                     onBlack: onBlack, isExpanded: isExpanded, isClipped: $isClipped)
+        Button {
+            if isExpandable { isExpanded.toggle() } else { revealOriginal(message.id) }
+        } label: {
+            quote.contentShape(RoundedRectangle(cornerRadius: 8))
         }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button("Show Original Message", systemImage: "text.bubble") { revealOriginal(message.id) }
+        }
+        .onChange(of: message.id) {
+            isExpanded = false
+            isClipped = false
+        }
+        .accessibilityLabel(Text("In reply to \(quote.speaker): \(preview.accessibilityText)"))
+        .accessibilityHint(isExpandable
+            ? Text(isExpanded ? "Collapse the quoted message" : "Expand the quoted message")
+            : Text("Jump to the original message"))
+        .accessibilityAction(named: Text("Show the original message")) { revealOriginal(message.id) }
+        .help(isExpandable
+            ? (isExpanded ? "Show fewer lines" : "Show the whole quoted message")
+            : "Jump to the original message")
     }
 }
 
 private struct TaskChatAgentReply: View {
     let text: String
-    let mentionRanges: (String) -> [Range<String.Index>]
+    let mentionFormatting: ChatMentionFormatting?
     let quote: TaskChatMessage?
     let revealOriginal: (UUID) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let quote {
-                TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal)
+                TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal,
+                                       mentionFormatting: mentionFormatting)
             }
-            ChatMarkdown(markdown: text, mentionRanges: mentionRanges)
+            ChatMarkdown(markdown: text, mentionFormatting: mentionFormatting).equatable()
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -1041,17 +1349,20 @@ private struct TaskChatBusyCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(verbatim: "\(offer.run.displayName) is busy")
+            Text(verbatim: offer.senderName.map { "\($0) needs a reply from \(offer.run.displayName), who is busy" }
+                ?? "\(offer.run.displayName) is busy")
                 .font(.callout.weight(.medium))
-            Text(verbatim: offer.text.isEmpty ? "Image request" : offer.text)
+            Text(verbatim: offer.text.isEmpty ? "Attachment request" : offer.text)
                 .font(.caption).foregroundStyle(.secondary).lineLimit(2)
             HStack {
                 Button("Wait") { choose(.wait) }
                     .help("Keep this request in the group’s queue")
-                Button("Steer current work") { choose(.steer) }
-                    .disabled(!offer.canSteer || !session.canSteer || session.isSendingSteering)
-                    .help(offer.canSteer ? "Send this message into the active turn when it is ready"
-                                         : "Steering is unavailable for this request")
+                if offer.canSteer || offer.senderName == nil {
+                    Button("Steer current work") { choose(.steer) }
+                        .disabled(!offer.canSteer || !session.canSteer || session.isSendingSteering)
+                        .help(offer.canSteer ? "Send this request into the active turn when it is ready"
+                                             : "Steering is unavailable for this request")
+                }
                 if offer.canClone {
                     Button("Run a clone") { choose(.clone) }
                         .help("Start this request in a separate local session")
@@ -1065,102 +1376,69 @@ private struct TaskChatBusyCard: View {
     }
 }
 
+extension TaskChatReplyQueue {
+    func statusText(isChoosing: Bool) -> String {
+        if isChoosing { return "Choosing an agent…" }
+        guard let reason = waitingReason?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !reason.isEmpty else { return "Waiting to reply…" }
+        return reason
+    }
+}
+
+private struct TaskChatQueuedStatus: View {
+    let queue: TaskChatReplyQueue
+    let cancel: () -> Void
+    @State private var visibleSelectionID: UUID?
+
+    var body: some View {
+        let selectionID = queue.selectingAgentFor
+        let isChoosing = selectionID != nil && selectionID == visibleSelectionID
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.mini).accessibilityHidden(true)
+            Text(queue.statusText(isChoosing: isChoosing))
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            Button(action: cancel) {
+                Image(systemName: "xmark").font(.caption.weight(.semibold))
+            }
+            .buttonStyle(.borderless)
+            .controlSize(.small)
+            .help("Cancel queued replies")
+            .accessibilityLabel("Cancel queued replies")
+        }
+        .padding(.leading, TaskChatMessageLayout.textLeadingInset)
+        .task(id: selectionID) {
+            guard let selectionID else { return }
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            guard !Task.isCancelled else { return }
+            visibleSelectionID = selectionID
+        }
+    }
+}
+
 private struct TaskChatLiveRun: View {
     @EnvironmentObject private var model: AppModel
     let name: String
-    @ObservedObject var session: AgentSession
-    let mentionRanges: (String) -> [Range<String.Index>]
+    let session: AgentSession
+    let mentionFormatting: ChatMentionFormatting?
     let quote: TaskChatMessage?
     let revealOriginal: (UUID) -> Void
     let stop: () -> Void
     let revealApproval: (String) -> Void
     let revealActivity: () -> Void
-    let revealReply: () -> Void
     @State private var showsActivity = false
-    @State private var expandedStepID: String?
+    @State private var liveState: TaskChatLiveState?
 
     var body: some View {
-        let approvals = session.pendingActionItems
-        let approvalIDs = Set(approvals.map(\.id))
-        let transcript = ChatTranscript(session.items)
-        let replies = session.taskProgressMessages
-        let latestReplyID = replies.last?.id
-        let steps = session.items.filter { item in
-            if case .step = item.kind { return true }
-            return false
+        let approvals = liveState?.approvals ?? []
+        let status = liveState?.status ?? String(localized: "Thinking…")
+        let avatar = AgentAvatar(config: session.config, size: TaskChatMessageLayout.avatarSize)
+        TaskChatAgentRow(avatar: avatar) {
+            content(approvals: approvals, status: status)
         }
-        let status = statusTitle(steps: steps, needsApproval: !approvals.isEmpty)
-        let workspace = session.config.codexWorkspaceURL
-        let platform = model.computerPlatform(for: session.config)
-        let activityLabel = "\(name), \(platform.label), \(status)"
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Button { showsActivity.toggle() } label: {
-                    HStack(spacing: 8) {
-                        AgentAvatar(config: session.config, size: 22).accessibilityHidden(true)
-                        HStack(spacing: 5) {
-                            Text(verbatim: name).font(.callout.weight(.medium)).lineLimit(1)
-                                .help(name)
-                            AgentComputerBadge(platform: platform)
-                        }
-                        .frame(maxWidth: 111, alignment: .leading)
-                        HStack(spacing: 6) {
-                            Group {
-                                if approvals.isEmpty && !session.isStopping { ProgressView().controlSize(.mini) }
-                                else { Color.clear }
-                            }
-                            .frame(width: 14, height: 16)
-                            .accessibilityHidden(true)
-                            Text(verbatim: status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                .help(status)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        if let workspace {
-                            TaskChatWorkspaceLabel(folder: workspace)
-                                .frame(maxWidth: 110, alignment: .trailing)
-                        }
-                        Image(systemName: showsActivity ? "chevron.down" : "chevron.right")
-                            .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                            .frame(width: 12)
-                            .opacity(steps.isEmpty ? 0 : 1)
-                            .accessibilityHidden(true)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(steps.isEmpty)
-                .accessibilityLabel(workspace.map { "\(activityLabel), workspace folder \($0.path)" } ?? activityLabel)
-                .accessibilityHint(showsActivity ? "Hide action history" : "Show action history")
-                Button("Stop", role: .destructive, action: stop)
-                    .controlSize(.small).fixedSize().disabled(session.isStopping)
-            }
-            .padding(9)
-            .background(Theme.bubble, in: RoundedRectangle(cornerRadius: 10))
-            ForEach(transcript.rows) { row in
-                switch row.content {
-                case let .activity(steps):
-                    if showsActivity {
-                        ChatActivitySteps(steps: steps, isCurrentTurnRunning: session.isRunning && row.isCurrentTurn,
-                                          expandedStepSelection: $expandedStepID)
-                            .background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
-                            .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.hairline).allowsHitTesting(false) }
-                            .padding(.leading, TaskChatMessageLayout.textLeadingInset - ChatActivitySteps.titleLeadingInset)
-                    }
-                case let .message(item):
-                    // The .user row contains the generated group prompt.
-                    if item.kind == .agent {
-                        TaskChatAgentReply(text: item.text, mentionRanges: mentionRanges,
-                                           quote: item.id == replies.first?.id ? quote : nil,
-                                           revealOriginal: revealOriginal)
-                            .padding(.leading, TaskChatMessageLayout.textLeadingInset)
-                            .padding(.trailing, TaskChatMessageLayout.messageInset)
-                            .padding(.vertical, 2)
-                    } else if approvalIDs.contains(item.id) {
-                        ChatRow(item: item).environmentObject(session)
-                            .id(TaskChatView.ScrollAnchor.approval(item.id))
-                    }
-                }
-            }
+        .onReceive(TaskChatLiveState.updates(for: session)) { state in
+            if liveState != state { liveState = state }
         }
         .task(id: showsActivity) {
             guard showsActivity else { return }
@@ -1174,33 +1452,92 @@ private struct TaskChatLiveRun: View {
             guard !Task.isCancelled else { return }
             revealApproval(approval.id)
         }
-        .task(id: latestReplyID) {
-            guard latestReplyID != nil, approvals.isEmpty, !showsActivity else { return }
-            await Task.yield()
-            guard !Task.isCancelled else { return }
-            revealReply()
+    }
+
+    private func content(approvals: [ChatItem], status: String) -> some View {
+        return VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 8) {
+                    Text(verbatim: name).font(.callout.weight(.semibold)).lineLimit(1).help(name)
+                    Spacer(minLength: 0)
+                    if liveState?.isRunning == true && approvals.isEmpty && liveState?.isStopping != true {
+                        ProgressView().controlSize(.mini).accessibilityHidden(true)
+                    }
+                    Button("Stop", role: .destructive, action: stop)
+                        .controlSize(.small).fixedSize().disabled(liveState?.isStopping == true)
+                }
+                if let quote {
+                    TaskChatReplyQuote(message: quote, revealOriginal: revealOriginal,
+                                       mentionFormatting: mentionFormatting)
+                }
+                Button { showsActivity.toggle() } label: {
+                    HStack(spacing: 6) {
+                        Text(verbatim: status)
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Image(systemName: showsActivity ? "chevron.down" : "chevron.right")
+                            .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(status)
+                .accessibilityHint(showsActivity ? "Hide activity" : "Show activity")
+            }
+            if showsActivity {
+                HStack(spacing: 8) {
+                    AgentComputerBadge(platform: model.computerPlatform(for: session.config))
+                    if let workspace = session.config.codexWorkspaceURL {
+                        TaskChatWorkspaceLabel(folder: workspace)
+                    }
+                }
+            }
+            if showsActivity {
+                TaskChatLiveActivity(session: session, approvals: approvals)
+            } else {
+                ForEach(approvals) { item in taskChatApprovalRow(item, session: session) }
+            }
         }
     }
 
-    private func statusTitle(steps: [ChatItem], needsApproval: Bool) -> String {
-        if session.isStopping { return "Stopping…" }
-        if needsApproval { return "Approval needed" }
-        // Task turns have a fresh session. Prefer a step still running when tools overlap.
-        let running = steps.last { item in
-            if case .step(_, false, false, _) = item.kind { return true }
-            return false
+}
+
+private struct TaskChatLiveActivity: View {
+    @ObservedObject var session: AgentSession
+    let approvals: [ChatItem]
+    @State private var expandedStepID: String?
+
+    var body: some View {
+        let approvalIDs = Set(approvals.map(\.id))
+        ForEach(ChatTranscript(session.items).rows) { row in
+            switch row.content {
+            case let .activity(steps):
+                ChatActivitySteps(steps: steps, isCurrentTurnRunning: session.isRunning && row.isCurrentTurn,
+                                  expandedStepSelection: $expandedStepID)
+                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.hairline).allowsHitTesting(false) }
+            case let .message(item):
+                if approvalIDs.contains(item.id) { taskChatApprovalRow(item, session: session) }
+            }
         }
-        return (running ?? steps.last)?.activityStepTitle ?? "Working…"
     }
+}
+
+@MainActor
+private func taskChatApprovalRow(_ item: ChatItem, session: AgentSession) -> some View {
+    ChatRow(item: item).environmentObject(session)
+        .id(TaskChatView.ScrollAnchor.approval(item.id))
 }
 
 private enum TaskChatEditSheet: Identifiable {
     case rename(TaskChatRoom)
     case members(TaskChatRoom)
+    case assignmentCorrection(UUID, UUID)
 
     var id: UUID {
         switch self {
         case let .rename(room), let .members(room): room.id
+        case let .assignmentCorrection(_, messageID): messageID
         }
     }
 
@@ -1208,9 +1545,71 @@ private enum TaskChatEditSheet: Identifiable {
         switch self {
         case let .rename(room): TaskChatRenameSheet(room: room)
         case let .members(room): TaskChatEditor(room: room)
+        case let .assignmentCorrection(roomID, messageID):
+            TaskChatAssignmentCorrectionSheet(roomID: roomID, messageID: messageID)
         }
     }
 }
+
+private struct TaskChatAssignmentCorrectionSheet: View {
+    @EnvironmentObject private var taskChats: TaskChats
+    @Environment(\.dismiss) private var dismiss
+    @State private var responderID: UUID?
+    @State private var failure: String?
+    let roomID: UUID
+    let messageID: UUID
+
+    var body: some View {
+        let room = taskChats.rooms.first { $0.id == roomID }
+        let request = room?.messages.first { $0.id == messageID }
+        let candidates = if let room, let request {
+            taskChats.assignmentCandidates(for: request, in: room)
+        } else {
+            [TaskChatMember]()
+        }
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Remember assignment").font(.headline)
+            if let example = request.flatMap(TaskChatResponder.assignmentExample) {
+                Text(verbatim: example).foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            if candidates.isEmpty {
+                Text("No eligible group members are available for this request.")
+                    .foregroundStyle(.secondary)
+            } else {
+                Picker("Prefer for similar requests", selection: $responderID) {
+                    Text("Choose an agent").tag(nil as UUID?)
+                    ForEach(candidates) { member in
+                        Text(verbatim: "\(member.name) (@\(member.handle))").tag(Optional(member.id))
+                    }
+                }
+            }
+            if let failure {
+                Text(verbatim: failure).font(.caption).foregroundStyle(.red)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }
+                Button("Remember") {
+                    guard let responderID else { return }
+                    if taskChats.rememberAssignment(for: messageID, responderID: responderID, in: roomID) {
+                        dismiss()
+                    } else {
+                        failure = taskChats.error ?? "Couldn’t save the assignment."
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(!candidates.contains { $0.id == responderID })
+            }
+        }
+        .padding(16)
+        .frame(width: 420)
+        .onAppear {
+            responderID = room?.assignmentMemory?.first { $0.id == messageID }?.preferredResponderID
+        }
+    }
+}
+
 
 private struct TaskChatRenameSheet: View {
     @EnvironmentObject private var taskChats: TaskChats
@@ -1299,8 +1698,7 @@ struct TaskChatEditor: View {
                             Text("No members yet.").foregroundStyle(.secondary)
                         }
                         ForEach(sections.currentMembers) { profile in
-                            memberRow(profile, member: liveRoom?.members.first { $0.id == profile.id },
-                                      needsCodexAccessReview: codexAccessChanges.contains(profile.id))
+                            memberRow(profile, member: liveRoom?.members.first { $0.id == profile.id })
                         }
                     }
                 }
@@ -1378,8 +1776,7 @@ struct TaskChatEditor: View {
         })
     }
 
-    private func memberRow(_ profile: GroupMemberProfile, member: TaskChatMember? = nil,
-                           needsCodexAccessReview: Bool = false) -> some View {
+    private func memberRow(_ profile: GroupMemberProfile, member: TaskChatMember? = nil) -> some View {
         let session = model.agents.first { $0.id == profile.id }
         let isPresented = Binding(get: { presentedProfileID == profile.id }, set: { presented in
             if presented { presentedProfileID = profile.id }
@@ -1387,8 +1784,7 @@ struct TaskChatEditor: View {
         })
         return HStack(alignment: .top, spacing: 12) {
             Toggle(isOn: membership(profile.id)) {
-                TaskChatMemberLine(profile: profile, session: session,
-                                   needsCodexAccessReview: needsCodexAccessReview)
+                TaskChatMemberLine(profile: profile, session: session)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .toggleStyle(.checkbox)
@@ -1419,7 +1815,8 @@ struct TaskChatEditor: View {
         let members = (liveRoom?.members ?? []).map { member in
             memberProfile(id: member.id, name: member.name, handle: member.handle,
                           session: model.agents.first { $0.id == member.id }, model: model,
-                          needsCodexAccessReview: selectedCodexAccessChanges.contains(member.id), group: .currentMember)
+                          needsCodexAccessReview: selectedCodexAccessChanges.contains(member.id), group: .currentMember,
+                          health: health(of: member.id))
         }
         let currentMemberIDs = Set(room?.members.map(\.id) ?? [])
         let available = model.agents
@@ -1427,6 +1824,13 @@ struct TaskChatEditor: View {
             .map { memberProfile(id: $0.id, name: $0.config.name, handle: nil, session: $0,
                                  model: model, group: .available) }
         return GroupMemberSections(currentMembers: members, available: available)
+    }
+
+    /// The record the assignment panel shows, read from this group's runs on the member's setup.
+    private func health(of memberID: UUID) -> TaskChatHealth.Status? {
+        guard let roomID = liveRoom?.id ?? room?.id,
+              let config = model.agents.first(where: { $0.id == memberID })?.config else { return nil }
+        return taskChats.health(in: roomID, memberID: memberID, setup: TaskChats.setup(of: config))
     }
 
     /// Tall enough to show every row and the footer; a long member list scrolls instead.
@@ -1461,6 +1865,15 @@ private struct TaskChatProfileDetails: View {
                         .font(.caption).foregroundStyle(.secondary)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let health = row.health {
+                        TaskChatMemberStatusCard(health: health)
+                    }
+                    if let workspace = row.workspace {
+                        field("Works in", workspace.path)
+                    }
+                    ForEach(row.details, id: \.self) { detail in
+                        Text(verbatim: detail).font(.caption).foregroundStyle(.secondary)
+                    }
                     if let summary {
                         field("Can do", summary.canDo.joined(separator: ", "))
                         field("Good at", summary.goodAt.joined(separator: ", "))
@@ -1478,7 +1891,7 @@ private struct TaskChatProfileDetails: View {
                 .padding(16)
             }
         }
-        .frame(width: 420, height: 320)
+        .frame(width: 420, height: 400)
     }
 
     private func field(_ title: LocalizedStringKey, _ value: String) -> some View {
@@ -1602,7 +2015,7 @@ private struct GroupSubscriptionLimits: ViewModifier {
     let memberIDs: [UUID]
 
     func body(content: Content) -> some View {
-        let routes = model.codexLimitRoutes(for: memberIDs)
+        let routes = model.weeklyLimitRoutes(for: memberIDs)
         content.task(id: routes) {
             // One reading when the group chat opens; later readings come from the members' turns.
             guard !routes.isEmpty else { return }
@@ -1617,7 +2030,8 @@ private struct GroupSubscriptionLimits: ViewModifier {
 private func memberProfile(id: UUID, name: String, handle: String?, session: AgentSession?,
                            model: AppModel,
                            needsCodexAccessReview: Bool = false,
-                           group: GroupMemberProfile.Group = .currentMember) -> GroupMemberProfile {
+                           group: GroupMemberProfile.Group = .currentMember,
+                           health: TaskChatHealth.Status? = nil) -> GroupMemberProfile {
     var details: [String] = []
     if let mode = session?.config.localCodexSandboxMode { details.append(mode.title) }
     if needsCodexAccessReview {
@@ -1625,49 +2039,80 @@ private func memberProfile(id: UUID, name: String, handle: String?, session: Age
     }
     let route = session.map { model.memoryRoute(for: $0).displayName } ?? "Agent unavailable"
     return GroupMemberProfile(id: id, name: name, handle: handle, route: route,
-                              workspace: session?.config.codexWorkspaceURL, details: details, group: group)
+                              workspace: session?.config.codexWorkspaceURL, details: details, group: group,
+                              health: health)
 }
 
 private struct TaskChatMemberLine: View {
     @EnvironmentObject private var model: AppModel
     let profile: GroupMemberProfile
     let session: AgentSession?
-    var needsCodexAccessReview = false
 
     var body: some View {
-        HStack(spacing: 8) {
-            if let session {
-                AgentAvatar(config: session.config, size: 24).accessibilityHidden(true)
-            } else {
-                AgentAvatar(name: profile.name, avatarImage: nil, avatarColor: nil, size: 24).accessibilityHidden(true)
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(verbatim: session?.config.name ?? profile.name).font(.callout.weight(.medium)).lineLimit(1)
-                    if let session {
-                        AgentComputerBadge(platform: model.computerPlatform(for: session.config))
-                    }
-                    if let session, let limit = model.weeklyLimit(for: session.config) {
-                        TimelineView(.explicit([.distantPast, limit.resetsAt])) { context in
-                            if context.date < limit.resetsAt {
-                                Text("Weekly limit · \(limit.remainingPercent)% left")
-                                    .font(.caption).foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .help("Resets \(limit.resetsAt.formatted(date: .abbreviated, time: .shortened))")
-                            }
+        VStack(alignment: .leading, spacing: 3) {
+            // One row per member: the agent on the left, its setup's health on the right.
+            HStack(spacing: 8) {
+                if let session {
+                    AgentAvatar(config: session.config, size: 24).accessibilityHidden(true)
+                } else {
+                    AgentAvatar(name: profile.name, avatarImage: nil, avatarColor: nil, size: 24)
+                        .accessibilityHidden(true)
+                }
+                Text(verbatim: session?.config.name ?? profile.name).font(.callout.weight(.medium)).lineLimit(1)
+                if let session {
+                    AgentComputerBadge(platform: model.computerPlatform(for: session.config))
+                }
+                if let session, let limit = model.weeklyLimit(for: session.config) {
+                    TimelineView(.explicit([.distantPast, limit.resetsAt])) { context in
+                        if context.date < limit.resetsAt {
+                            Text("Weekly limit · \(limit.remainingPercent)% left")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .help("Resets \(limit.resetsAt.formatted(date: .abbreviated, time: .shortened))")
                         }
-                        .layoutPriority(1)
                     }
+                    .layoutPriority(1)
                 }
-                Text(verbatim: profile.routeLine)
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                if let workspace = profile.workspace {
-                    TaskChatWorkspaceLabel(folder: workspace, showsFullPath: needsCodexAccessReview)
+                Spacer(minLength: 8)
+                if let health = profile.health {
+                    TaskChatMemberStatus(health: health, showsBar: false)
                 }
-                ForEach(profile.details, id: \.self) { detail in
-                    Text(verbatim: detail).font(.caption).foregroundStyle(.secondary)
-                }
+            }
+            // A pending Codex access change stays on its own line: saving the sheet applies it.
+            ForEach(profile.details, id: \.self) { detail in
+                Text(verbatim: detail).font(.caption).foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+/// Confirmation for deleting a group chat, shared by the sidebar row and the open chat's header so
+/// both routes ask the same question, state the same consequence, and report the same failure.
+private struct GroupChatDeletionPrompt: ViewModifier {
+    @EnvironmentObject private var taskChats: TaskChats
+    @Binding var room: TaskChatRoom?
+    @Binding var failure: String?
+
+    func body(content: Content) -> some View {
+        content
+            .alert("Delete group chat?", isPresented: Binding(
+                get: { room != nil }, set: { if !$0 { room = nil } }
+            ), presenting: room) { room in
+                Button("Delete", role: .destructive) {
+                    if !taskChats.deleteRoom(room.id) {
+                        failure = taskChats.error ?? "The group chat could not be deleted."
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { room in
+                Text("“\(room.title)” and its task history will be permanently deleted. Any replies in progress will stop.")
+            }
+            .alert("Couldn’t delete group chat", isPresented: Binding(
+                get: { failure != nil }, set: { if !$0 { failure = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(failure ?? "")
+            }
     }
 }

@@ -11,6 +11,97 @@ enum ClaudeAccount {
         dataFolder.appendingPathComponent("claude-account", isDirectory: true)
     }
 
+    @MainActor
+    static func weeklyLimit(dataFolder: URL, sandbox: (shell: GuestShell, ip: String)?) async throws -> WeeklySubscriptionLimit? {
+        try await withMetadataProcess(dataFolder: dataFolder, sandbox: sandbox) { writer, output in
+            var requested = false
+            for await event in output.lines {
+                try Task.checkCancellation()
+                guard case let .output(line) = event else { continue }
+                if !requested {
+                    guard let supported = ClaudeUsageCheck.canRequestUsage(from: line) else { continue }
+                    guard supported else { return nil }
+                    try writer.write(contentsOf: ClaudePromptImage.streamMessage(prompt: "/usage", images: []))
+                    try writer.close()
+                    requested = true
+                } else if let limit = ClaudeUsageCheck.weeklyLimit(from: line) {
+                    return limit
+                }
+            }
+            return nil
+        }
+    }
+
+    @MainActor
+    static func modelCatalog(dataFolder: URL, sandbox: (shell: GuestShell, ip: String)?) async throws -> HarnessModelCatalog? {
+        if sandbox == nil {
+            guard BoxAccount.claude != nil else { return nil }
+            let directory = profile(in: dataFolder)
+            if !FileManager.default.fileExists(atPath: directory.path) {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                        attributes: [.posixPermissions: 0o700])
+            }
+        }
+        return try await withMetadataProcess(dataFolder: dataFolder, sandbox: sandbox) { writer, output in
+            // EOF after initialization is sufficient. No message or slash command is sent.
+            try writer.close()
+            for await event in output.lines {
+                try Task.checkCancellation()
+                if case let .output(line) = event, let catalog = ClaudeUsageCheck.modelCatalog(from: line) {
+                    return catalog
+                }
+            }
+            return nil
+        }
+    }
+
+    @MainActor
+    private static func withMetadataProcess<Value>(
+        dataFolder: URL, sandbox: (shell: GuestShell, ip: String)?,
+        read: (FileHandle, TurnProcessOutput) async throws -> Value?
+    ) async throws -> Value? {
+        try Task.checkCancellation()
+        let stdin = Pipe()
+        let writer = stdin.fileHandleForWriting
+        guard fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        defer { try? writer.close() }
+        let process: Process
+        let output: TurnProcessOutput
+        if let sandbox {
+            (process, output) = try sandbox.shell.stream(SandboxAccount.claudeMetadataCommand, on: sandbox.ip, standardInput: stdin)
+        } else {
+            let directory = profile(in: dataFolder)
+            guard let claude = BoxAccount.claude, FileManager.default.fileExists(atPath: directory.path) else { return nil }
+            process = Process()
+            process.executableURL = claude
+            process.currentDirectoryURL = directory
+            process.arguments = ClaudeUsageCheck.arguments
+            process.environment = environment(profile: directory).merging(ClaudeUsageCheck.environment) { _, value in value }
+            process.standardInput = stdin
+            output = try TurnProcessOutput(starting: process)
+        }
+        let deadline = Task {
+            do { try await Task.sleep(for: .seconds(20)) } catch { return }
+            stopMetadataProcess(process)
+        }
+        defer {
+            deadline.cancel()
+            stopMetadataProcess(process)
+        }
+        try writer.write(contentsOf: ClaudeUsageCheck.initialize)
+        return try await read(writer, output)
+    }
+
+    private static func stopMetadataProcess(_ process: Process) {
+        guard process.isRunning else { return }
+        process.terminate()
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .seconds(1)) {
+            if process.isRunning { Darwin.kill(process.processIdentifier, SIGKILL) }
+        }
+    }
+
     static func accountPlan(claude: URL, profile: URL) async -> HarnessAccountPlan? {
         guard FileManager.default.fileExists(atPath: profile.path) else { return nil }
         let process = Process()

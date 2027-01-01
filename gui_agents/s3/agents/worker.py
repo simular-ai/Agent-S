@@ -46,7 +46,7 @@ class Worker(BaseModule):
         """
         super().__init__(worker_engine_params, platform)
 
-        self.temperature = worker_engine_params.get("temperature", 0.0)
+        self.temperature = worker_engine_params.get("temperature") or 0.0
         self.use_thinking = worker_engine_params.get("model", "") in [
             "claude-opus-4-20250514",
             "claude-sonnet-4-20250514",
@@ -314,9 +314,12 @@ class Worker(BaseModule):
         plan = call_llm_formatted(
             self.generator_agent,
             format_checkers,
+            require_valid=True,
             temperature=self.temperature,
             use_thinking=self.use_thinking,
         )
+        if plan is None:
+            plan = "```python\nagent.wait(1.333)\n```"
         self.worker_history.append(plan)
         self.generator_agent.add_message(plan, role="assistant")
         logger.info("PLAN:\n %s", plan)

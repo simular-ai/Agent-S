@@ -43,6 +43,32 @@ public sealed partial class MainWindow
         await Persist();
     }
 
+    /// <summary>A new agent with the same target, provider, model, harness and approval settings.</summary>
+    private async void CloneFromMenu(object sender, RoutedEventArgs e)
+    {
+        if (RowOf(sender) is not { } agent) return;
+        var clone = agent.Clone(CloneName(agent.Name));
+        var index = conversations.IndexOf(agent);
+        conversations.Insert(index < 0 ? conversations.Count : index + 1, clone);
+        RebuildAgents();
+        Select(clone);
+        await Persist();
+    }
+
+    /// <summary>A unique 100-character name, so cloning twice never produces two sidebar rows with one name.</summary>
+    private string CloneName(string name)
+    {
+        var stem = name.Trim() is { Length: > 0 } trimmed ? trimmed : "Agent";
+        for (int copy = 1; ; copy++)
+        {
+            var suffix = copy == 1 ? " copy" : $" copy {copy}";
+            var room = Math.Max(1, 100 - suffix.Length);
+            var candidate = (stem.Length > room ? stem[..room].TrimEnd() : stem) + suffix;
+            if (!conversations.Any(existing => string.Equals(existing.Name, candidate, StringComparison.OrdinalIgnoreCase)))
+                return candidate;
+        }
+    }
+
     private async void ColorFromMenu(object sender, RoutedEventArgs e)
     {
         if (RowOf(sender) is not { } agent || sender is not MenuFlyoutItem item) return;
@@ -80,8 +106,9 @@ public sealed partial class MainWindow
     private void AgentDragStarting(object sender, DragItemsStartingEventArgs e)
     {
         dragged = (e.Items.FirstOrDefault() as AgentRow)?.Conversation;
+        if (dragged is null) { e.Cancel = true; return; }
         e.Data.RequestedOperation = DataPackageOperation.Move;
-        e.Data.SetText(dragged?.Name ?? "");
+        e.Data.SetText(dragged.Name);
     }
 
     /// <summary>Rows move only within their own section.</summary>
@@ -204,7 +231,8 @@ public sealed partial class MainWindow
         var harnesses = needsWsl ? [] : HarnessRules.Runnable(agent.Target);
         var currentHarness = agent.Target == ConversationTarget.Private ? agent.Harness ?? PrivateHarness.AgentS : agent.ThisPcHarness;
         PrivateHarness? SelectedHarness() => harness is { SelectedIndex: >= 0 } ? harnesses[harness.SelectedIndex] : null;
-        PrivateHarness? ProviderHarness() => agent.Target == ConversationTarget.Box ? null : SelectedHarness();
+        // Box runs its harness on this PC too, so it offers the same account providers as This PC and Private.
+        PrivateHarness? ProviderHarness() => SelectedHarness();
         TextBox? boxName = null;
         OllamaModelPanel? panel = null;
         if (agent.Target == ConversationTarget.Sai)
@@ -287,7 +315,7 @@ public sealed partial class MainWindow
             if (SelectedHarness() is { } replacement) agent.Harness = replacement;
             var selection = SelectedProvider(provider);
             if (selection.UsesAccount())
-            { agent.Provider = selection; agent.ModelId = null; }
+            { agent.Provider = selection; agent.Harness = selection.AccountHarness(); agent.ModelId = null; }
             else if (selection == ModelProvider.OpenRouter && (openRouterModel is null ? "" : ModelText(openRouterModel)) is { Length: > 0 } hostedModel)
             { agent.Provider = ModelProvider.OpenRouter; agent.ModelId = hostedModel; }
             else if (selection == ModelProvider.Ollama && ollamaModel?.SelectedItem is string localModel)

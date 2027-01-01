@@ -15,7 +15,7 @@ public enum SandboxAccount {
         case .codexAccount:
             variable = "CODEX_HOME"
             inheritedOverrides = "OPENAI_API_KEY CODEX_API_KEY CODEX_ACCESS_TOKEN OPENAI_BASE_URL CHATGPT_BASE_URL"
-        case .ollama, .openRouter, .openAICompatible:
+        case .ollama, .openRouter, .openAICompatible, .cerebras:
             return ""
         }
         let directory = "\"$HOME/.agent-s/\(provider.rawValue)\""
@@ -41,7 +41,7 @@ public enum SandboxAccount {
                 *) exit "$status" ;;
             esac
             """#
-        case .ollama, .openRouter, .openAICompatible:
+        case .ollama, .openRouter, .openAICompatible, .cerebras:
             return ""
         }
     }
@@ -84,6 +84,14 @@ public enum SandboxAccount {
     public static var codexAppServerCommand: String {
         profileEnvironment(for: .codexAccount) + requireCLI("codex")
             + "exec \(codex) app-server --listen stdio://"
+    }
+
+    public static var claudeMetadataCommand: String {
+        let environment = ClaudeUsageCheck.environment.sorted { $0.key < $1.key }
+            .map { SandboxFiles.quote("\($0.key)=\($0.value)") }.joined(separator: " ")
+        let arguments = ClaudeUsageCheck.arguments.map(SandboxFiles.quote).joined(separator: " ")
+        return profileEnvironment(for: .claudeAccount) + requireCLI("claude")
+            + "cd \"$CLAUDE_CONFIG_DIR\" && exec /usr/bin/timeout --kill-after=2s 20s env \(environment) claude \(arguments)"
     }
 
     /// Runs native OAuth and relays the browser URL. Keep SSH stdin open for the lifetime of the sign-in.

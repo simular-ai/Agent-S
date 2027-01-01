@@ -15,6 +15,11 @@
       <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
       <Grid Padding="16,12,12,4">
         <TextBlock x:Name="AppTitle" Text="Agent S" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="15" />
+        <Button x:Name="GroupChatsButton" AutomationProperties.AutomationId="GroupChatsButton" AutomationProperties.Name="New group chat"
+                ToolTipService.ToolTip="New group chat" Style="{StaticResource CircleButton}" HorizontalAlignment="Right" Margin="0,0,40,0"
+                Click="GroupChatsClick" IsEnabled="False">
+          <FontIcon Glyph="&#xE902;" FontSize="14" />
+        </Button>
         <Button x:Name="NewAgentButton" AutomationProperties.AutomationId="NewAgentButton" AutomationProperties.Name="New agent"
                 ToolTipService.ToolTip="New agent" Style="{StaticResource CircleButton}" HorizontalAlignment="Right" Click="NewAgent">
           <FontIcon Glyph="&#xE710;" FontSize="14" />
@@ -67,7 +72,9 @@
             <Setter Property="CornerRadius" Value="10" />
           </Style>
         </ListView.ItemContainerStyle>
-        <ListView.ItemTemplate>
+        <ListView.ItemTemplateSelector>
+          <local:SidebarChatTemplateSelector>
+            <local:SidebarChatTemplateSelector.AgentTemplate>
           <DataTemplate x:DataType="local:AgentRow">
             <!-- Rows reorder by dragging within their section, as on macOS. -->
             <Grid ColumnSpacing="12" AllowDrop="True" DragOver="RowDragOver" Drop="RowDrop" Tag="{x:Bind}">
@@ -88,6 +95,7 @@
                     <MenuFlyoutItem Text="Use default color" Click="ColorFromMenu" Tag="{x:Bind}" />
                   </MenuFlyoutSubItem>
                   <MenuFlyoutItem Text="New conversation" Click="NewConversationFromMenu" Tag="{x:Bind}"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8BD;" /></MenuFlyoutItem.Icon></MenuFlyoutItem>
+                  <MenuFlyoutItem Text="Clone agent" Click="CloneFromMenu" Tag="{x:Bind}"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8C8;" /></MenuFlyoutItem.Icon></MenuFlyoutItem>
                   <MenuFlyoutSeparator />
                   <MenuFlyoutItem Text="Move up" Click="MoveFromMenu" Tag="{x:Bind}"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE74A;" /></MenuFlyoutItem.Icon></MenuFlyoutItem>
                   <MenuFlyoutItem Text="Move down" Click="MoveFromMenu" Tag="{x:Bind}"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE74B;" /></MenuFlyoutItem.Icon></MenuFlyoutItem>
@@ -115,7 +123,24 @@
               <ProgressRing Grid.Column="2" Width="16" Height="16" IsActive="{x:Bind Working, Mode=OneWay}" />
             </Grid>
           </DataTemplate>
-        </ListView.ItemTemplate>
+            </local:SidebarChatTemplateSelector.AgentTemplate>
+            <local:SidebarChatTemplateSelector.GroupTemplate>
+              <DataTemplate x:DataType="local:GroupChatRow">
+                <Grid ColumnSpacing="12" AutomationProperties.AutomationId="GroupChatRow" AutomationProperties.Name="{x:Bind Name, Mode=OneWay}">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                  <Border Width="36" Height="36" CornerRadius="18" Background="{ThemeResource ChipBackground}">
+                    <FontIcon Glyph="&#xE902;" FontSize="16" Foreground="{ThemeResource MutedText}" />
+                  </Border>
+                  <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Text="{x:Bind Name, Mode=OneWay}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Text="{x:Bind Preview, Mode=OneWay}" Foreground="{ThemeResource MutedText}" FontSize="13" TextTrimming="CharacterEllipsis" MaxLines="1" />
+                  </StackPanel>
+                  <ProgressRing Grid.Column="2" Width="16" Height="16" IsActive="{x:Bind Working, Mode=OneWay}" />
+                </Grid>
+              </DataTemplate>
+            </local:SidebarChatTemplateSelector.GroupTemplate>
+          </local:SidebarChatTemplateSelector>
+        </ListView.ItemTemplateSelector>
       </ListView>
       <StackPanel x:Name="EmptyAgents" Grid.Row="1" Spacing="6" Padding="20,16" Visibility="Collapsed">
         <TextBlock Text="No agents yet" FontWeight="SemiBold" />
@@ -140,16 +165,28 @@
     <!-- Middle: chat -->
     <Grid x:Name="ChatPane" Grid.Column="1" Padding="24,12,24,20" RowSpacing="12" AllowDrop="True" DragOver="ChatDragOver" DragLeave="ChatDragLeave" Drop="ChatDrop">
       <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
-      <Grid>
-        <Button x:Name="ModelPill" HorizontalAlignment="Center" CornerRadius="20" Padding="16,8" Background="{ThemeResource CardBackground}"
+      <Grid ColumnSpacing="8">
+        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <Button x:Name="ModelPill" HorizontalAlignment="Left" HorizontalContentAlignment="Stretch" CornerRadius="20" Padding="12,8" Background="{ThemeResource CardBackground}"
                 BorderBrush="{ThemeResource CardBorder}" AutomationProperties.Name="Model" AutomationProperties.AutomationId="ModelPill" Click="OpenModelMenu">
-          <StackPanel Orientation="Horizontal" Spacing="8">
+          <Grid ColumnSpacing="6">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
             <FontIcon x:Name="ModelPillIcon" Glyph="&#xE753;" FontSize="14" Foreground="{ThemeResource MutedText}" />
-            <TextBlock x:Name="ModelPillText" Text="Choose an agent" />
-            <FontIcon Glyph="&#xE70D;" FontSize="11" />
-          </StackPanel>
+            <TextBlock x:Name="ModelPillText" Grid.Column="1" Text="Choose an agent" TextTrimming="CharacterEllipsis" />
+            <FontIcon Grid.Column="2" Glyph="&#xE70D;" FontSize="11" />
+          </Grid>
         </Button>
-        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="6">
+        <TextBlock x:Name="GroupChatTitle" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center"
+                   TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
+        <StackPanel x:Name="AgentHeaderActions" Grid.Column="1" Orientation="Horizontal" Spacing="6">
           <!-- As on macOS: "Ask for approval" or "Auto approve" for the selected agent. -->
           <Button x:Name="ApprovalButton" CornerRadius="16" Padding="12,6" Background="{ThemeResource CardBackground}" BorderBrush="{ThemeResource CardBorder}"
                   Click="OpenApprovalMenu" Visibility="Collapsed" AutomationProperties.Name="Approvals" AutomationProperties.AutomationId="ApprovalButton">
@@ -164,16 +201,51 @@
             <FontIcon Glyph="&#xEE49;" FontSize="14" />
           </Button>
           <Button x:Name="PanelToggle" Style="{StaticResource CircleButton}" Click="TogglePanel"
-                  ToolTipService.ToolTip="Show or hide the computer" AutomationProperties.Name="Show or hide the computer"
+                  ToolTipService.ToolTip="Show or hide the computer sidebar" AutomationProperties.Name="Show or hide the computer sidebar"
                   AutomationProperties.AutomationId="PanelToggle">
-            <FontIcon Glyph="&#xE8A0;" FontSize="14" />
+            <FontIcon Glyph="&#xE7F4;" FontSize="14" />
           </Button>
         </StackPanel>
+        <StackPanel x:Name="GroupHeaderActions" Grid.Column="1" Orientation="Horizontal" Spacing="6" Visibility="Collapsed">
+          <!-- As on macOS: "Ask for approval" or "Auto approve" for the whole group. -->
+          <Button x:Name="GroupApprovalButton" CornerRadius="16" Padding="12,6" Background="{ThemeResource CardBackground}" BorderBrush="{ThemeResource CardBorder}"
+                  Click="OpenGroupApprovalMenu" AutomationProperties.Name="Approvals" AutomationProperties.AutomationId="GroupApprovalButton">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <FontIcon x:Name="GroupApprovalIcon" Glyph="&#xEA18;" FontSize="14" />
+              <TextBlock x:Name="GroupApprovalText" Text="Approvals" />
+            </StackPanel>
+          </Button>
+          <Button x:Name="GroupPanelToggle" Style="{StaticResource CircleButton}" Click="TogglePanel"
+                  ToolTipService.ToolTip="Group computers" AutomationProperties.Name="Group computers"
+                  AutomationProperties.AutomationId="GroupPanelToggle">
+            <FontIcon Glyph="&#xE7F4;" FontSize="14" />
+          </Button>
+          <Button Style="{StaticResource CircleButton}" Click="OpenGroupContext" ToolTipService.ToolTip="Group context"
+                  AutomationProperties.Name="Group context">
+            <FontIcon Glyph="&#xE8B7;" FontSize="14" />
+          </Button>
+          <Button Style="{StaticResource CircleButton}" Click="OpenGroupActions" ToolTipService.ToolTip="Group action items"
+                  AutomationProperties.Name="Group action items">
+            <FontIcon Glyph="&#xE9D5;" FontSize="14" />
+          </Button>
+        </StackPanel>
+        <Button x:Name="UpdateButton" Grid.Row="1" Grid.ColumnSpan="2" HorizontalAlignment="Left"
+                Margin="0,6,0,0" Style="{StaticResource AccentButtonStyle}" CornerRadius="16" Padding="12,6"
+                Click="ShowUpdateDetails" Visibility="Collapsed"
+                AutomationProperties.Name="Update available" AutomationProperties.AutomationId="UpdateButton">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <FontIcon Glyph="&#xE777;" FontSize="14" />
+            <TextBlock Text="Update available" />
+          </StackPanel>
+        </Button>
       </Grid>
-      <Grid Grid.Row="1" MaxWidth="760" RowSpacing="12">
+      <Grid Grid.Row="1" MaxWidth="760">
         <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
         <InfoBar x:Name="Notice" IsOpen="False" IsClosable="True" />
-        <ScrollViewer x:Name="Transcript" Grid.Row="1" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
+        <ContentControl x:Name="GroupChatPane" Grid.Row="1" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+                        Visibility="Collapsed" />
+        <Grid x:Name="DirectChatPane" Grid.Row="1" Margin="0,12,0,0">
+        <ScrollViewer x:Name="Transcript" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
                       HorizontalContentAlignment="Stretch">
           <StackPanel Padding="0,8">
             <StackPanel x:Name="Messages" Spacing="18" />
@@ -192,12 +264,13 @@
           </StackPanel>
         </ScrollViewer>
         <!-- As on macOS: a round ↓ when you've scrolled up from the newest message. -->
-        <Button x:Name="JumpButton" Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,12"
+        <Button x:Name="JumpButton" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,12"
                 Style="{StaticResource CircleButton}" Visibility="Collapsed" Click="JumpToLatest"
                 ToolTipService.ToolTip="Jump to latest message" AutomationProperties.Name="Jump to latest message">
           <FontIcon Glyph="&#xE74B;" FontSize="14" />
         </Button>
-        <StackPanel Grid.Row="2" Spacing="8">
+        </Grid>
+        <StackPanel Grid.Row="2" Spacing="8" Margin="0,12,0,0">
           <!-- Follow-ups sent while a turn runs (FollowUps.cs). -->
           <StackPanel x:Name="QueueStrip" Spacing="6" Visibility="Collapsed" />
           <!-- Status above the composer, as on macOS: the computer is off, needs setup, or a model is missing. -->
@@ -215,6 +288,11 @@
             <StackPanel x:Name="AttachmentStrip" Orientation="Horizontal" Spacing="6" />
           </ScrollViewer>
           <TextBlock x:Name="AttachmentNote" FontSize="13" TextWrapping="Wrap" Foreground="{ThemeResource MutedText}" Visibility="Collapsed" />
+          <ListView x:Name="GroupMentionPicker" Visibility="Collapsed" MaxHeight="160"
+                    Background="{ThemeResource CardBackground}" BorderBrush="{ThemeResource CardBorder}"
+                    BorderThickness="1" CornerRadius="12" IsItemClickEnabled="True"
+                    IsTabStop="False" ItemClick="GroupMentionClicked"
+                    AutomationProperties.Name="Mention a group member" AutomationProperties.AutomationId="GroupMentionPicker" />
           <Border x:Name="ComposerBorder" CornerRadius="24" BorderThickness="1" BorderBrush="{ThemeResource CardBorder}"
                   Background="{ThemeResource CardBackground}" Padding="8,6,8,6">
             <Grid ColumnSpacing="8">
@@ -227,7 +305,7 @@
               </Button>
               <TextBox x:Name="Composer" Grid.Column="1" AllowDrop="True" DragOver="ChatDragOver" DragLeave="ChatDragLeave" Drop="ChatDrop" PlaceholderText="Ask this agent to do something…" AcceptsReturn="True" TextWrapping="Wrap"
                        MaxHeight="160" FontSize="16" BorderThickness="0" Background="Transparent" VerticalAlignment="Center" Padding="0,8"
-                       AutomationProperties.Name="Message" AutomationProperties.AutomationId="Composer" PreviewKeyDown="ComposerPreviewKeyDown" TextChanged="ComposerChanged" Paste="ComposerPaste">
+                       AutomationProperties.Name="Message" AutomationProperties.AutomationId="Composer" PreviewKeyDown="ComposerPreviewKeyDown" TextChanged="ComposerChanged" GotFocus="ComposerFocused" Paste="ComposerPaste">
                 <TextBox.Resources>
                   <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent" />
                   <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent" />
@@ -254,7 +332,40 @@
 
     <!-- Right: the agent's computer and context -->
     <Grid x:Name="ComputerPanel" Grid.Column="2" Visibility="Collapsed" Background="{ThemeResource SidebarBackground}" BorderBrush="{ThemeResource DividerBrush}" BorderThickness="1,0,0,0">
-      <ScrollViewer x:Name="PanelScroll" HorizontalScrollBarVisibility="Disabled">
+      <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+      <Border x:Name="PanelHeader" Padding="12,8" BorderBrush="{ThemeResource DividerBrush}" BorderThickness="0,0,0,1">
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+          <ToggleButton x:Name="ComputerTab" IsChecked="True" Style="{StaticResource CircleToggleButton}"
+                        ToolTipService.ToolTip="Computer" AutomationProperties.Name="Computer" AutomationProperties.AutomationId="ComputerTab">
+            <FontIcon Glyph="&#xE7F4;" FontSize="14" />
+          </ToggleButton>
+          <ToggleButton x:Name="FilesTab" Style="{StaticResource CircleToggleButton}" Visibility="Collapsed"
+                        ToolTipService.ToolTip="Files" AutomationProperties.Name="Files" AutomationProperties.AutomationId="FilesTab">
+            <FontIcon Glyph="&#xE8B7;" FontSize="14" />
+          </ToggleButton>
+          <ToggleButton x:Name="TasksTab" Style="{StaticResource CircleToggleButton}"
+                        ToolTipService.ToolTip="Tasks" AutomationProperties.Name="Tasks" AutomationProperties.AutomationId="TasksTab">
+            <FontIcon Glyph="&#xE9D5;" FontSize="14" />
+          </ToggleButton>
+          <ToggleButton x:Name="MemoryTab" Style="{StaticResource CircleToggleButton}"
+                        ToolTipService.ToolTip="Memory" AutomationProperties.Name="Memory" AutomationProperties.AutomationId="MemoryTab">
+            <FontIcon Glyph="&#xE82F;" FontSize="14" />
+          </ToggleButton>
+          <ToggleButton x:Name="GroupContextTab" Style="{StaticResource CircleToggleButton}" Visibility="Collapsed"
+                        ToolTipService.ToolTip="Context" AutomationProperties.Name="Context" AutomationProperties.AutomationId="GroupContextTab">
+            <FontIcon Glyph="&#xE8B7;" FontSize="14" />
+          </ToggleButton>
+          <ToggleButton x:Name="GroupActionsTab" Style="{StaticResource CircleToggleButton}" Visibility="Collapsed"
+                        ToolTipService.ToolTip="Action items" AutomationProperties.Name="Action items" AutomationProperties.AutomationId="GroupActionsTab">
+            <FontIcon Glyph="&#xE73A;" FontSize="14" />
+          </ToggleButton>
+          <Button Style="{StaticResource CircleButton}" Click="TogglePanel" ToolTipService.ToolTip="Hide sidebar"
+                  AutomationProperties.Name="Hide sidebar" AutomationProperties.AutomationId="CloseSidebarButton">
+            <FontIcon Glyph="&#xE711;" FontSize="14" />
+          </Button>
+        </StackPanel>
+      </Border>
+      <ScrollViewer x:Name="PanelScroll" Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
         <StackPanel>
           <StackPanel x:Name="ScreenSection" Padding="20,12,20,20" Spacing="14">
             <Grid ColumnSpacing="12">
@@ -325,13 +436,33 @@
               </Grid>
             </Border>
           </StackPanel>
-          <Border x:Name="ContextDivider" Height="1" Background="{ThemeResource DividerBrush}" />
-          <StackPanel x:Name="ContextPanel" Padding="20" Spacing="10">
-            <TextBlock Text="Context" FontSize="17" FontWeight="SemiBold" Margin="0,0,0,4" />
-            <!-- As on macOS: Action items, Memory, then Session and instructions (ContextPanel.cs). -->
-            <StackPanel x:Name="ContextSections" Spacing="10" />
-          </StackPanel>
         </StackPanel>
+      </ScrollViewer>
+      <Grid x:Name="SandboxFilesPanel" Grid.Row="1" Visibility="Collapsed" AllowDrop="True"
+            DragOver="SandboxFilesDragOver" Drop="SandboxFilesDrop">
+        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+        <StackPanel Padding="14,12" Spacing="8">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <Button x:Name="SandboxFilesUp" Content="Up" Click="SandboxFilesUpClick" AutomationProperties.AutomationId="SandboxFilesUp" />
+            <Button x:Name="SandboxFilesRefresh" Content="Refresh" Click="SandboxFilesRefreshClick" AutomationProperties.AutomationId="SandboxFilesRefresh" />
+            <Button x:Name="SandboxFilesUpload" Content="Upload" Click="SandboxFilesUploadClick" AutomationProperties.AutomationId="SandboxFilesUpload" />
+            <ProgressRing x:Name="SandboxFilesProgress" Width="22" Height="22" IsActive="False" />
+          </StackPanel>
+          <TextBlock x:Name="SandboxFileLocation" Text="~/work" TextTrimming="CharacterEllipsis" AutomationProperties.AutomationId="SandboxFileLocation" />
+          <TextBlock x:Name="SandboxFileStatus" TextWrapping="Wrap" Foreground="{ThemeResource MutedText}" />
+        </StackPanel>
+        <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
+          <StackPanel x:Name="SandboxFileRows" Padding="14,0,14,12" Spacing="6" />
+        </ScrollViewer>
+      </Grid>
+      <ScrollViewer x:Name="GroupSidebarScroll" Grid.Row="1" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel x:Name="GroupSidebarSections" Padding="16" Spacing="10" />
+      </ScrollViewer>
+      <ScrollViewer x:Name="TasksScroll" Grid.Row="1" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel x:Name="TaskSections" Padding="20" />
+      </ScrollViewer>
+      <ScrollViewer x:Name="MemoryScroll" Grid.Row="1" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel x:Name="MemorySections" Padding="20" Spacing="10" />
       </ScrollViewer>
     </Grid>
 

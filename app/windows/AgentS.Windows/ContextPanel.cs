@@ -1,6 +1,7 @@
 using AgentS.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 
 namespace AgentS.Windows;
 
@@ -43,6 +44,27 @@ public sealed partial class MainWindow
         try { new AgentMemoryStore(MemoryFolder, agent.Id).Delete(); } catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException) { }
     }
 
+    /// <summary>How many notes an agent keeps, so a group can say what joining would carry.</summary>
+    private int SavedNoteCount(Conversation agent) => MemoryOf(agent)?.Notes.Notes.Count ?? 0;
+
+    /// <summary>
+    /// Gives a new group member the notes its source agent kept, and never that agent's resumable sessions: the
+    /// group runs a conversation of its own, so it starts one.
+    /// </summary>
+    private bool CarryMemory(Conversation source, Conversation member)
+    {
+        if (MemoryOf(source)?.Notes.Notes.Count is not > 0) return true;
+        try
+        {
+            var store = new AgentMemoryStore(MemoryFolder, member.Id);
+            store.CarryNotesFrom(new AgentMemoryStore(MemoryFolder, source.Id));
+        }
+        catch (Exception error) when (error is IOException or System.Text.Json.JsonException or UnauthorizedAccessException or ArgumentException)
+        { return false; }
+        memoryDocs.Remove(member.Id);
+        return true;
+    }
+
     /// <summary>Where the agent's notes apply; Ollama recall needs the model confirmed local or hosted.</summary>
     private AgentMemoryRoute RouteOf(Conversation agent)
     {
@@ -59,7 +81,7 @@ public sealed partial class MainWindow
 
     /// <summary>Starts a memory turn: the prompt gets the instructions and recalled notes; the reply's trailer is hidden.</summary>
     private MemoryTurn BeginMemory(Conversation agent, string message, string sourceId) =>
-        new(MemoryOf(agent)?.Notes, RouteOf(agent), message, sourceId);
+        IsGroupMember(agent) ? new(null, null, message, sourceId) : new(MemoryOf(agent)?.Notes, RouteOf(agent), message, sourceId);
 
     /// <summary>Ends a memory turn: shows the last held-back text, then saves the notes it changed (only after success).</summary>
     private void FinishMemory(Conversation owner, MemoryTurn memory, bool success)
@@ -104,26 +126,80 @@ public sealed partial class MainWindow
 
     /// <summary>What the panel last showed; it's rebuilt only when this changes, not on every screen frame.</summary>
     private string? contextShown;
+    private bool selectingSidebarTab;
+
+    private void SidebarTabChecked(object sender, RoutedEventArgs e)
+    {
+        if (selectingSidebarTab) return;
+        var tab = (ToggleButton)sender;
+        SelectSidebarTab(tab);
+        if (tab == ComputerTab && shownRoom is null) _ = UpdateScreen();
+        if (tab == FilesTab) _ = ReloadSandboxFiles();
+    }
+
+    private void SidebarTabUnchecked(object sender, RoutedEventArgs e)
+    {
+        if (!selectingSidebarTab) SelectSidebarTab((ToggleButton)sender);
+    }
+
+    private void SelectSidebarTab(ToggleButton tab)
+    {
+        selectingSidebarTab = true;
+        ComputerTab.IsChecked = tab == ComputerTab;
+        FilesTab.IsChecked = tab == FilesTab;
+        TasksTab.IsChecked = tab == TasksTab;
+        MemoryTab.IsChecked = tab == MemoryTab;
+        GroupContextTab.IsChecked = tab == GroupContextTab;
+        GroupActionsTab.IsChecked = tab == GroupActionsTab;
+        selectingSidebarTab = false;
+        bool group = shownRoom is not null;
+        PanelScroll.Visibility = !group && tab == ComputerTab ? Visibility.Visible : Visibility.Collapsed;
+        SandboxFilesPanel.Visibility = !group && tab == FilesTab ? Visibility.Visible : Visibility.Collapsed;
+        TasksScroll.Visibility = !group && tab == TasksTab ? Visibility.Visible : Visibility.Collapsed;
+        MemoryScroll.Visibility = !group && tab == MemoryTab ? Visibility.Visible : Visibility.Collapsed;
+        GroupSidebarScroll.Visibility = group ? Visibility.Visible : Visibility.Collapsed;
+        if (shownRoom is { } room)
+        {
+            groupSidebarTabs[room] = tab;
+            RenderGroupSidebar();
+        }
+        if (tab != ComputerTab && (takeOver is not null || takeOverStarting)) EndTakeOver();
+    }
 
     private void UpdateContext()
     {
-        ContextPanel.Visibility = selected is null ? Visibility.Collapsed : Visibility.Visible;
+        bool group = shownRoom is not null;
+        GroupContextTab.Visibility = GroupActionsTab.Visibility = group ? Visibility.Visible : Visibility.Collapsed;
         var owner = selected;
+        TasksTab.IsEnabled = MemoryTab.IsEnabled = owner is not null || group;
+        if (group)
+        {
+            FilesTab.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var showFiles = IsPrivate && PrivateComputer.UsesWsl;
+        FilesTab.Visibility = showFiles ? Visibility.Visible : Visibility.Collapsed;
+        if (!showFiles && FilesTab.IsChecked == true) SelectSidebarTab(ComputerTab);
+        if (owner is null && ComputerTab.IsChecked != true) SelectSidebarTab(ComputerTab);
         var shown = owner is null ? "" : string.Join('|',
             owner.Id, owner.Name, owner.Target, owner.Harness, owner.Provider, owner.ModelId, owner.ComputerId, owner.BoxName, owner.SessionId,
             string.Join(',', owner.HarnessSessions.Select(s => s.Value)), owner.AccountSessions.GetValueOrDefault(owner.Provider),
             string.Join(',', owner.Entries.Where(e => e.Role == "Needs you" && !e.Answered && (e.LocalAnswer is not null || e.ApprovalId is not null)).Select(e => e.Id)),
             MemoryOf(owner)?.Notes.Revision, usage, computers.Length, ollamaInstalled?.Length, PrivateComputer.IsConfigured);
-        if (shown == contextShown && ContextSections.Children.Count > 0) return;
+        if (shown == contextShown) return;
         contextShown = shown;
-        ContextSections.Children.Clear();
+        TaskSections.Children.Clear();
+        MemorySections.Children.Clear();
         if (owner is null) return;
-        ContextSections.Children.Add(ActionItems(owner));
-        ContextSections.Children.Add(MemorySection(owner));
-        ContextSections.Children.Add(SessionSection(owner));
+        TaskSections.Children.Add(ActionItems(owner));
+        MemorySections.Children.Add(MemorySection(owner));
+        MemorySections.Children.Add(SessionSection(owner));
+        var github = new Button { Content = "GitHub context" };
+        github.Click += async (_, _) => await OpenGitHubContext();
+        MemorySections.Children.Add(github);
     }
 
-    private Expander Section(string header, UIElement content, bool expanded, Action<bool> remember)
+    private Expander Section(string header, UIElement content, bool expanded, Action<bool> remember, string automationId)
     {
         var expander = new Expander
         {
@@ -131,6 +207,7 @@ public sealed partial class MainWindow
             Content = content, IsExpanded = expanded,
             HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
         };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(expander, automationId);
         expander.Expanding += (_, _) => remember(true);
         expander.Collapsed += (_, _) => remember(false);
         return expander;
@@ -205,7 +282,7 @@ public sealed partial class MainWindow
             ShowActions();
             body.Children.Add(actions);
         }
-        return Section($"Action items ({requests.Length + work.Count})", body, showActionItems, open => showActionItems = open);
+        return Section($"Action items ({requests.Length + work.Count})", body, showActionItems, open => showActionItems = open, "SidebarActionItems");
     }
 
     /// <summary>Scrolls the chat to a pending approval ("Review").</summary>
@@ -236,7 +313,7 @@ public sealed partial class MainWindow
                 foreach (var note in notes) body.Children.Add(NoteRow(owner, note, route));
             }
         }
-        return Section("Memory", body, showMemory, open => showMemory = open);
+        return Section("Memory", body, showMemory, open => showMemory = open, "SidebarMemoryNotes");
     }
 
     private UIElement NoteRow(Conversation owner, AgentMemoryNote note, AgentMemoryRoute route)
@@ -336,7 +413,7 @@ public sealed partial class MainWindow
         {
             ConversationTarget.Sai => null,
             ConversationTarget.Private => owner.Harness ?? PrivateHarness.AgentS,
-            ConversationTarget.ThisPc => owner.ThisPcHarness,
+            ConversationTarget.ThisPc or ConversationTarget.Box => owner.ThisPcHarness,
             _ => PrivateHarness.ClaudeCode,
         };
         Pair("Harness", harness is null ? "Sai" : harness.Value == PrivateHarness.AgentS ? "Agent S (built-in)" : harness.Value.DisplayName());
@@ -358,6 +435,8 @@ public sealed partial class MainWindow
         var body = new StackPanel { Spacing = 10 };
         body.Children.Add(new TextBlock { Text = "SESSION", Style = (Style)Application.Current.Resources["SectionLabel"] });
         body.Children.Add(grid);
+        if (owner.Provider.UsesAccount() && owner.Target is (ConversationTarget.ThisPc or ConversationTarget.Private))
+            body.Children.Add(SubscriptionWeeklyUsageSection(owner));
         var (label, instructions) = Instructions(owner, harness);
         if (instructions is not null)
         {
@@ -369,13 +448,13 @@ public sealed partial class MainWindow
                 HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
             });
         }
-        return Section("Session and instructions", body, showSession, open => showSession = open);
+        return Section("Session and instructions", body, showSession, open => showSession = open, "SidebarSession");
     }
 
     /// <summary>What the harness is told, as macOS shows it: the system prompt, AGENTS.md, or Box's tools.</summary>
     private static (string Label, string? Text) Instructions(Conversation owner, PrivateHarness? harness) => owner.Target switch
     {
-        ConversationTarget.Box => ("Simular Box tools", Box.Instructions(owner.BoxName)),
+        ConversationTarget.Box => ("Simular Box tools", Box.InstructionsFor(owner.ThisPcHarness, owner.BoxName)),
         ConversationTarget.ThisPc => ("Agent S tools and approvals",
             harness == PrivateHarness.ClaudeCode ? ThisPcAgent.Instructions(ThisPcRunner.PcToolPath) : ThisPcCommand.Instructions),
         ConversationTarget.Private when harness is PrivateHarness.Codex or PrivateHarness.DeepSeek => ("AGENTS.md, written before each turn", AgentInstructions.Text(harness.Value)),

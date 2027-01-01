@@ -94,9 +94,8 @@ public sealed partial class MainWindow
     {
         Controls();
         _ = UpdateScreen();
-        if (turns.Values.Any(t => t.Owner.Target == ConversationTarget.Private)) return;
-        var waiting = followUps.FirstOrDefault(pair => pair.Key.Target == ConversationTarget.Private && conversations.Contains(pair.Key) && pair.Value.Items.Count > 0);
-        if (waiting.Key is { } owner) { waiting.Value.Paused = false; SendNext(owner); }
+        StartWaiting();
+        StartGroupTurns();
     }
 
     // ---- Status banner above the composer ---------------------------------------------------------
@@ -106,7 +105,7 @@ public sealed partial class MainWindow
 
     private ChatAccountState? GetChatAccountState(Conversation agent)
     {
-        if (!agent.Provider.UsesAccount() || agent.Target is not (ConversationTarget.ThisPc or ConversationTarget.Private))
+        if (!agent.Provider.UsesAccount() || agent.Target is not (ConversationTarget.ThisPc or ConversationTarget.Private or ConversationTarget.Box))
             return null;
         if (agent.Target == ConversationTarget.Private && !HarnessRunner.Supported)
             return new(false, false, "Set up the WSL Private computer to sign in.");
@@ -162,7 +161,7 @@ public sealed partial class MainWindow
         if (!windowClosed)
         {
             // The initial check can complete synchronously while the banner is being drawn.
-            DispatcherQueue.TryEnqueue(UpdateStatusBanner);
+            DispatcherQueue.TryEnqueue(() => { UpdateStatusBanner(); StartGroupTurns(); });
         }
     }
 
@@ -203,12 +202,16 @@ public sealed partial class MainWindow
                 banner = (missing, null);
             else if (agent.Target == ConversationTarget.ThisPc && (account = GetChatAccountState(agent)) is { SignedIn: false })
                 banner = (account.Text, account.Action);
-            else if (agent.Target == ConversationTarget.Box && Secrets.ReadBox() is null) banner = ("Add your Simular Box key to chat.", "Settings");
+            else if (agent.Target == ConversationTarget.Box && !BoxAccount.Connected) banner = ("Connect Simular Box to chat.", "Settings");
+            else if (agent.Target == ConversationTarget.Box && BoxRunner.Missing(agent.ThisPcHarness) is { } boxMissing) banner = (boxMissing, null);
+            else if (agent.Target == ConversationTarget.Box && (account = GetChatAccountState(agent)) is { SignedIn: false }) banner = (account.Text, account.Action);
             else if (agent.Target == ConversationTarget.Sai && client is null) banner = ("Connect your Sai account to chat.", "Settings");
             else if (agent.Target is ConversationTarget.ThisPc or ConversationTarget.Box && agent.Provider == ModelProvider.OpenRouter && Secrets.ReadOpenRouter() is null)
                 banner = ("Add your OpenRouter key to chat.", "Settings");
         }
-        SendButton.IsEnabled = !busy && storageReady && selected is not null && HasDraft && account is not { SignedIn: false };
+        SendButton.IsEnabled = !busy && HasDraft && (shownRoom is { } room
+            ? groupStorageReady && room.Members.Any(member => member.Active)
+            : storageReady && selected is not null && account is not { SignedIn: false });
         StatusBanner.Visibility = banner is null ? Visibility.Collapsed : Visibility.Visible;
         if (banner is not { } shown) return;
         StatusBannerText.Text = shown.Text;
@@ -222,7 +225,7 @@ public sealed partial class MainWindow
         switch (StatusBannerAction.Content as string)
         {
             case "Set up": preferPrivate = true; NewAgent(sender, e); break;
-            case "Turn on": if (!panelOpen) TogglePanel(this, e); await StartPrivateScreen(); break;
+            case "Turn on": ShowComputerPanel(); await StartPrivateScreen(); break;
             case "Settings": Accounts(sender, e); break;
             case "Sign in":
             case "Retry":
@@ -268,7 +271,8 @@ public sealed partial class MainWindow
         {
             if (!IsBox || !panelOpen || busy || boxState != "Running" || IsWorking(selected)) return;
             if (selected is not { } owner || BoxRunner.Client() is not { } box) return;
-            try { if (await box.Screenshot(owner.BoxName) is { } png && selected == owner) await ShowPrivateScreen(png, ScreenKindFor(owner)!); }
+            var kind = ScreenKindFor(owner)!;
+            try { if (await box.Screenshot(owner.BoxName) is { } png && selected == owner) await ShowPrivateScreen(png, kind); }
             catch (Exception error) when (error is BoxException or TaskCanceledException or HttpRequestException) { }
         };
         boxScreen.Start();

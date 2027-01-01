@@ -102,6 +102,7 @@ SPARKLE_FRAMEWORK="$APP/Contents/Frameworks/Sparkle.framework"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp "$BIN_DIR/AgentS" "$APP/Contents/MacOS/AgentS"
+ditto "$BIN_DIR/AgentS_AgentS.bundle" "$APP/Contents/Resources/AgentS_AgentS.bundle"
 cp "$APP_INFO" "$APP/Contents/Info.plist"
 cp "$APP_ICON" "$APP/Contents/Resources/AppIcon.icns"
 cp Resources/ThirdPartyNotices.txt Resources/Sparkle-LICENSE "$APP/Contents/Resources/"
@@ -114,6 +115,9 @@ mkdir -p "$APP/Contents/Helpers" "$APP/Contents/Resources/DeepSeek"
 ./scripts/build-sandbox-network.sh "$MINIMUM_OS" "$APP"
 cp "$RUNTIME/bin/node" "$APP/Contents/Helpers/node"
 cp -R "$RUNTIME/node_modules" "$RUNTIME/package.json" "$RUNTIME/NODE-LICENSE" "$APP/Contents/Resources/DeepSeek/"
+MAC_RUNTIME="$APP/Contents/Resources/MacRuntime"
+cp -R "$RUNTIME/MacRuntime" "$MAC_RUNTIME"
+cp MacRuntime/mac-ui.mts "$MAC_RUNTIME/"
 IDENTITY=${SIGN_IDENTITY:-}
 if [ -z "$IDENTITY" ] && security find-certificate -c "Agent S Development" >/dev/null 2>&1; then
   IDENTITY="Agent S Development"
@@ -130,6 +134,8 @@ codesign --force --sign "${IDENTITY:--}" --options runtime "$@" "$SPARKLE_CONTEN
 codesign --force --sign "${IDENTITY:--}" --options runtime "$@" "$SPARKLE_FRAMEWORK"
 
 # The native modules Node loads must share the app's Team ID.
+codesign --force --sign "${IDENTITY:--}" --options runtime "$@" \
+  "$MAC_RUNTIME/node_modules/@simular-ai/simulang-js-darwin-arm64/simulang-js.darwin-arm64.node"
 while IFS= read -r file; do
   codesign --force --sign "${IDENTITY:--}" --options runtime "$@" "$APP/Contents/Resources/DeepSeek/node_modules/$file"
 done < "$RUNTIME/mach-o.txt"
@@ -149,4 +155,6 @@ fi
 codesign --force --sign "${IDENTITY:--}" --options runtime "$@" \
   --entitlements "$APP_ENTITLEMENTS" "$APP"
 codesign --verify --deep --strict --verbose=1 "$APP"
+"$APP/Contents/Helpers/node" "$MAC_RUNTIME/mac-ui.mts" check-runtime
+"$APP/Contents/Helpers/node" scripts/test-mac-runtime.mjs "$MAC_RUNTIME"
 echo "Built $APP"

@@ -45,14 +45,21 @@ enum MacAccess {
         let fm = FileManager.default
         try fm.createDirectory(at: bin, withIntermediateDirectories: true)
         try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: bin.deletingLastPathComponent().path)
-        let files: [(String, String, Int)] = [
-            (macTool, MacAgent.macTool, 0o700),
-            (bin.appendingPathComponent("mac-ui.mts").path, MacAgent.macUIScript, 0o600),
-        ]
-        for (path, content, mode) in files {
-            try Data(content.utf8).write(to: URL(fileURLWithPath: path), options: .atomic)
-            try fm.setAttributes([.posixPermissions: mode], ofItemAtPath: path)
-        }
+        let quoted = "'" + contents.path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        let wrapper = MacAgent.macTool.replacingOccurrences(of: "__APP_CONTENTS__", with: quoted)
+        try Data(wrapper.utf8).write(to: URL(fileURLWithPath: macTool), options: .atomic)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: macTool)
+    }
+
+    private static var contents: URL { Bundle.main.bundleURL.appendingPathComponent("Contents") }
+
+    static var hasAutomationRuntime: Bool {
+        let fm = FileManager.default
+        let runtime = contents.appendingPathComponent("Resources/MacRuntime")
+        return fm.isExecutableFile(atPath: contents.appendingPathComponent("Helpers/node").path)
+            && ["mac-ui.mts", "node_modules/@simular-ai/simulang-js/wrapped.js",
+                "node_modules/@simular-ai/simulang-js-darwin-arm64/simulang-js.darwin-arm64.node"]
+                .allSatisfy { fm.isReadableFile(atPath: runtime.appendingPathComponent($0).path) }
     }
 
     /// Remove the files from older releases without following redirected directories or removing directories.
@@ -68,8 +75,8 @@ enum MacAccess {
         _ = unlinkat(tools, "approve-hook", 0)
     }
 
-    /// simulang, from npm (nvm, Homebrew's node or the system's).
-    static var simulang: URL? {
+    /// Preserve existing PATH discovery for user-installed command-line tools.
+    private static var simulang: URL? {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         var candidates = ["/opt/homebrew/bin/simulang", "/usr/local/bin/simulang"]
         let nvm = "\(home)/.nvm/versions/node"
@@ -118,6 +125,11 @@ final class ApprovalServer: @unchecked Sendable {
     typealias CommandResult = (text: String, success: Bool, image: Data?)
     var runCommand: @MainActor (_ agent: String, _ turn: String, _ command: String) async -> CommandResult = {
         _, _, _ in ("This turn has ended.", false, nil)
+    }
+
+    var runContextTool: @MainActor (_ agent: String, _ turn: String, _ name: String,
+                              _ arguments: [String: Any]) async -> (text: String, success: Bool) = {
+        _, _, _, _ in ("This turn has ended.", false)
     }
 
     static func claudeToolConfig(port: UInt16) throws -> String {
@@ -214,14 +226,16 @@ final class ApprovalServer: @unchecked Sendable {
         case "ping":
             reply["result"] = [String: String]()
         case "tools/list":
-            reply["result"] = ["tools": [[
+            let command: [String: Any] = [
                 "name": "mac_command", "description": "Ask Agent S to run a shell command on this Mac.",
                 "inputSchema": ["type": "object", "properties": ["command": ["type": "string"]],
                                 "required": ["command"], "additionalProperties": false],
-            ]]]
+            ]
+            reply["result"] = ["tools": [command] + ContextTool.definitions]
         case "tools/call":
-            if params["name"] as? String == "mac_command",
-               let command = (params["arguments"] as? [String: Any])?["command"] as? String,
+            let arguments = params["arguments"] as? [String: Any]
+            let name = params["name"] as? String
+            if name == "mac_command", let command = arguments?["command"] as? String,
                !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !command.contains("\0") {
                 let result = await runCommand(agent, turn, command)
                 var content = [["type": "text", "text": result.text]]
@@ -229,8 +243,12 @@ final class ApprovalServer: @unchecked Sendable {
                     content.append(["type": "image", "mimeType": "image/png", "data": image.base64EncodedString()])
                 }
                 reply["result"] = ["isError": !result.success, "content": content]
+            } else if let name, ContextTool.labels[name] != nil,
+                      arguments != nil || params["arguments"] == nil {
+                let result = await runContextTool(agent, turn, name, arguments ?? [:])
+                reply["result"] = ["isError": !result.success, "content": [["type": "text", "text": result.text]]]
             } else {
-                reply["error"] = ["code": -32602, "message": "The Mac command is missing or invalid."]
+                reply["error"] = ["code": -32602, "message": "The tool or its arguments are invalid."]
             }
         default:
             reply["error"] = ["code": -32601, "message": "Unknown method."]

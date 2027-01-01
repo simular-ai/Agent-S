@@ -1,5 +1,5 @@
 {
-  "originHash" : "6155d3379671c1ee66c75c57fc7dd34c4d1801108788fae66b4f0ba66c0e31f0",
+  "originHash" : "fc2e61bae0c70cd816847252f1a23a88465b0f0b25755b76df2669908d44e342",
   "pins" : [
     {
       "identity" : "highlightswift",
@@ -8,6 +8,14 @@
       "state" : {
         "revision" : "af38c32bf2625e96e10c2dd5fbc105984e61a2e5",
         "version" : "1.2.0"
+      }
+    },
+    {
+      "identity" : "openui",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/thesysdev/openui.git",
+      "state" : {
+        "revision" : "026b3d6e57e47c9cdc6fcfc1905210c863f10296"
       }
     },
     {
@@ -62,6 +70,15 @@
       "state" : {
         "revision" : "16c3fd6b292d4ef011f120fa55db38d2af8b9b27",
         "version" : "8.0.1"
+      }
+    },
+    {
+      "identity" : "swift-syntax",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/swiftlang/swift-syntax.git",
+      "state" : {
+        "revision" : "050f1a346fbbac0ca2cfb15a95274f7bd1cf0ccf",
+        "version" : "604.0.0"
       }
     },
     {

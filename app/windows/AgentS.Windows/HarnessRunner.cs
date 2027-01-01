@@ -15,6 +15,7 @@ internal static class HarnessRunner
     private static string WslExe => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "wsl.exe");
     private static string GuestFolder => Path.Combine(AppContext.BaseDirectory, "Guest");
     private static readonly SemaphoreSlim installGate = new(1, 1);
+    private static readonly SemaphoreSlim relayGate = new(1, 1);
     private static readonly Dictionary<ModelProvider, Task> accountSignIns = [];
     private static bool installed;
     private static Process? relayProcess;
@@ -70,7 +71,7 @@ internal static class HarnessRunner
         {
             if (installed) return;
             var script = new StringBuilder("set -e\nmkdir -p /usr/local/lib/sai/new\n");
-            foreach (var name in new[] { "agent-s-env.sh", "web", "web.mjs", "ui", "ui.ts", "agent-s-x11-socket.py", "agent-s-ollama-relay.py" })
+            foreach (var name in new[] { "agent-s-env.sh", "web", "web.mjs", "ui", "ui.ts", "desktop-lease", "agent-s-x11-socket.py", "agent-s-ollama-relay.py" })
                 script.Append($"echo '{Asset(name)}' | base64 -d > /usr/local/lib/sai/new/{name}\n");
             script.Append($"echo '{Asset("install-harnesses.sh")}' | base64 -d > /tmp/agent-s-install.sh\n");
             script.Append($"bash /tmp/agent-s-install.sh {HarnessCommand.DeepSeekVersion}\n");
@@ -122,6 +123,13 @@ internal static class HarnessRunner
     /// <summary>Starts the guest's 127.0.0.1:11434 relay to the host's Ollama, if it isn't running.</summary>
     public static async Task EnsureRelay(CancellationToken cancellation)
     {
+        await relayGate.WaitAsync(cancellation);
+        try { await StartRelay(cancellation); }
+        finally { relayGate.Release(); }
+    }
+
+    private static async Task StartRelay(CancellationToken cancellation)
+    {
         if (relayProcess is { HasExited: false }) return;
         // A relay left from an earlier app run would still hold the port.
         await Stream(["-d", WslComputer.Distro, "-u", "agent", "--exec", "pkill", "-f", "agent-s-ollama-relay"], null,
@@ -154,7 +162,7 @@ internal static class HarnessRunner
             finally { if (relayProcess == process) StopRelay(); }
         });
         // Give the listener a moment to bind before the harness connects.
-        await Task.Delay(400, cancellation);
+        await Task.Delay(400, CancellationToken.None);
         if (process.HasExited) throw new PrivateComputerException("The model relay in the Private computer stopped. Try Stop computer, then send again.");
     }
 
@@ -169,7 +177,7 @@ internal static class HarnessRunner
 
     /// <summary>Runs one turn and yields its events. Cancelling stops the harness's whole process group.</summary>
     public static async IAsyncEnumerable<HarnessEvent> Run(PrivateHarness harness, string prompt, string? resume, string model,
-        ModelProvider provider, [EnumeratorCancellation] CancellationToken cancellation)
+        ModelProvider provider, string turnId, [EnumeratorCancellation] CancellationToken cancellation)
     {
         // For OpenRouter the guest gets the proxy's token; the key itself never enters the guest.
         string? apiKey = null;
@@ -179,10 +187,16 @@ internal static class HarnessRunner
             apiKey = ThisPcRunner.OpenRouterProxy().Token;
         }
         // setsid makes this bash the leader of a new process group, so Stop can end everything it started.
-        var script = ". /usr/local/lib/sai/agent-s-env.sh\n"
-            + "mkdir -p ~/work ~/.local/state/agent-s\n"
-            + "echo $$ > ~/.local/state/agent-s/turn.pid\n"
-            + HarnessCommand.Build(harness, prompt, resume, model, provider, apiKey) + "\n";
+        var script = $"""
+            set -e
+            umask 077
+            export AGENT_S_DESKTOP_TURN={HarnessCommand.Quote(turnId)}
+            export AGENT_S_TURN_DIR="$HOME/.local/state/agent-s/turns/$AGENT_S_DESKTOP_TURN"
+            mkdir -p "$HOME/work" "$AGENT_S_TURN_DIR"
+            echo $$ > "$AGENT_S_TURN_DIR/pid"
+            . /usr/local/lib/sai/agent-s-env.sh
+            {HarnessCommand.Build(harness, prompt, resume, model, provider, apiKey)}
+            """;
         var start = new ProcessStartInfo(WslExe)
         {
             UseShellExecute = false, CreateNoWindow = true,
@@ -198,43 +212,53 @@ internal static class HarnessRunner
             while (await process.StandardError.ReadLineAsync() is { } line)
                 lock (errors) { errors.Enqueue(line); if (errors.Count > 8) errors.Dequeue(); }
         });
-        await process.StandardInput.WriteAsync(script.Replace("\r\n", "\n"));
-        process.StandardInput.Close();
-
-        using var stop = cancellation.Register(() => _ = Kill(process));
-        bool finished = false;
-        while (true)
-        {
-            string? line;
-            try { line = await process.StandardOutput.ReadLineAsync(cancellation); }
-            catch (OperationCanceledException) { break; }
-            if (line is null) break;
-            foreach (var item in HarnessStream.Parse(harness, line))
-            {
-                if (item is HarnessFinished) finished = true;
-                yield return item;
-            }
-        }
-        cancellation.ThrowIfCancellationRequested();
-        await process.WaitForExitAsync(CancellationToken.None);
-        await stderr;
-        if (!finished)
-        {
-            string detail;
-            lock (errors) detail = string.Join(' ', errors).Trim();
-            if (detail.Contains("command not found", StringComparison.Ordinal)) installed = false;
-            throw new PrivateComputerException($"{harness.DisplayName()} ended without finishing the turn"
-                + (detail.Length > 0 ? $": {(detail.Length > 400 ? detail[^400..] : detail)}" : $" (exit code {process.ExitCode})."));
-        }
-    }
-
-    private static async Task Kill(Process process)
-    {
         try
         {
-            await Stream(["-d", WslComputer.Distro, "-u", "agent", "--exec", "/bin/bash", "-c",
-                "p=$(cat ~/.local/state/agent-s/turn.pid 2>/dev/null) && kill -TERM -- -\"$p\" 2>/dev/null; true"], null,
-                _ => { }, _ => { }, TimeSpan.FromSeconds(15), CancellationToken.None);
+            await process.StandardInput.WriteAsync(script.Replace("\r\n", "\n").AsMemory(), cancellation);
+            process.StandardInput.Close();
+            bool finished = false;
+            while (await process.StandardOutput.ReadLineAsync(cancellation) is { } line)
+            {
+                foreach (var item in HarnessStream.Parse(harness, line))
+                {
+                    if (item is HarnessFinished) finished = true;
+                    yield return item;
+                }
+            }
+            await process.WaitForExitAsync(cancellation);
+            await stderr.WaitAsync(cancellation);
+            if (!finished)
+            {
+                string detail;
+                lock (errors) detail = string.Join(' ', errors).Trim();
+                if (detail.Contains("command not found", StringComparison.Ordinal)) installed = false;
+                throw new PrivateComputerException($"{harness.DisplayName()} ended without finishing the turn"
+                    + (detail.Length > 0 ? $": {(detail.Length > 400 ? detail[^400..] : detail)}" : $" (exit code {process.ExitCode})."));
+            }
+        }
+        finally { await FinishTurn(turnId, process, cancellation.IsCancellationRequested); }
+    }
+
+    private static async Task FinishTurn(string turnId, Process process, bool cancelled)
+    {
+        const string cleanup = """
+            export AGENT_S_DESKTOP_TURN="$1"
+            dir="$HOME/.local/state/agent-s/turns/$1"
+            if [[ "$2" == stop && -f "$dir/pid" ]] && read -r pid < "$dir/pid" && [[ "$pid" =~ ^[1-9][0-9]+$ ]]; then
+                kill -TERM -- "-$pid" 2>/dev/null || true
+                for _ in {1..10}; do
+                    kill -0 -- "-$pid" 2>/dev/null || break
+                    sleep 0.1
+                done
+                kill -KILL -- "-$pid" 2>/dev/null || true
+            fi
+            /usr/local/lib/sai/desktop-lease release
+            rm -rf -- "$dir"
+            """;
+        try
+        {
+            await Stream(WslComputer.AsAgent("/bin/bash", "-c", cleanup.Replace("\r\n", "\n"), "_",
+                turnId, cancelled || !process.HasExited ? "stop" : "done"), null, _ => { }, _ => { }, TimeSpan.FromSeconds(10), CancellationToken.None);
         }
         catch (Exception) { }
         if (!process.HasExited) { try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { } }

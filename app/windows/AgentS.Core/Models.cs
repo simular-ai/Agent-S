@@ -33,6 +33,8 @@ public sealed class Conversation
     public string ComputerId { get; set; } = "";
     public string? ModelId { get; set; }
     public string? SessionId { get; set; }
+    /// <summary>Files already copied to this agent's Private computer for follow-up turns.</summary>
+    public List<string> PrivateAttachmentPaths { get; set; } = [];
     /// <summary>The program that runs turns. Null defaults to Agent S for Private and Claude Code for This PC.</summary>
     public PrivateHarness? Harness { get; set; }
     /// <summary>The harness's own session to resume, per harness, so switching back continues where it was.</summary>
@@ -72,6 +74,13 @@ public sealed class Conversation
     public string? Color { get; set; }
     public List<ChatEntry> Entries { get; set; } = [];
     public override string ToString() => Name;
+
+    /// <summary>A new agent with the same route and settings, but no conversation, session or attachments.</summary>
+    public Conversation Clone(string name) => new()
+    {
+        Name = name, Target = Target, ComputerId = ComputerId, ModelId = ModelId,
+        Harness = Harness, Provider = Provider, AutoApprove = AutoApprove, BoxName = BoxName, Color = Color,
+    };
 
     /// <summary>"Claude Code · gemma4", "Sai · auto": the sidebar preview before there's a conversation, as on macOS.</summary>
     public string Summary() => Target switch

@@ -24,7 +24,8 @@ public sealed partial class MainWindow
         new("Sai", "sapi_", new Uri("https://platform.simular.ai/api-keys"), "Sign in, click Create key, then copy it (it's shown once).", "SaiApiKey",
             Secrets.Read, key => _ = UseSaiKey(key), () => _ = UseSaiKey(null)),
         new("Simular Box", "cb_", Box.Portal, "Sign in, click Create key under Keys and devices, then copy it (it's shown once).", "BoxApiKey",
-            Secrets.ReadBox, Secrets.SaveBox, Secrets.DeleteBox),
+            Secrets.ReadBox, key => { Secrets.SaveBox(key); BoxConnectionChanged(); },
+            () => { Secrets.DeleteBox(); BoxConnectionChanged(); }),
         new("OpenRouter", "sk-or-", new Uri("https://openrouter.ai/keys"), "Sign in, click Create Key, then copy it. Setting a credit limit on it is a good idea.", "OpenRouterApiKey",
             Secrets.ReadOpenRouter, Secrets.SaveOpenRouter, Secrets.DeleteOpenRouter),
     ];
@@ -117,8 +118,14 @@ public sealed partial class MainWindow
         }
 
         // ---- Accounts ----
+        using var boxSignIn = new CancellationTokenSource();
         content.Children.Add(Header("Accounts"));
-        foreach (var kind in KeyKinds) content.Children.Add(KeySetup(kind));
+        foreach (var kind in KeyKinds)
+        {
+            if (kind.AutomationId == "BoxApiKey")
+                content.Children.Add(BoxSignInPanel(boxSignIn.Token, BoxConnectionChanged, allowDisconnect: true));
+            content.Children.Add(KeySetup(kind));
+        }
         var zdr = ZdrToggle(AppSettings.Current.OpenRouterRequiresZdr);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(zdr, "OpenRouterZdr");
         zdr.Toggled += (_, _) => { AppSettings.Current.OpenRouterRequiresZdr = zdr.IsOn; AppSettings.Current.Save(); UpdateBadges(); };
@@ -148,17 +155,28 @@ public sealed partial class MainWindow
 
         // ---- Updates ----
         content.Children.Add(Header("Updates"));
-        var version = Assembly.GetExecutingAssembly().GetName().Version;
-        var current = version is null ? "0.0.0" : $"{version.Major}.{version.Minor}.{version.Build}";
+        var current = CurrentVersion;
         var updateStatus = Muted($"{AppIdentity.Name} {current}");
+        var updateNotes = new TextBlock
+        {
+            TextWrapping = TextWrapping.Wrap, FontSize = 13, Foreground = Theme("MutedText"),
+            Visibility = Visibility.Collapsed,
+        };
         var checkUpdates = new Button { Content = "Check for Updates…" };
-        var restartUpdate = new Button { Content = "Restart to update", Visibility = Visibility.Collapsed };
+        var restartUpdate = new Button { Content = "Install and restart", Visibility = Visibility.Collapsed };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(checkUpdates, "CheckForUpdates");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(restartUpdate, "RestartToUpdate");
         void RefreshUpdate()
         {
-            if (availableUpdate is not { } available) return;
-            updateStatus.Text = $"Agent S {available.TargetFullRelease.Version} is available.";
+            if (availableUpdate is not { } available)
+            {
+                updateNotes.Visibility = Visibility.Collapsed;
+                restartUpdate.Visibility = Visibility.Collapsed;
+                return;
+            }
+            updateStatus.Text = $"{AppIdentity.Name} {available.TargetFullRelease.Version} is available (you have {current}).";
+            updateNotes.Text = ReleaseNotes(available.TargetFullRelease);
+            updateNotes.Visibility = updateNotes.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             restartUpdate.Visibility = Visibility.Visible;
         }
         RefreshUpdate();
@@ -168,7 +186,7 @@ public sealed partial class MainWindow
             updateStatus.Text = "Checking…";
             updateStatus.Text = updateManager is not null
                 ? await CheckInstalledUpdate(notify: false) : await CheckForUpdates(current);
-            restartUpdate.Visibility = availableUpdate is not null ? Visibility.Visible : Visibility.Collapsed;
+            RefreshUpdate();
             checkUpdates.IsEnabled = true;
         };
         restartUpdate.Click += async (_, _) =>
@@ -178,7 +196,7 @@ public sealed partial class MainWindow
             updateStatus.Text = await RestartWithUpdate();
             checkUpdates.IsEnabled = restartUpdate.IsEnabled = true;
         };
-        content.Children.Add(updateStatus); content.Children.Add(checkUpdates); content.Children.Add(restartUpdate);
+        content.Children.Add(updateStatus); content.Children.Add(updateNotes); content.Children.Add(checkUpdates); content.Children.Add(restartUpdate);
 
         content.Children.Add(Muted("Ollama runs models on this PC. Simular Box agents run their harness on this PC and use the Box's tools. Agent S adds your OpenRouter key to each OpenRouter request itself."));
         dialog = new ContentDialog
@@ -187,7 +205,8 @@ public sealed partial class MainWindow
             CloseButtonText = "Done", XamlRoot = Root.XamlRoot,
         };
         _ = CheckOllama();
-        await dialog.ShowAsync();
+        try { await dialog.ShowAsync(); }
+        finally { boxSignIn.Cancel(); }
         UpdateBadges(); Controls();
     }
 

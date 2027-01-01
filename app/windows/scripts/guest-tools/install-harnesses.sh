@@ -14,8 +14,11 @@ install -m 0644 "$lib/new/agent-s-env.sh" "$lib/agent-s-env.sh"
 install -m 0644 "$lib/new/web.mjs" "$lib/web.mjs"
 install -m 0644 "$lib/new/ui.ts" "$lib/ui.ts"
 install -m 0644 "$lib/new/agent-s-x11-socket.py" "$lib/agent-s-x11-socket.py"
-install -m 0755 "$lib/new/web" /usr/local/bin/web
-install -m 0755 "$lib/new/ui" /usr/local/bin/ui
+install -m 0755 "$lib/new/desktop-lease" "$lib/desktop-lease"
+install -m 0755 "$lib/new/web" "$lib/web-action"
+install -m 0755 "$lib/new/ui" "$lib/ui-action"
+ln -sfn "$lib/desktop-lease" /usr/local/bin/web
+ln -sfn "$lib/desktop-lease" /usr/local/bin/ui
 install -m 0755 "$lib/new/agent-s-ollama-relay.py" /usr/local/bin/agent-s-ollama-relay
 rm -rf "$lib/new"
 

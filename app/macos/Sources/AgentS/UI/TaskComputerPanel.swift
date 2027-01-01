@@ -2,20 +2,48 @@ import SwiftUI
 import AgentSCore
 import Virtualization
 
+/// What the group's computer panel shows: the members' computers, or the local sandbox's files when
+/// a member works there. A single agent's computer panel offers the same Screen and Files choice.
+enum TaskComputerPanelMode: String, CaseIterable, Identifiable {
+    case computers
+    case files
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .computers: return "Computers"
+        case .files: return "Files"
+        }
+    }
+
+    /// Files belong to the sandbox, so a group without one only has computers to show.
+    static func modes(includingSandbox: Bool) -> [Self] {
+        includingSandbox ? allCases : [.computers]
+    }
+}
+
 /// Screens and takeover controls for the computers a group's members use.
 struct TaskComputerPanel: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var taskChats: TaskChats
     let room: TaskChatRoom
     @Binding var expandedComputer: TaskComputerID?
+    @State private var mode: TaskComputerPanelMode = .computers
 
     var body: some View {
         let computers = room.computers
+        let sandbox = computers.first { $0.id == .sandbox }
         let selected = computers.first { $0.id == expandedComputer }
         let activeMemberIDs = Set(taskChats.activeRuns(for: room.id).map(\.member.id))
         VStack(spacing: 0) {
-            header(isExpanded: selected != nil)
-            Divider()
+            if selected != nil {
+                expandedHeader
+                Divider()
+            } else if !computers.isEmpty {
+                listHeader(sandbox: sandbox)
+                Divider()
+            }
             if let error = model.groupComputerControlError(in: room.id) {
                 Text(verbatim: error)
                     .font(.callout).foregroundStyle(.secondary)
@@ -25,6 +53,9 @@ struct TaskComputerPanel: View {
                 ContentUnavailableView("No group computers", systemImage: "display",
                                        description: Text("Use the members button to add agents and see their computers here."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if mode == .files, sandbox != nil {
+                FilesPanel()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 previews(selected.map { [$0] } ?? computers, isExpanded: selected != nil, activeMemberIDs: activeMemberIDs)
             }
@@ -32,25 +63,47 @@ struct TaskComputerPanel: View {
         .background(Theme.sidebar)
         .onChange(of: computers.map(\.id)) { _, ids in
             if let expandedComputer, !ids.contains(expandedComputer) { self.expandedComputer = nil }
+            // The files belong to the sandbox: going away from it returns to the computers.
+            if mode == .files, !ids.contains(.sandbox) { mode = .computers }
         }
     }
 
-    private func header(isExpanded: Bool) -> some View {
+    /// The panel's title, with the Files option when a member works in the local sandbox.
+    private func listHeader(sandbox: TaskComputer?) -> some View {
         HStack(spacing: 8) {
             Label("Group computers", systemImage: "display")
                 .font(.headline)
-                .fixedSize(horizontal: true, vertical: false)
-            WindowHeaderSpace(minWidth: 8)
-            if isExpanded {
-                CircleButton(systemImage: "arrow.down.right.and.arrow.up.left", help: "Back to group computers") {
-                    expandedComputer = nil
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            if sandbox != nil {
+                Picker("Show", selection: $mode) {
+                    ForEach(TaskComputerPanelMode.modes(includingSandbox: sandbox != nil), id: \.self) { mode in
+                        Text(mode.title).tag(mode)
+                    }
                 }
-                .accessibilityLabel("Back to group computers")
-                .keyboardShortcut(.cancelAction)
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 150)
+                .accessibilityLabel("Show the group’s computers or the sandbox’s files")
+                .help("Watch the group’s computers, or browse the sandbox’s files")
             }
         }
+        .padding(.horizontal, 12)
+        .frame(height: Theme.titleBarHeight)
+    }
+
+    private var expandedHeader: some View {
+        HStack(spacing: 8) {
+            Label("Group computers", systemImage: "display").font(.headline)
+            WindowHeaderSpace(minWidth: 8)
+            CircleButton(systemImage: "arrow.down.right.and.arrow.up.left", help: "Back to group computers") {
+                expandedComputer = nil
+            }
+            .accessibilityLabel("Back to group computers")
+            .keyboardShortcut(.cancelAction)
+        }
         .padding(.horizontal, 16)
-        .padding(.leading, isExpanded ? 64 : 0)
+        .padding(.leading, 64)
         .frame(height: Theme.titleBarHeight)
     }
 
@@ -164,16 +217,11 @@ private struct TaskComputerCard: View {
             return isRunning ? "Wait for the agent’s work to finish." : "Wait for the screen to connect."
         }
         if computer.id == .thisMac { return "Use your Mac directly while agent screen actions wait." }
+        if computer.id == .sandbox { return "Use your keyboard and mouse after the current desktop command finishes." }
         return "Use your keyboard and mouse on this computer."
     }
 
-    private var computerName: String {
-        switch computer.id {
-        case .sandbox, .thisMac: computer.location.displayName
-        case let .sai(endpoint, machine): model.saiComputer(for: machine, endpoint: endpoint)?.name ?? "Sai computer"
-        case let .box(_, name): name ?? "Simular Box"
-        }
-    }
+    private var computerName: String { model.computerDisplayName(for: computer.id) }
 
     private var endpointName: String? {
         computer.config.endpoint.flatMap { URL(string: $0)?.host }

@@ -73,17 +73,26 @@ internal sealed class PrivateComputer : IPrivateDesktop
         }
     }
 
+    private static readonly SemaphoreSlim startGate = new(1, 1);
+
     public async Task Start(CancellationToken cancellation)
     {
         if (wsl)
         {
-            // Before anything starts in the guest, so the desktop and the agent's apps run within it.
-            await WslComputer.ApplyMemoryLimit(cancellation);
-            try { _ = await Capture(cancellation); WslComputer.EnsureDock(); return; }
-            catch (PrivateComputerException) { }
-            WslComputer.LaunchDesktop();
-            await WslComputer.WaitForScreenshot(TimeSpan.FromSeconds(60), cancellation);
-            WslComputer.EnsureDock();
+            await startGate.WaitAsync(cancellation);
+            try
+            {
+                // Apply the memory limit before anything starts in the guest.
+                await WslComputer.ApplyMemoryLimit(cancellation);
+                try { _ = await Capture(cancellation); }
+                catch (PrivateComputerException)
+                {
+                    WslComputer.LaunchDesktop();
+                    await WslComputer.WaitForScreenshot(TimeSpan.FromSeconds(60), cancellation);
+                }
+                WslComputer.EnsureDock();
+            }
+            finally { startGate.Release(); }
             return;
         }
         // Memory can change only while the VM is off. Apply it at every start: Reset restores the

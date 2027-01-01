@@ -409,6 +409,11 @@ internal static class MemoryTests
             check(edited.SessionFor(Local) is null && edited.SessionFor(Router) == "session-2" && loaded.SessionFor(Local) == "session-1",
                 "Store: editing a shared note drops only its route's session");
             check(edited.WithoutSessions().Sessions.Count == 0, "Store: a fresh conversation keeps notes without sessions");
+            var member = new AgentMemoryStore(folder, "agent2");
+            member.CarryNotesFrom(store);
+            var carried = member.Load();
+            check(carried.Sessions.Count == 0 && carried.Notes.Notes.Select(note => note.Text).SequenceEqual(document.Notes.Notes.Select(note => note.Text)),
+                "Store: a new agent carries another's notes without its sessions");
 
             File.WriteAllText(store.FilePath, json.Replace("\"version\":1", "\"version\":2"));
             check(Fails<JsonException>(() => store.Load()), "Store: a newer version is refused");

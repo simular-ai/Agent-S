@@ -6,9 +6,10 @@ Agent S for Windows is a native WinUI 3 app for running agents on a private Linu
 
 The per-user x64 installer adds Agent S to the Start menu. An installed release checks for
 updates at startup and every six hours. **Settings › Check for Updates…** also checks on
-demand. **Restart to update** downloads the full package, verifies the signed catalog, and
-applies the update after the app closes. Finish running and queued turns and clear unsaved
-drafts before restarting.
+demand. When a release is waiting, a persistent **Update available** button stays in the
+chat header; it shows the version, the release notes and **Install and restart**. Installing
+downloads the full package, verifies the signed catalog, and applies the update after the
+app closes. Finish running and queued turns and clear unsaved drafts before restarting.
 
 The portable ZIP remains available. Close the ZIP copy before launching the installer.
 The installer uses the same release profile under `%LOCALAPPDATA%\Simular\Agent S` and the
@@ -89,25 +90,24 @@ Like **This Mac** on macOS, a **This PC** agent works on the PC itself: its apps
 - **Account sign-in:** Choose Claude Code or Codex as the harness to see its account option in **Model provider**. Select **Sign in** and complete the CLI's browser sign-in. The CLI stores credentials in an Agent S profile and selects the model. Account conversations resume separately from Ollama and OpenRouter sessions. Prompts and tool results are processed by Anthropic or OpenAI when you use their account.
 
 - **Requirements:** Git for Windows provides Git Bash for This PC commands. Install the [Claude Code CLI](https://code.claude.com/docs/en/setup) or the [Codex CLI](https://developers.openai.com/codex/cli) to use its harness. DeepSeek setup is below. Agent S runs Claude Code with its own profile (`%LOCALAPPDATA%\Simular\Agent S\claude-this-pc`), so your `~/.claude` settings, hooks and credentials are not used.
-- **Approvals:** All This PC harnesses use Agent S’s command tool. The chat shows the command with **Allow**, **Allow for this task** (the rest of the current turn) and **Deny**. Pending approvals are denied when the turn ends or stops.
+- **Approvals:** All This PC harnesses use Agent S’s command tool. The chat shows the command with **Allow**, **Allow for this task** (the rest of the current turn) and **Deny**. Pending approvals are denied when the turn ends or stops. The header's **Ask for approval** / **Auto approve** menu sets the mode for the selected agent; a group chat sets it once for the whole room, as macOS's group header does, and turning it on answers what the room's agents are waiting on.
 - **Using apps:** the agent uses `pc`, a PowerShell tool built on Windows UI Automation and the Windows counterpart of the Mac's `mac` tool. It needs nothing installed. Its commands are `pc apps`, `pc open`, `pc focus`, `pc tree` (the front window with refs), `pc click`, `pc type`, `pc key` and `pc screenshot`. The screen panel shows the agent's latest screenshot.
 - **OpenRouter:** add a key in **Settings** or in New agent. It is stored in Windows Credential Locker. A loopback proxy adds it to requests to `https://openrouter.ai/api/v1` and requires a per-launch token, so the agent never holds the key. Prompts and what the agent reads go to OpenRouter and the model's provider. Pick any model in the model browser or type an id from openrouter.ai/models.
 - **Zero Data Retention:** as on macOS, **Request Zero Data Retention (ZDR)** is on by default and applies to every OpenRouter agent. With it on, the proxy forwards only model requests and adds `"provider": {"zdr": true}` to each, so OpenRouter routes them only to ZDR endpoints. Turn it off in **Settings** or next to the OpenRouter model field.
 - **OpenRouter on the Private computer:** every Private harness can use OpenRouter, the built-in Agent S loop included (OpenAI chat completions through the proxy). The relay forwards a second guest port, `127.0.0.1:11435`, to the same proxy. The guest gets only the proxy's per-launch token, never the key. With OpenRouter, prompts and what the agent reads leave the PC, so only choose it when that's acceptable.
 
-### Set up DeepSeek on This PC
+### DeepSeek runtime on This PC
 
-Install Node.js 24 and run this in PowerShell from the directory containing the published `AgentS.Windows.exe`. Set `$channel` to `'Agent S'` for the production build.
+Windows builds ship the pinned Node.js 24 and the DeepSeek Harness packages in `DeepSeekRuntime\` beside `AgentS.Windows.exe`, so choosing **DeepSeek** in This PC works without installing anything. `scripts/vendor-deepseek.ps1` builds that folder: it checks the Node.js zip against a pinned SHA-256, runs `npm ci` on `DeepSeekRuntime/package-lock.json` without running package scripts, and prunes the tree to the packages the profile loads with `scripts/prune-deepseek.ps1`, the Windows counterpart of the macOS `prune.py`.
+
+For a development build, run the script once and then build the app:
 
 ```powershell
-$channel = 'Agent S Dev'
-$runtime = Join-Path $env:LOCALAPPDATA "Simular/$channel/DeepSeekRuntime"
-New-Item -ItemType Directory -Force $runtime | Out-Null
-Copy-Item -LiteralPath './DeepSeekRuntime/package.json','./DeepSeekRuntime/package-lock.json' -Destination $runtime
-npm.cmd ci --prefix $runtime --omit=dev --ignore-scripts --no-audit --no-fund
+./scripts/vendor-deepseek.ps1
+dotnet build -c Release -p:Platform=x64 -r win-x64
 ```
 
-Agent S Dev also accepts `AGENT_S_DSH_RUNTIME` for a development runtime directory with the locked packages and an optional portable Node binary at `bin/node.exe`.
+The app looks for the bundled folder first, then `%LOCALAPPDATA%\Simular\<channel>\DeepSeekRuntime` (used by installs set up before the runtime shipped), then that folder with a Node.js the person installed. Agent S Dev also accepts `AGENT_S_DSH_RUNTIME` pointing at a runtime directory with the locked packages and a portable Node binary at `bin/node.exe`.
 
 ## Matching the macOS app
 
@@ -117,13 +117,14 @@ Agent S Dev also accepts `AGENT_S_DSH_RUNTIME` for a development runtime directo
 - **Composer:** stays usable while a turn runs. Messages become follow-ups (**Stop & send**, **Send next**, ×); each agent keeps its own draft; a bar above it says when the computer is off, needs setup, or is missing a key.
 - **Agents:** right-click for Agent Settings…, Rename…, Color, New conversation, Move up/down and Delete; drag to reorder within a section; a badge shows local, hosted or unconfirmed inference. Empty sections link to creating an agent there.
 - **Computer panel:** **Take over** (WSL Private computer) sends your mouse and keyboard to the guest's display over a WSL channel and streams the screen at about five frames a second; **Maximize** fills the window with the computer; the split is resizable. The Private desktop has a dock (tint2) with a Chromium launcher.
-- **Context:** Action items (approvals to review, Open work to run or delete), Memory (notes agents save and recall for Claude Code, Codex and DeepSeek turns; add, edit, pin, resolve, share or forget them), and Session and instructions. Memory lives beside the conversations, one file per agent.
+- **Sidebar tabs:** The Computer button opens the sidebar. The sidebar header keeps **Computer**, **Tasks**, **Memory** and **Close** together on the right. **Tasks** shows approvals to review and open work to run or delete. **Memory** shows the selected agent’s notes, session and instructions. Notes can be added, edited, pinned, resolved, shared or forgotten and live beside the conversations, one file per agent. Adding an agent to a group offers, per agent, to bring the notes it saved into the member's own conversation, never the sessions that resume its chat. Assignment memory belongs to the group room it was taught in.
+- **Group assignment:** A group message goes to the members it @mentions or the reply it quotes. Otherwise the room picks one member, in macOS’s fallback order: “continue” goes back to whoever answered last, then a remembered assignment, then a member the message names, then a member whose computer or harness it mentions (“sandbox”, “this PC”, “Codex”), and otherwise the least busy member. Free members go first, then the shortest queue, then whoever was asked least recently. While you type, the composer shows **Next: @member — reason**, and the transcript keeps “To Member · reason” under each request.
 - **Clipboard:** During **Take over**, Ctrl+C and Ctrl+V transfer plain text between Windows and the WSL desktop. In a Linux terminal, use Ctrl+Shift+C and Ctrl+Shift+V. Clipboard text is limited to 256 KB per transfer.
 - **Computer memory:** 2, 4 or 6 GB, as on macOS, chosen in "Set up your first agent" and in **Settings › Computer**. WSL has one memory limit for every distro (`.wslconfig`, half the PC's memory by default), which Agent S never edits. So every guest process starts as root in a cgroup v2 group, `agent-s-<distro>`, whose `memory.max` is the chosen size, then drops to `agent`. Each start recreates the group and applies the size, so a change applies to the next task. Setups from before the choice keep WSL's limit. The cap can't exceed WSL's limit, which Settings shows. The Hyper-V computer applies the choice when it next starts.
 - **Settings:** Computer (memory, as above), saved-key OpenRouter spend (daily, weekly, monthly and total), Accounts (with "Get a key" and key-prefix checks), ZDR, Ollama status, and **Check for Updates…** (opens the newest GitHub release).
 - **Look:** black/white accent instead of the system blue, and the macOS chat, composer and button sizes.
 
-`AGENT_S_DATA_DIR` points conversations and settings at another folder (used by the smoke test for a fresh install); the Private computer, CLI profiles and keys are unaffected.
+`AGENT_S_DATA_DIR` points conversations and settings at another folder (used by the smoke test for a fresh install); the Private computer, CLI profiles and keys are unaffected. Development builds can preview the update button and dialog without an installed release: set `AGENT_S_UPDATE_PREVIEW` to a version such as `9.9.9`, and optionally `AGENT_S_UPDATE_PREVIEW_NOTES` to Markdown notes.
 
 ## Sai cloud
 
@@ -138,9 +139,9 @@ Chat history contains the text you send and the agent's responses. It is ordinar
 
 ## Simular Box
 
-Choose **Cloud · Simular Box** in **New agent**. Install the Claude Code CLI on Windows and add a [Simular Box key](https://box.simular.ai/access) in **Settings**. Leave the box name blank to use your account's default box, or enter a name. Choose a local Ollama model or an OpenRouter model.
+Choose **Cloud · Simular Box** in **New agent** and select **Sign in to Simular Box**. Finish sign-in in your browser and return to Agent S. You can also sign in, reconnect, or disconnect in **Settings › Accounts**. The app encrypts the browser session for your Windows user and renews it when it expires. A [Simular Box key](https://box.simular.ai/access) is available as an alternative and is stored in Credential Locker. If both are saved, Agent S uses browser sign-in. Disconnect it to switch back to the saved key.
 
-Claude Code runs on Windows with only the Box MCP tools. Browser, desktop, shell, and file actions run on the selected Box. The app saves the Box key in Windows Credential Locker and passes it to the CLI through its environment. With OpenRouter, prompts and Box tool results can be sent to the hosted model provider.
+Choose Claude Code, Codex, or DeepSeek and an Ollama or OpenRouter model, or the harness's own **Claude Code** or **Codex** account. For an account, sign in from **Agent Settings** or the chat banner, as on This PC; the CLI runs on Windows with the same signed-in profile. Install the harness on Windows if needed. Leave the Box name blank to use your account’s default Box, or enter a name. The harness runs on Windows and uses browser, desktop, shell, and file tools on the selected Box. With OpenRouter, prompts and Box tool results can be sent to the hosted model provider.
 
 The computer panel shows screenshots and offers **Open computer**, **Wake box**, and **Refresh screen**. **Stop** ends the local Claude Code process. A Box action already sent may still finish.
 
@@ -176,7 +177,7 @@ The core contract checks also run on Linux/macOS with the .NET 10 SDK. They use 
 | Composer | Follow-up queue with Stop & send | Live steering of a running DeepSeek turn; several agents working at once |
 | This Mac → This PC | Claude Code, Codex and DeepSeek with Ollama or OpenRouter, Claude Code and Codex account sign-in, per-action approvals, `pc` UI Automation tool | Verify both account providers with live sign-in and turns |
 | Claude Code / Codex / DeepSeek on the Private computer | Implemented for the WSL computer with local Ollama, using the macOS commands, stream contracts and `web`/`ui` tools | Verify on a clean Windows host; Hyper-V VMs keep the built-in loop |
-| Simular Box | Claude Code with Ollama or OpenRouter, screenshot and live view | Verify a live Box turn, session resume, wake and stop; Codex, DeepSeek and account sign-in remain follow-ups |
+| Simular Box | Browser sign-in or Box key, Claude Code/Codex/DeepSeek with Ollama or OpenRouter, Claude Code and Codex account sign-in, screenshot and live view | Verify browser sign-in and renewal, a live turn with each harness and account provider, session resume, wake and stop. |
 | Private Linux VM + Ollama | Hyper-V prototype with local Ollama, guest screen, stop and reset | Verify offline tasks on a clean Windows host, measure memory and disk, and evaluate Windows Home support |
 | Model downloads and catalogs | Full Ollama library and OpenRouter list with sizes, ZDR and per-agent labels; downloads with progress | — |
 | 1Password, guest file sharing | Not included | Platform-specific integrations and explicit data/consent handling |

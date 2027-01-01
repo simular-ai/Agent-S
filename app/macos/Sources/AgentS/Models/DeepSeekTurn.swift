@@ -60,15 +60,15 @@ struct DeepSeekInstallation: Equatable {
 final class DeepSeekTurn {
     enum Target {
         case box(String?, endpoint: URL? = nil)
-        case mac(approve: (String) async -> Bool)
+        case mac(approve: (String) async -> Bool, contextTool: ContextToolHandler?)
     }
 
     static func instructions(boxName: String?) -> String {
         Box.agentInstructions(boxName: boxName) + "\nDeepSeek lists these tools with the mcp__box__ prefix."
     }
 
-    static var macInstructions: String {
-        MacAgent.instructions(macToolPath: MacAccess.macTool)
+    static func macInstructions(projectCard: WorkspaceCard? = nil) -> String {
+        MacAgent.instructions(macToolPath: MacAccess.macTool, projectCard: projectCard)
             + "\nFill in the description argument for each Mac command. \(AgentInstructions.actionDescription)"
     }
 
@@ -109,11 +109,13 @@ final class DeepSeekTurn {
                                   acceptsImages: acceptsImages,
                                   instructions: Self.instructions(boxName: boxName))
         case .mac:
+            // The harness reads no `AGENTS.md`, so the card describing its folder goes in the prompt.
+            let card = WorkspaceCard.discover(in: DeepSeekRuntime.workFolder(agentID: agentID, dataFolder: dataFolder))
             configuration = .init(target: .mac, installation: installation, model: model,
                                   modelURL: modelURL.absoluteString, apiKey: apiKey,
                                   contextTokens: limits.contextTokens, outputTokens: limits.outputTokens,
                                   acceptsImages: acceptsImages,
-                                  instructions: Self.macInstructions)
+                                  instructions: Self.macInstructions(projectCard: card))
         }
         guard configuration.acceptsImages || images.isEmpty else {
             throw DeepSeekFailure("This DeepSeek model can't receive image attachments.")
@@ -122,9 +124,14 @@ final class DeepSeekTurn {
         let runtime = try await DeepSeekRuntime.acquire(agentID: agentID, configuration: configuration, dataFolder: dataFolder)
         self.runtime = runtime
         try checkRunning()
-        let approve: ((String) async -> Bool)? = if case let .mac(approve) = target { approve } else { nil }
+        let approve: ((String) async -> Bool)?
+        let contextTool: ContextToolHandler?
+        switch target {
+        case let .mac(approval, handler): (approve, contextTool) = (approval, handler)
+        case .box: (approve, contextTool) = (nil, nil)
+        }
         try await withTaskCancellationHandler {
-            try await runtime.run(prompt: prompt, images: images, resume: resume, approveMac: approve, onEvent: onEvent)
+            try await runtime.run(prompt: prompt, images: images, resume: resume, approveMac: approve, contextTool: contextTool, onEvent: onEvent)
         } onCancel: {
             Task { @MainActor in runtime.stop() }
         }
@@ -234,16 +241,19 @@ final class DeepSeekRuntime {
         var projection: DeepSeekSDKProjection
         let onEvent: (ClaudeEvent) -> Void
         let approveMac: ((String) async -> Bool)?
+        let contextTool: ContextToolHandler?
         let macCommand = HarnessMacCommand()
         var macCommandBusy = false
         private(set) var terminalResult: Result<Void, Error>?
         var finish: CheckedContinuation<Void, Error>?
         var commits: [String: CheckedContinuation<Void, Error>] = [:]
 
-        init(sessionId: String, approveMac: ((String) async -> Bool)?, onEvent: @escaping (ClaudeEvent) -> Void) {
+        init(sessionId: String, approveMac: ((String) async -> Bool)?, contextTool: ContextToolHandler?,
+             onEvent: @escaping (ClaudeEvent) -> Void) {
             tracker = DeepSeekSDKTurnTracker(sessionId: sessionId)
             projection = DeepSeekSDKProjection(sessionId: sessionId)
             self.approveMac = approveMac
+            self.contextTool = contextTool
             self.onEvent = onEvent
         }
 
@@ -258,6 +268,16 @@ final class DeepSeekRuntime {
         }
     }
 
+    /// Where this agent's runtime keeps its state, and the folder the prompt describes as its own.
+    static func rootFolder(agentID: UUID, dataFolder: URL, computer: String = "mac") -> URL {
+        dataFolder.appendingPathComponent("deepseek-\(computer)-agents/\(agentID.uuidString)", isDirectory: true)
+    }
+
+    static func workFolder(agentID: UUID, dataFolder: URL, computer: String = "mac") -> URL {
+        rootFolder(agentID: agentID, dataFolder: dataFolder, computer: computer)
+            .appendingPathComponent("work", isDirectory: true)
+    }
+
     private init(agentID: UUID, configuration: Configuration, dataFolder: URL) throws {
         self.agentID = agentID
         self.configuration = configuration
@@ -265,10 +285,10 @@ final class DeepSeekRuntime {
         case .mac: "mac"
         case .box: "box"
         }
-        let root = dataFolder.appendingPathComponent("deepseek-\(computer)-agents/\(agentID.uuidString)", isDirectory: true)
+        let root = Self.rootFolder(agentID: agentID, dataFolder: dataFolder, computer: computer)
         // Each runtime gets fresh configuration. Session logs and their image references survive a restart.
         home = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        work = root.appendingPathComponent("work", isDirectory: true)
+        work = Self.workFolder(agentID: agentID, dataFolder: dataFolder, computer: computer)
         sessions = root.appendingPathComponent("sessions", isDirectory: true)
         attachmentHome = ChatAttachments.folder(in: dataFolder, agentID: agentID)
             .appendingPathComponent("deepseek-sdk/\(computer)", isDirectory: true)
@@ -334,13 +354,13 @@ final class DeepSeekRuntime {
     }
 
     func run(prompt: String, images: [DeepSeekPromptImage], resume: String?, approveMac: ((String) async -> Bool)?,
-             onEvent: @escaping (ClaudeEvent) -> Void) async throws {
+             contextTool: ContextToolHandler?, onEvent: @escaping (ClaudeEvent) -> Void) async throws {
         guard turn == nil else { throw DeepSeekFailure("This agent is already working on a message.") }
         idleShutdown?.cancel()
         defer { scheduleIdleShutdown() }
         let session = try await openSession(resume)
         onEvent(.started(sessionId: session, model: nil))
-        let turn = ActiveTurn(sessionId: session, approveMac: approveMac, onEvent: onEvent)
+        let turn = ActiveTurn(sessionId: session, approveMac: approveMac, contextTool: contextTool, onEvent: onEvent)
         self.turn = turn
         defer {
             turn.end(.failure(CancellationError()))
@@ -486,9 +506,14 @@ final class DeepSeekRuntime {
                 return try await client.callAgentTool(name, arguments: arguments, box: boxName)
             }
         case .mac:
-            return try DeepSeekToolBridge(tools: [Self.macTool], serverName: "Agent S") { [weak self] _, arguments in
-                guard let self else { throw CancellationError() }
-                return try await self.callMacTool(arguments)
+            return try DeepSeekToolBridge(tools: [Self.macTool] + ContextTool.definitions,
+                                          serverName: "Agent S") { [weak self] name, arguments in
+                guard let self, let turn = self.turn, !self.stopping else { throw CancellationError() }
+                if name == "mac_command" { return try await self.callMacTool(arguments) }
+                guard let contextTool = turn.contextTool else { throw DeepSeekFailure("Context tools are unavailable.") }
+                let result = await contextTool(name, arguments)
+                guard self.turn === turn, !self.stopping else { throw CancellationError() }
+                return ["isError": !result.success, "content": [["type": "text", "text": result.text]]]
             }
         }
     }
@@ -515,11 +540,15 @@ final class DeepSeekRuntime {
         turn.macCommandBusy = true
         defer { turn.macCommandBusy = false }
 
-        guard await approve(command) else {
+        let step = UUID().uuidString
+        let start = MacTiming.now
+        let approved = await approve(command)
+        MacTiming.record("approval", id: step, since: start, values: ["approved": approved ? 1 : 0])
+        guard approved else {
             throw DeepSeekFailure("The person denied this step. Ask them what they’d prefer.")
         }
         guard self.turn === turn, !stopping else { throw CancellationError() }
-        let result = try await turn.macCommand.run(command)
+        let result = try await turn.macCommand.run(command, step: step)
         guard self.turn === turn, !stopping else { throw CancellationError() }
         var content = [["type": "text", "text": result.text]]
         if let image = result.image {

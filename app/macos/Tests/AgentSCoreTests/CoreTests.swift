@@ -201,7 +201,7 @@ struct CodexTests {
         #expect(shell.contains("view_image"))
         #expect(shell.contains(#"exec_command(cmd: \"web snapshot\")"#))
         #expect(shell.contains(#"-c 'web_search="disabled"'"#))
-        #expect(shell.contains(" -- '' 'hi' app-server"))
+        #expect(shell.contains(" -- '' 'hi' 'gemma4' '' '' app-server"))
     }
 
     @Test func reachesOpenRouterThroughTheTunnelWithoutAKey() {
@@ -220,7 +220,20 @@ struct CodexTests {
 
     @Test func resumesTheThread() {
         let shell = CodexCommand(prompt: "next", resume: "t-1", model: "m").remoteShell
-        #expect(shell.contains(" -- 't-1' 'next' app-server"))
+        #expect(shell.contains(" -- 't-1' 'next' 'm' '' '' app-server"))
+    }
+
+    @Test func sendsThinkingLevelToTheAccountHarnesses() {
+        let codex = Harness.codex.remoteShell(prompt: "next", resume: "t-1", model: "m", ollamaURL: "",
+                                             provider: .codexAccount, thinkingLevel: "ultra")
+        #expect(codex.contains(" -- 't-1' 'next' 'm' 'ultra' 'account' app-server"))
+
+        let claude = Harness.claudeCode.remoteShell(prompt: "next", resume: "s-1", model: "opus", ollamaURL: "",
+                                                   provider: .claudeAccount, thinkingLevel: "xhigh")
+        #expect(claude.contains(" --effort 'xhigh' --resume 's-1' -- 'next'"))
+        let local = Harness.claudeCode.remoteShell(prompt: "next", resume: "s-1", model: "m", ollamaURL: "",
+                                                  provider: .ollama, thinkingLevel: "xhigh")
+        #expect(!local.contains("--effort"))
     }
 
     @Test func parsesSandboxCodexSteeringEvents() {
@@ -255,9 +268,59 @@ struct GuestToolsTests {
         #expect(line.contains("sudo mkdir -p /usr/local/lib/sai"))
         #expect(line.contains("sudo tee /usr/local/lib/sai/ui.ts"))
         #expect(line.contains("command -v xterm >/dev/null || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q xterm"))
-        // The clipboard agent must start in the desktop session, never from this SSH command.
-        #expect(line.contains("pgrep -x spice-vdagent >/dev/null || sudo systemctl restart getty@tty1"))
-        #expect(!line.contains("DISPLAY=:0 $(tr"))
+        #expect(line.contains("sudo tee /usr/local/lib/sai/supervise-clipboard"))
+    }
+
+    @Test func recoversClipboardInTheExistingDesktopSession() throws {
+        let start = GuestTools.startClipboardCommand
+        #expect(start.contains("loginctl show-seat seat0 -p ActiveSession"))
+        #expect(start.contains(#"grep -Fxq "0::$cgroup" "/proc/$desktop/cgroup""#))
+        let join = try #require(start.range(of: "/cgroup.procs"))
+        let dropPrivileges = try #require(start.range(of: "setpriv --reuid=sai"))
+        #expect(join.upperBound < dropPrivileges.lowerBound)
+        #expect(!start.contains("restart getty"))
+    }
+
+    @Test func restartsAnExitedClipboardAgent() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let scripts = [
+            "flock": "#!/bin/sh\nexit 0",
+            "pgrep": "#!/bin/sh\nexit 1",
+            "spice-vdagent": #"""
+                #!/bin/sh
+                test "$1" = "-x" || exit 1
+                if [ -f "$XDG_RUNTIME_DIR/first-attempt" ]; then
+                    touch "$XDG_RUNTIME_DIR/restarted"
+                    kill "$DESKTOP_PID"
+                else
+                    touch "$XDG_RUNTIME_DIR/first-attempt"
+                    exit 1
+                fi
+                """#,
+            "supervisor": GuestClipboard.supervisor,
+        ]
+        for (name, script) in scripts {
+            let file = directory.appendingPathComponent(name)
+            try script.write(to: file, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
+        }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.environment = ["PATH": "\(directory.path):/usr/bin:/bin", "XDG_RUNTIME_DIR": directory.path]
+        process.arguments = ["-c", #"""
+            sleep 12 &
+            export DESKTOP_PID=$!
+            trap 'kill "$DESKTOP_PID" 2>/dev/null || true' EXIT
+            supervisor "$DESKTOP_PID"
+            test -f "$XDG_RUNTIME_DIR/restarted"
+            """#]
+        try process.run()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
     }
 
     @Test func existingGuestChecksAndRepairsOnlyTheDeepSeekRuntime() {
@@ -279,6 +342,23 @@ struct GuestToolsTests {
         #expect(GuestTools.installCommand.hasPrefix(deadline + setupNode))
         #expect(GuestTools.installCommand.contains(GuestSetup.ensureBaseHarnessesCommand(asRoot: false)))
         #expect(GuestTools.installCommand.contains("sudo npm install -g --engine-strict @deepseek-ai/dsh@\(DeepSeekCommand.version)"))
+    }
+
+    @Test func checksEachStepOfAPlanInOneCall() {
+        let script = GuestTools.uiScript
+        #expect(script.contains("ui plan '<json>'"))
+        #expect(script.contains("plan.steps.length < 1 || plan.steps.length > 8"))
+        #expect(script.contains("The expected result is already present before the click."))
+        #expect(script.contains("The expected result did not appear."))
+        #expect(script.contains("Verified all ${verified} plan steps."))
+    }
+
+    @Test func looksUpPlanTargetsInTheWindowTree() {
+        let script = GuestTools.uiScript
+        #expect(script.contains("AccessibilityTree.fromWindow"))
+        #expect(script.contains("tree.find(TraversalOrder.DepthFirst"))
+        #expect(!script.contains("planSnapshot"))
+        #expect(script.contains("The accessibility tree is not available for this window."))
     }
 
     @Test func installsDesktopLauncherInTheScriptsOnlyRefresh() {
@@ -328,6 +408,14 @@ struct GuestToolsTests {
         #expect(GuestTools.uiScript.contains("AccessibilitySnapshot.fromWindow"))
     }
 
+    @Test func sharedBrowserUsesTheDesktopLeaseAndExistingProfile() {
+        #expect(GuestTools.web.contains(#"exec /usr/local/lib/sai/desktop-lease browser "$@""#))
+        #expect(GuestTools.uiAction.contains(#"AGENT_S_BROWSER_AGENT= AGENT_S_BROWSER_VISIBLE=1 exec web "$@""#))
+        #expect(AgentInstructions.text(for: .codex).contains("web --visible --tab TAB_ID snapshot"))
+        #expect(!AgentInstructions.baseText(for: .codex, sharedSandbox: false).contains("web --visible"))
+        #expect(AgentInstructions.text(for: .codex).contains("ui plan "))
+    }
+
     @Test func webWaitsForTheBrowserWithoutKillingOrRestartingIt() {
         #expect(GuestTools.web.contains(#"systemctl --user start "$service""#))
         #expect(GuestTools.web.contains("if ! wait_for_browser"))
@@ -358,7 +446,7 @@ struct PrivacyModeTests {
         #expect(ModelProvider.allowed(in: .thisMac, harness: .codex, computer: nil) == [.codexAccount, .openAICompatible])
         #expect(ModelProvider.allowed(in: .remote, harness: .claudeCode, computer: .box).contains(.claudeAccount))
         #expect(ModelProvider.allowed(in: .remote, harness: .codex, computer: .box) == [.ollama, .openRouter, .openAICompatible, .codexAccount])
-        #expect(ModelProvider.allowed(in: .remote, harness: .deepSeek, computer: .box) == [.ollama, .openRouter, .openAICompatible])
+        #expect(ModelProvider.allowed(in: .remote, harness: .deepSeek, computer: .box) == [.ollama, .openRouter, .cerebras, .openAICompatible])
         #expect(ModelProvider.fitting(.claudeAccount, in: .remote, harness: .codex, computer: .box) == .codexAccount)
         #expect(ModelProvider.fitting(.openRouter, in: .remote, harness: .codex, computer: .box) == .openRouter)
         #expect(ModelProvider.allowed(in: .remote, harness: .sai, computer: .sai).isEmpty)
@@ -370,8 +458,8 @@ struct PrivacyModeTests {
     @Test func thisMacSupportsDeepSeekWithCompatibleProviders() {
         #expect(Harness.allowed(in: .thisMac) == [.claudeCode, .codex, .deepSeek])
         #expect(Harness.allowed(in: .thisMac, computer: nil) == [.claudeCode, .codex, .deepSeek])
-        #expect(ModelProvider.allowed(at: .thisMac, harness: .deepSeek, computer: nil) == [.ollama, .openRouter, .openAICompatible])
-        #expect(ModelProvider.allowed(in: .thisMac, harness: .deepSeek, computer: nil) == [.ollama, .openRouter, .openAICompatible])
+        #expect(ModelProvider.allowed(at: .thisMac, harness: .deepSeek, computer: nil) == [.ollama, .openRouter, .cerebras, .openAICompatible])
+        #expect(ModelProvider.allowed(in: .thisMac, harness: .deepSeek, computer: nil) == [.ollama, .openRouter, .cerebras, .openAICompatible])
         #expect(ModelProvider.fitting(.claudeAccount, in: .thisMac, harness: .deepSeek, computer: nil) == .ollama)
         #expect(ModelProvider.fitting(.codexAccount, in: .thisMac, harness: .deepSeek, computer: nil) == .ollama)
     }

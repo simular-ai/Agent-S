@@ -16,11 +16,14 @@ internal static class HostCodex
     {
         var root = Path.Combine(AppIdentity.LocalFolder, folder);
         bool usesAccount = owner.Provider == ModelProvider.CodexAccount;
+        bool thisPc = tools is CommandHostTools;
+        tools = GitHubContextTools.AddTo(tools);
         var profile = ThisPcAccount.CodexProfile(owner.Provider);
         if (!Guid.TryParse(owner.Id, out var agentId)) throw new PrivateComputerException("The agent ID is invalid.");
         var work = Path.Combine(root, "work", agentId.ToString("N"));
         Directory.CreateDirectory(profile);
         Directory.CreateDirectory(work);
+        if (thisPc) WorkspaceCard.Install(work);
         var start = ThisPcRpc.StartInfo(executable, work, profile);
         string provider = usesAccount ? "openai" : "agent_s_this_pc";
         start.Environment["CODEX_HOME"] = profile;
@@ -93,17 +96,35 @@ internal static class HostCodex
             ["environments"] = Array.Empty<object>(), ["approvalPolicy"] = "never",
             ["sandboxPolicy"] = new { type = "readOnly", networkAccess = false },
         };
-        if (tools is CommandHostTools)
-            turnOptions["additionalContext"] = new Dictionary<string, object>
+        if (thisPc)
+        {
+            var context = new Dictionary<string, object>
             {
                 ["agent-s-this-pc"] = new { kind = "application", value = ThisPcCommand.CodexHostGuidance },
             };
+            // This PC turns have no Codex execution environment, so Codex cannot discover the file itself.
+            if (WorkspaceCard.Read(work) is { } card)
+                context["agent-s-workspace-card"] = new { kind = "application", value = card };
+            turnOptions["additionalContext"] = context;
+        }
         if (!usesAccount) turnOptions["model"] = model;
         var turn = await rpc.Request("turn/start", turnOptions, token);
         var turnId = turn.Get("turn").String("id") ?? throw new PrivateComputerException("Codex did not start a turn.");
         var pending = new Dictionary<string, (string Text, bool Success)>(StringComparer.Ordinal);
         bool unconfirmed = false;
         yield return new HarnessStarted(threadId!);
+        yield return new HarnessSteering(async (text, cancellation) =>
+        {
+            var result = await rpc.Exchange("turn/steer", new
+            {
+                threadId, expectedTurnId = turnId,
+                input = new[] { new { type = "text", text, text_elements = Array.Empty<object>() } },
+            }, cancellation);
+            if (result is null) return false;
+            if (result.Value.String("turnId") != turnId)
+                throw new PrivateComputerException("Codex did not acknowledge the instruction for this turn.");
+            return true;
+        });
 
         while (true)
         {

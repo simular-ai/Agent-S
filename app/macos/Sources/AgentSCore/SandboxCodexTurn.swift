@@ -20,8 +20,14 @@ public struct SandboxCodexTurn: Sendable {
     }
 
     /// Stop any older instance, then stream exactly one invocation under this agent's service.
-    public func launchCommand(_ command: String, browserAgentID: UUID? = nil) -> String {
+    public func launchCommand(_ command: String, browserAgentID: UUID? = nil,
+                              usesTemporaryBrowser: Bool = false) -> String {
         let browserAgentID = browserAgentID?.uuidString.lowercased() ?? ""
+        let browserOptions = if usesTemporaryBrowser {
+            "--property=RuntimeDirectory=agent-s-browser-\(turnID.uuidString.lowercased()) --property=RuntimeDirectoryMode=0700"
+        } else {
+            "--setenv=\"AGENT_S_BROWSER_AGENT=\(browserAgentID)\""
+        }
         return #"""
         \#(setup)
         if [ -f "$cancelled" ]; then
@@ -42,7 +48,7 @@ public struct SandboxCodexTurn: Sendable {
         sudo -n /usr/bin/systemd-run --system --quiet --wait --pipe --collect --expand-environment=no \
           --uid="$uid" --gid="$gid" --working-directory="$HOME" \
           --setenv="HOME=$HOME" --setenv="PATH=$PATH" --setenv="XDG_RUNTIME_DIR=$runtime" \
-          --setenv="AGENT_S_BROWSER_AGENT=\#(browserAgentID)" --setenv="AGENT_S_DESKTOP_TURN=\#(turnID.uuidString.lowercased())" \
+          \#(browserOptions) --setenv="AGENT_S_DESKTOP_TURN=\#(turnID.uuidString.lowercased())" \
           --service-type=exec --property=KillMode=control-group --property=TimeoutStopSec=10s \
           --property=UnsetEnvironment=DBUS_SESSION_BUS_ADDRESS \
           --property='ExecStopPost=-/bin/sh -c "if [ \"$$SERVICE_RESULT\" = oom-kill ]; then echo; echo \#(SandboxTurnFailure.outOfMemoryMarker); fi >&2"' \

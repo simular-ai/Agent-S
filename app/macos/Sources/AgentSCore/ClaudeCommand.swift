@@ -9,8 +9,9 @@ public struct ClaudeCommand: Equatable, Sendable {
     public var prompt: String
     /// The session to continue; nil starts one.
     public var resume: String?
-    /// The Ollama model Claude Code runs on (also used for its background work).
+    /// The selected model. An empty account selection uses Claude Code’s default.
     public var model: String
+    public var thinkingLevel: String
     /// Ollama as the guest reaches it: `http://127.0.0.1:11435`, tunnelled back over the turn's SSH.
     public var ollamaURL: String
     public var provider: ModelProvider
@@ -22,10 +23,11 @@ public struct ClaudeCommand: Equatable, Sendable {
     public var apiKey: String
 
     public init(prompt: String, resume: String?, model: String, ollamaURL: String, provider: ModelProvider = .ollama,
-                apiKey: String? = nil, modelLimits: ModelTokenLimits? = nil) {
+                apiKey: String? = nil, modelLimits: ModelTokenLimits? = nil, thinkingLevel: String = "") {
         self.prompt = prompt
         self.resume = resume
         self.model = model
+        self.thinkingLevel = thinkingLevel
         self.ollamaURL = ollamaURL
         self.provider = provider
         self.apiKey = apiKey ?? provider.placeholderKey
@@ -43,7 +45,7 @@ public struct ClaudeCommand: Equatable, Sendable {
 
     /// The remote shell line, every value single-quoted for the guest's shell.
     public var remoteShell: String {
-        guard provider != .codexAccount, provider != .openAICompatible else { return "" }
+        guard provider != .codexAccount, !provider.usesOpenAICompatibleProxy else { return "" }
         let usesAccount = provider == .claudeAccount
         var env = ["DISPLAY=:0"]
         if usesAccount {
@@ -76,8 +78,9 @@ public struct ClaudeCommand: Equatable, Sendable {
             "--strict-mcp-config",
         ]
         if usesAccount {
-            args += ["--no-chrome", "--setting-sources", quote(""), "--settings", quote(ModelProvider.claudeAccountSettings)]
+            args += ["--model", quote(model.isEmpty ? "default" : model), "--no-chrome", "--setting-sources", quote(""), "--settings", quote(ModelProvider.claudeAccountSettings)]
         }
+        if usesAccount, !thinkingLevel.isEmpty { args += ["--effort", quote(thinkingLevel)] }
         if let resume { args += ["--resume", quote(resume)] }
         if usesAccount { args += ["--", quote(prompt)] }
         return "cd ~/work && " + SandboxAccount.profileEnvironment(for: provider)

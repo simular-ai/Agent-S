@@ -1,13 +1,14 @@
+import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 import AgentSCore
 
-/// One window: conversations on the left, the chat in the middle, and the computer's screen in a
-/// panel on the right that the Computer button opens and closes. Setup lives in a settings sheet.
+/// One window: conversations on the left, the chat in the middle, and a sidebar on the right
+/// for the computer, a group's tasks and its assignment memory. Setup lives in a settings sheet.
 struct ContentView: View {
     @EnvironmentObject private var model: AppModel
-    @AppStorage("openAgentComputerPanels") private var agentComputerPanels = ComputerPanelPreferences()
-    @AppStorage("openGroupComputerPanels") private var groupComputerPanels = ComputerPanelPreferences()
+    @AppStorage("openAgentComputerPanels") private var agentSidebars = ChatSidebarPreferences()
+    @AppStorage("openGroupComputerPanels") private var groupSidebars = ChatSidebarPreferences()
 
     var body: some View {
         if model.needsFirstAgentSetup {
@@ -15,82 +16,155 @@ struct ContentView: View {
                 .frame(minWidth: 641, maxWidth: .infinity, maxHeight: .infinity)
                 .background(Theme.canvas)
         } else if model.needsFirstAgentPreparation {
-            FirstAgentPreparationView { agentComputerPanels[model.selectedAgentID] = true }
+            FirstAgentPreparationView { agentSidebars[model.selectedAgentID] = .computer }
                 .frame(minWidth: 641)
                 .background(Theme.canvas)
         } else {
-            ConversationWorkspace(agentComputerPanels: $agentComputerPanels, groupComputerPanels: $groupComputerPanels)
+            ConversationWorkspace(actionItems: model.actionItems, agentSidebars: $agentSidebars, groupSidebars: $groupSidebars)
                 .environmentObject(model.agent)
                 .environmentObject(model.taskChats)
         }
     }
 }
 
-private struct ComputerPanelPreferences: RawRepresentable {
-    private var openIDs: Set<UUID> = []
+private struct ChatSidebarPreferences: RawRepresentable {
+    private var tabs: [UUID: ChatSidebarTab] = [:]
 
     init() {}
 
     init?(rawValue: String) {
-        openIDs = Set(rawValue.split(separator: ",").compactMap { UUID(uuidString: String($0)) })
+        for entry in rawValue.split(separator: ",") {
+            let parts = entry.split(separator: ":", maxSplits: 1)
+            guard let first = parts.first, let id = UUID(uuidString: String(first)) else { continue }
+            // Previous versions stored the computer panels as bare conversation IDs.
+            tabs[id] = parts.count == 1 ? .computer : ChatSidebarTab(rawValue: String(parts[1]))
+        }
     }
 
-    var rawValue: String { openIDs.map(\.uuidString).sorted().joined(separator: ",") }
+    var rawValue: String {
+        tabs.map { id, tab in tab == .computer ? id.uuidString : "\(id.uuidString):\(tab.rawValue)" }
+            .sorted().joined(separator: ",")
+    }
 
-    subscript(id: UUID) -> Bool {
-        get { openIDs.contains(id) }
-        set {
-            if newValue { openIDs.insert(id) }
-            else { openIDs.remove(id) }
-        }
+    subscript(id: UUID) -> ChatSidebarTab? {
+        get { tabs[id] }
+        set { tabs[id] = newValue }
     }
 }
 
 private struct ConversationWorkspace: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var taskChats: TaskChats
-    @Binding var agentComputerPanels: ComputerPanelPreferences
-    @Binding var groupComputerPanels: ComputerPanelPreferences
+    @ObservedObject var actionItems: ActionItems
+    @State private var computerActionItemsRevision = 0
+    @State private var githubSelection: UUID?
+    @Binding var agentSidebars: ChatSidebarPreferences
+    @Binding var groupSidebars: ChatSidebarPreferences
+    @State private var selectedGroupTask: UUID?
+    @State private var selectedIndividualTask: UUID?
+    @State private var newIndividualTask: TaskChatMessage?
+    @State private var groupSourceMessage: UUID?
+    @State private var newGroupTask: TaskChatMessage?
     @State private var showSettings = false
+    @State private var actionAttachments: [UUID: ActionItem] = [:]
+    @State private var discoveryRequest: UUID?
     @State private var takeOverSandbox = false
     @State private var expandedTaskComputer: TaskComputerID?
-    /// The computer's screen fills the window: sidebar, chat and context are hidden.
+    @State private var rightPaneWidth: CGFloat = 0
+    /// The computer's screen fills the window: sidebar, chat and side panels are hidden.
     @State private var maximized = false
 
     private var showsTask: Bool { taskChats.selectedID != nil }
     private var showsBoxSetup: Bool { !showsTask && model.showsBoxAgentSetup }
     private var showsAgentChat: Bool { !showsTask && !showsBoxSetup }
-    private var showsAgentComputer: Bool { showsAgentChat && agentComputerPanels[model.selectedAgentID] }
-    private var agentComputerVisibility: Binding<Bool> {
-        let id = model.selectedAgentID
-        return Binding(get: { agentComputerPanels[id] }, set: { agentComputerPanels[id] = $0 })
+    private var groupRoom: TaskChatRoom? {
+        taskChats.rooms.first { $0.id == taskChats.selectedID }
     }
 
-    private var taskComputerRoom: TaskChatRoom? {
-        guard let id = taskChats.selectedID, groupComputerPanels[id] else { return nil }
-        return taskChats.rooms.first { $0.id == id }
+    private var agentTab: ChatSidebarTab? {
+        showsAgentChat ? agentSidebars[model.selectedAgentID] : nil
     }
 
-    private var taskComputerVisibility: Binding<Bool> {
-        guard let id = taskChats.selectedID else { return .constant(false) }
-        return Binding(get: { groupComputerPanels[id] }, set: { visible in
-            groupComputerPanels[id] = visible
-            if !visible {
-                model.releaseGroupComputerControl(in: id)
-                expandedTaskComputer = nil
+    private var groupTab: ChatSidebarTab? {
+        guard let id = groupRoom?.id else { return nil }
+        return groupSidebars[id]
+    }
+
+    private func attachAction(_ item: ActionItem) {
+        if let room = groupRoom {
+            taskChats.draft(for: room.id).actionItem = item
+        } else {
+            actionAttachments[model.agent.handoffConversationID] = item
+        }
+    }
+
+    private func discoverActions() {
+        if let room = groupRoom {
+            let draft = taskChats.draft(for: room.id)
+            if !draft.text.contains(ActionItem.discoveryRequest) {
+                draft.text += (draft.text.isEmpty ? "" : "\n\n") + ActionItem.discoveryRequest
             }
+        } else {
+            discoveryRequest = UUID()
+        }
+    }
+
+    private var showsAgentComputer: Bool { agentTab == .computer }
+    private var taskComputerRoom: TaskChatRoom? { groupTab == .computer ? groupRoom : nil }
+
+    private func selectAgentTab(_ tab: ChatSidebarTab?) {
+        let id = model.selectedAgentID
+        agentSidebars[id] = tab
+        if tab != .computer {
+            maximized = false
+            takeOverSandbox = false
+        }
+        if tab != .actionItems { githubSelection = nil }
+    }
+
+    private func selectGroupTab(_ tab: ChatSidebarTab?) {
+        guard let id = groupRoom?.id else { return }
+        groupSidebars[id] = tab
+        if tab != .computer {
+            model.releaseGroupComputerControl(in: id)
+            expandedTaskComputer = nil
+        }
+        if tab != .actionItems { githubSelection = nil }
+    }
+
+    private var actionItemAgents: [AgentSession] {
+        guard let room = groupRoom else { return [model.agent] }
+        return model.agents.filter { room.includesAgent($0.id, on: $0.config.taskComputerID) }
+    }
+
+    private func computerActionItemChanges(for agents: [AgentSession]) -> some Publisher<Void, Never> {
+        Publishers.MergeMany(agents.map { agent in
+            let memory = agent.$memory.dropFirst().map { _ in () }
+            let approvals = agent.$items.map { [weak agent] in agent?.pendingActionItems(in: $0) ?? [] }
+                .removeDuplicates().dropFirst().map { _ in () }
+            return memory.merge(with: approvals)
         })
     }
 
+    private func sidebarControls(_ selection: ChatSidebarTab?, group: Bool,
+                                 tabs: [ChatSidebarTab], actionItemCount: Int) -> ChatSidebarControls {
+        ChatSidebarControls(selection: selection, group: group, tabs: tabs, actionItemCount: actionItemCount,
+            select: { tab in
+                if group { selectGroupTab(tab) }
+                else { selectAgentTab(tab) }
+            })
+    }
+
     var body: some View {
-        Group {
-            if maximized, showsAgentComputer {
-                ComputerPanel(showComputer: agentComputerVisibility, showSettings: $showSettings, maximized: $maximized,
-                              takeOver: $takeOverSandbox)
-            } else {
-                layout
-            }
-        }
+        // The computer notes and approvals change independently of the shared queue.
+        let _ = computerActionItemsRevision
+        let agents = actionItemAgents
+        let list = ActionItemsList(items: actionItems.items, computers: agents.map {
+            ComputerActionItems(agent: $0, notes: model.openWork(for: $0), approvals: $0.pendingActionItems,
+                                computerName: model.computerDisplayName(for: $0.config.taskComputerID))
+        })
+        return workspace(actionList: list)
+        .onReceive(computerActionItemChanges(for: agents)) { computerActionItemsRevision &+= 1 }
         .background(Theme.canvas)
         .ignoresSafeArea(.container, edges: .top)
         .task(id: model.saiAgentInventoryRevisions) {
@@ -105,6 +179,12 @@ private struct ConversationWorkspace: View {
         .onChange(of: model.selectedAgentID) {
             maximized = false
             takeOverSandbox = false
+            selectedIndividualTask = nil
+            newIndividualTask = nil
+        }
+        .onChange(of: model.agent.handoffConversationID) {
+            selectedIndividualTask = nil
+            newIndividualTask = nil
         }
         .onChange(of: model.agent.config.usesLocalComputer) { _, local in
             if !local { takeOverSandbox = false }
@@ -119,6 +199,9 @@ private struct ConversationWorkspace: View {
             if selected != nil { model.closeBoxAgentSetup() }
             if let previous { model.releaseGroupComputerControl(in: previous) }
             expandedTaskComputer = nil
+            selectedGroupTask = nil
+            groupSourceMessage = nil
+            newGroupTask = nil
         }
         .onChange(of: taskComputerRoom?.computers.map(\.id)) { _, computers in
             model.reconcileGroupComputerControl(computers ?? [])
@@ -129,12 +212,21 @@ private struct ConversationWorkspace: View {
         .onDisappear {
             if let roomID = taskChats.selectedID { model.releaseGroupComputerControl(in: roomID) }
         }
+        .onChange(of: model.githubNotificationOpened, initial: true) { _, opened in
+            guard opened != nil else { return }
+            model.githubNotificationOpened = nil
+            model.closeBoxAgentSetup()
+            openGitHubActionItems()
+        }
         .onChange(of: model.sandboxSignInRequest) {
-            if showsAgentChat { agentComputerPanels[model.selectedAgentID] = true }
+            if showsAgentChat { selectAgentTab(.computer) }
         }
         .sheet(isPresented: $showSettings) {
             VStack(spacing: 0) {
-                SetupView()
+                SetupView {
+                    showSettings = false
+                    openGitHubActionItems()
+                }
                 Divider()
                 HStack {
                     Spacer()
@@ -146,21 +238,36 @@ private struct ConversationWorkspace: View {
         }
     }
 
-    private var layout: some View {
+    @ViewBuilder
+    private func workspace(actionList: ActionItemsList) -> some View {
+        if maximized, showsAgentComputer {
+            ComputerPanel(showSettings: $showSettings, maximized: $maximized, takeOver: $takeOverSandbox)
+        } else {
+            layout(actionList: actionList)
+        }
+    }
+
+    private func layout(actionList: ActionItemsList) -> some View {
         let taskRoom = taskComputerRoom
         let taskScreenIsExpanded = taskRoom?.computers.contains { $0.id == expandedTaskComputer } == true
-        let showsPanel = showsAgentComputer || taskRoom != nil
+        let selection = groupTab ?? agentTab
+        let showsPanel = selection != nil
+        let actionItemCount = actionList.count
         return HStack(spacing: 0) {
-            if !taskScreenIsExpanded {
-                Sidebar(showSettings: $showSettings)
-                    .frame(width: 260)
-                    .layoutPriority(1)
-                Divider()
-            }
+            Sidebar(showSettings: $showSettings)
+                .frame(width: 260)
+                .layoutPriority(1)
+            Divider()
             HSplitView {
                 // Split panes host their own views and reapply the window's title bar inset.
                 ZStack {
-                    ChatView(showComputer: agentComputerVisibility)
+                    ChatView(sidebarControls: sidebarControls(nil, group: false, tabs: ChatSidebarTab.headerTabs,
+                                                             actionItemCount: actionItemCount),
+                             showsSidebar: agentTab != nil,
+                             selectedTask: $selectedIndividualTask, newTask: $newIndividualTask,
+                             actionItem: $actionAttachments[model.agent.handoffConversationID],
+                             discoveryRequest: discoveryRequest,
+                             showTasks: { selectAgentTab(.tasks) })
                         .opacity(showsAgentChat ? 1 : 0)
                         .disabled(!showsAgentChat)
                         .allowsHitTesting(showsAgentChat)
@@ -168,36 +275,107 @@ private struct ConversationWorkspace: View {
                     if showsBoxSetup {
                         BoxAgentSetupView()
                     }
-                    TaskChatView(showsComputer: taskComputerVisibility)
+                    TaskChatView(sidebarControls: sidebarControls(nil, group: true, tabs: ChatSidebarTab.headerTabs,
+                                                                 actionItemCount: actionItemCount),
+                                 showsSidebar: groupTab != nil,
+                                 selectedTask: $selectedGroupTask, sourceMessage: $groupSourceMessage,
+                                 newTask: $newGroupTask, showTasks: { selectGroupTab(.tasks) })
                         .opacity(showsTask ? 1 : 0)
                         .disabled(!showsTask)
                         .allowsHitTesting(showsTask)
                         .accessibilityHidden(!showsTask)
                 }
                 .ignoresSafeArea(.container, edges: .top)
-                .opacity(taskScreenIsExpanded ? 0 : 1)
-                .disabled(taskScreenIsExpanded)
-                .allowsHitTesting(!taskScreenIsExpanded)
-                .accessibilityHidden(taskScreenIsExpanded)
-                .frame(minWidth: taskScreenIsExpanded ? 0 : 380, maxWidth: taskScreenIsExpanded ? 0 : .infinity)
+                .frame(minWidth: 380, maxWidth: .infinity)
                 // Keep a zero-width pane when closed so HSplitView updates the minimum width.
                 // Its height must stay flexible so the empty pane doesn't constrain the chat.
                 ZStack {
-                    if let taskRoom {
-                        TaskComputerPanel(room: taskRoom, expandedComputer: $expandedTaskComputer)
-                            .id(taskRoom.id)
-                    } else if showsAgentComputer {
-                        ComputerPanel(showComputer: agentComputerVisibility, showSettings: $showSettings, maximized: $maximized,
-                                      takeOver: $takeOverSandbox)
+                    if let selection, taskRoom == nil {
+                        rightSidebar(selection, tabs: showsTask ? ChatSidebarTab.groupTabs : ChatSidebarTab.agentTabs,
+                                     actionItemCount: actionItemCount) {
+                            if showsAgentComputer {
+                                ComputerPanel(showSettings: $showSettings, maximized: $maximized,
+                                              takeOver: $takeOverSandbox)
+                            } else if selection == .actionItems {
+                                ActionItemsView(queue: actionItems, slack: model.slack,
+                                                ask: attachAction, discover: discoverActions,
+                                                list: actionList, roomID: groupRoom?.id,
+                                                githubSelection: githubSelection)
+                                    .id(groupRoom?.id ?? model.selectedAgentID)
+                            } else if let room = groupRoom, selection == .memory {
+                                TaskChatAssignmentMemory(roomID: room.id)
+                                    .id(room.id)
+                            } else if let room = groupRoom {
+                                GroupChatTasksSidebar(room: room, selectedTask: $selectedGroupTask,
+                                    revealSource: { groupSourceMessage = $0 },
+                                    createTask: { newGroupTask = $0 })
+                                    .id(room.id)
+                            } else {
+                                IndividualChatTasksSidebar(agentID: model.agent.id, selectedTask: $selectedIndividualTask,
+                                    createTask: { newIndividualTask = $0 })
+                                    .id(model.agent.handoffConversationID)
+                            }
+                        }
                     }
                 }
                 .ignoresSafeArea(.container, edges: .top)
-                .frame(minWidth: showsAgentComputer ? 420 : taskRoom == nil ? 0 : 310,
-                       idealWidth: showsAgentComputer ? ContentView.panelWidth : taskRoom == nil ? 0 : 390,
+                .frame(minWidth: showsAgentComputer ? 420 : showsPanel ? 310 : 0,
+                       idealWidth: showsAgentComputer ? ContentView.panelWidth : showsPanel ? 390 : 0,
                        maxWidth: showsPanel ? .infinity : 0,
                        minHeight: 0, maxHeight: .infinity)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { rightPaneWidth = $0 }
             }
         }
+        .opacity(taskScreenIsExpanded ? 0 : 1)
+        .disabled(taskScreenIsExpanded)
+        .allowsHitTesting(!taskScreenIsExpanded)
+        .accessibilityHidden(taskScreenIsExpanded)
+        .overlay(alignment: .trailing) {
+            if let taskRoom {
+                // Keep the native divider in place and resize the same live computer panel.
+                rightSidebar(.computer, tabs: ChatSidebarTab.groupTabs, actionItemCount: actionItemCount,
+                             showsHeader: !taskScreenIsExpanded) {
+                    TaskComputerPanel(room: taskRoom, expandedComputer: $expandedTaskComputer)
+                        .id(taskRoom.id)
+                }
+                .frame(width: taskScreenIsExpanded ? nil : rightPaneWidth)
+                .frame(maxWidth: taskScreenIsExpanded ? .infinity : nil, maxHeight: .infinity)
+                .clipped()
+                .ignoresSafeArea(.container, edges: .top)
+            }
+        }
+    }
+
+    private func openGitHubActionItems() {
+        githubSelection = UUID()
+        if showsTask { selectGroupTab(.actionItems) }
+        else { selectAgentTab(.actionItems) }
+    }
+
+    private func rightSidebar<Content: View>(
+        _ selection: ChatSidebarTab, tabs: [ChatSidebarTab], actionItemCount: Int, showsHeader: Bool = true,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(spacing: 0) {
+            if showsHeader {
+                HStack(spacing: 8) {
+                    // The tabs and the close button share the panel's trailing edge, so the
+                    // controls stay in one place however wide the panel gets.
+                    Spacer(minLength: 8)
+                    sidebarControls(selection, group: showsTask, tabs: tabs, actionItemCount: actionItemCount)
+                    CircleButton(systemImage: "sidebar.right", help: "Hide sidebar") {
+                        if showsTask { selectGroupTab(nil) }
+                        else { selectAgentTab(nil) }
+                    }
+                    .accessibilityLabel("Hide sidebar")
+                }
+                .padding(.horizontal, 12)
+                .frame(height: Theme.titleBarHeight)
+                Divider()
+            }
+            content()
+        }
+        .background(Theme.sidebar)
     }
 }
 
@@ -286,30 +464,79 @@ struct SaiAvatar: View {
     }
 }
 
-/// The computer's button: a display icon with the computer's status dot. It sits at the top right
-/// of the chat while the computer panel is closed, and at the top left of the panel while it is
-/// open (gray), where it closes the panel.
-struct ComputerToggle: View {
+enum ChatSidebarTab: String, CaseIterable {
+    case computer = "Computer"
+    case tasks = "Tasks"
+    case memory = "Memory"
+    case actionItems = "Action Items"
+
+    var symbol: String {
+        switch self {
+        case .computer: return "display"
+        case .tasks: return "checklist"
+        case .memory: return "brain"
+        case .actionItems: return "checkmark.bubble"
+        }
+    }
+
+    /// Computer and Action Items are available directly from the conversation header.
+    static let headerTabs: [ChatSidebarTab] = [.computer, .actionItems]
+    /// The panel's tabs for one conversation. Assignment memory belongs to a group, not to a
+    /// single agent.
+    static let agentTabs: [ChatSidebarTab] = [.computer, .tasks, .actionItems]
+    static let groupTabs: [ChatSidebarTab] = [.computer, .tasks, .memory, .actionItems]
+}
+
+/// The panel header carries every tab available to the conversation.
+struct ChatSidebarControls: View {
     @EnvironmentObject private var model: AppModel
-    @Binding var showComputer: Bool
+    let selection: ChatSidebarTab?
+    let group: Bool
+    /// The conversation header shows the tabs available when the panel is closed.
+    let tabs: [ChatSidebarTab]
+    let actionItemCount: Int
+    let select: (ChatSidebarTab) -> Void
 
     var body: some View {
-        Button { withAnimation(.easeInOut(duration: 0.2)) { showComputer.toggle() } } label: {
-            Image(systemName: "display")
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(Color.primary)
-                .frame(width: 38, height: 38)
-                .background(Circle().fill(showComputer ? Theme.bubble.opacity(2) : Theme.card))
-                .overlay(Circle().stroke(Theme.hairline))
-                .overlay(alignment: .topTrailing) {
-                    Circle().fill(dot)
-                        .frame(width: 10, height: 10)
-                        .overlay(Circle().stroke(Theme.canvas, lineWidth: 2))
-                        .offset(x: 1, y: -1)
+        HStack(spacing: 6) {
+            ForEach(tabs, id: \.self) { tab in
+                Button { select(tab) } label: {
+                    Image(systemName: tab.symbol)
+                        .font(.system(size: 15, weight: .medium))
+                        .frame(width: 34, height: 34)
+                        .background(selection == tab ? Theme.bubble.opacity(2) : Theme.card, in: Circle())
+                        .overlay { Circle().strokeBorder(Theme.hairline).allowsHitTesting(false) }
+                        .overlay(alignment: .topTrailing) {
+                            if tab == .computer && !group {
+                                statusDot(dot)
+                            } else if tab == .actionItems && actionItemCount > 0 {
+                                Text(actionItemCount.formatted())
+                                    .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                                    .padding(.horizontal, 3)
+                                    .frame(minWidth: 13, minHeight: 13)
+                                    .foregroundStyle(Theme.onAccent)
+                                    .background(Theme.accent, in: Capsule())
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .contentShape(Circle())
                 }
+                .buttonStyle(.plain)
+                .modifier(ChatButtonHover())
+                .accessibilityLabel(tab.rawValue)
+                .accessibilityValue(tab == .actionItems ? actionItemCount.formatted() : "")
+                .accessibilityAddTraits(selection == tab ? .isSelected : [])
+                .help(tab == .computer && !group ? "Computer · \(label)" : tab.rawValue)
+            }
         }
-        .buttonStyle(.plain)
-        .help("\(label) · \(showComputer ? "hide" : "show") the computer")
+        .fixedSize()
+    }
+
+    private func statusDot(_ color: Color) -> some View {
+        Circle().fill(color)
+            .frame(width: 9, height: 9)
+            .overlay { Circle().strokeBorder(Theme.canvas, lineWidth: 1.5) }
+            .accessibilityHidden(true)
     }
 
     private var dot: Color {
@@ -357,8 +584,10 @@ struct CircleButton: View {
                 .frame(width: 34, height: 34)
                 .background(Circle().fill(filled ? Theme.accent : Theme.card))
                 .overlay(Circle().stroke(filled ? Color.clear : Theme.hairline))
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .modifier(ChatButtonHover())
         .help(help)
     }
 }
@@ -525,8 +754,9 @@ struct AgentSection: View {
         ForEach(list) { session in
             ConversationRow(session: session, selected: taskChats.selectedID == nil && !model.showsBoxAgentSetup && session.id == model.selectedAgentID) {
                 model.select(session)
+            } actions: {
+                menu(for: session)
             }
-                .contextMenu { menu(for: session) }
                 .onDrag {
                     dragging = session.id
                     return NSItemProvider(object: session.id.uuidString as NSString)
@@ -603,21 +833,24 @@ struct SideHeader: View {
     }
 }
 
-/// An agent's headshot: its chosen picture, or the Sai mark on its own color.
+/// An agent's chosen picture, harness logo, or initial.
 struct AgentAvatar: View {
     private let name: String
     private let avatarImage: String?
     private let avatarColor: Int?
+    private let harness: Harness?
     var size: CGFloat
 
     init(config: AgentConfig, size: CGFloat) {
-        self.init(name: config.name, avatarImage: config.avatarImage, avatarColor: config.avatarColor, size: size)
+        self.init(name: config.name, avatarImage: config.avatarImage, avatarColor: config.avatarColor,
+                  harness: config.harness, size: size)
     }
 
-    init(name: String, avatarImage: String?, avatarColor: Int?, size: CGFloat) {
+    init(name: String, avatarImage: String?, avatarColor: Int?, harness: Harness? = nil, size: CGFloat) {
         self.name = name
         self.avatarImage = avatarImage
         self.avatarColor = avatarColor
+        self.harness = harness
         self.size = size
     }
 
@@ -628,21 +861,53 @@ struct AgentAvatar: View {
     ]
     static let paletteNames = ["Black", "Blue", "Green", "Orange", "Purple", "Red", "Teal"]
 
+    private var background: Color {
+        Self.palette[(avatarColor ?? 0) % Self.palette.count]
+    }
+
+    private var codexLogoColor: Color {
+        let color = background.resolve(in: EnvironmentValues())
+        let luminance = 0.2126 * color.linearRed + 0.7152 * color.linearGreen + 0.0722 * color.linearBlue
+        // Black and white have equal contrast at a relative luminance of about 0.179.
+        return luminance > 0.179 ? .black : .white
+    }
+
     var body: some View {
         Group {
             if let image {
                 Image(nsImage: image).resizable().scaledToFill()
             } else {
-                Self.palette[(avatarColor ?? 0) % Self.palette.count]
+                background
                     .overlay {
-                        Text(initial)
-                            .font(.system(size: size * 0.46, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.white)
+                        if let logo {
+                            Image(nsImage: logo)
+                                .renderingMode(harness == .codex ? .template : .original)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: size * 0.64, height: size * 0.64)
+                                .foregroundStyle(harness == .codex ? codexLogoColor : .primary)
+                        } else {
+                            Text(initial)
+                                .font(.system(size: size * 0.46, weight: .semibold, design: .rounded))
+                                .foregroundStyle(.white)
+                        }
                     }
             }
         }
         .frame(width: size, height: size)
         .clipShape(Circle())
+    }
+
+    private static let logos: [Harness: NSImage] = {
+        let filenames: [Harness: String] = [.codex: "codex", .claudeCode: "claude"]
+        return filenames.compactMapValues { filename in
+            Bundle.module.url(forResource: filename, withExtension: "svg", subdirectory: "AvatarLogos")
+                .flatMap { NSImage(contentsOf: $0) }
+        }
+    }()
+
+    private var logo: NSImage? {
+        harness.flatMap { Self.logos[$0] }
     }
 
     /// The first letter of the agent's name ("S" for Sai), or "?" before it has one.
@@ -655,21 +920,82 @@ struct AgentAvatar: View {
     }
 }
 
+/// Conversation selection and its action menu are separate controls in the same row.
+struct SidebarRow<Label: View, Actions: View>: View {
+    private enum Control: Hashable {
+        case row, actions
+    }
+
+    @FocusState private var focused: Control?
+    @State private var hovered = false
+    let title: String
+    let selected: Bool
+    let verticalPadding: CGFloat
+    let accessibilityValue: String
+    let select: () -> Void
+    @ViewBuilder let label: () -> Label
+    @ViewBuilder let actions: () -> Actions
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 12)
+        let highlight = hovered || focused != nil
+        let hasActions = Actions.self != EmptyView.self
+
+        Button(action: select) {
+            label()
+                .padding(.leading, 10)
+                .padding(.trailing, hasActions ? 38 : 10)
+                .padding(.vertical, verticalPadding)
+                .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .focused($focused, equals: .row)
+        .accessibilityLabel(Text(verbatim: title))
+        .accessibilityValue(Text(verbatim: accessibilityValue))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .background(selected ? Theme.bubble.opacity(1.6) : highlight ? Theme.bubble : .clear, in: shape)
+        .overlay(alignment: .trailing) {
+            if hasActions {
+                Menu(content: actions) {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 26, height: 26)
+                        .background(Theme.card, in: RoundedRectangle(cornerRadius: 7))
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .accessibilityLabel("Actions for \(title)")
+                .focused($focused, equals: .actions)
+                .opacity(highlight ? 1 : 0)
+                .allowsHitTesting(highlight)
+                .padding(.trailing, 6)
+            }
+        }
+        .onHover { hovered = $0 }
+        .contextMenu(menuItems: actions)
+    }
+}
+
 /// One agent's name, inference route, and latest message, with a spinner while it works.
-struct ConversationRow: View {
+struct ConversationRow<Actions: View>: View {
     @EnvironmentObject private var model: AppModel
     @ObservedObject var session: AgentSession
     @State private var rowHeight: CGFloat = 0
     @State private var dropAfter: Bool?
     let selected: Bool
     let select: () -> Void
+    @ViewBuilder let actions: () -> Actions
 
     var body: some View {
         let inference = model.sidebarInference(for: session.config)
         let preview = session.lastLine ?? summary
         let detail = "\(inference.label) · \(inference.help)"
         let status = session.isRunning ? "\(detail), Working" : detail
-        return Button(action: select) {
+        return SidebarRow(title: session.config.name, selected: selected, verticalPadding: 8,
+                          accessibilityValue: preview.isEmpty ? status : "\(status), \(preview)", select: select) {
             HStack(spacing: 12) {
                 AgentAvatar(config: session.config, size: 36)
                     .accessibilityHidden(true)
@@ -690,15 +1016,10 @@ struct ConversationRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if session.isRunning { ProgressView().controlSize(.small) }
             }
-            .padding(.horizontal, 10).padding(.vertical, 8)
-            .background(RoundedRectangle(cornerRadius: 12).fill(selected ? Theme.bubble.opacity(1.6) : Color.clear))
-            .contentShape(RoundedRectangle(cornerRadius: 12))
+            .help(detail)
+        } actions: {
+            actions()
         }
-        .buttonStyle(.plain)
-        .help(detail)
-        .accessibilityLabel(Text(session.config.name))
-        .accessibilityValue(Text(preview.isEmpty ? status : "\(status), \(preview)"))
-        .accessibilityAddTraits(selected ? .isSelected : [])
         .onDrag { dragItem() }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowHeight = $0 }
         .onDrop(of: [dragType], delegate: AgentRowDrop(type: dragType, rowHeight: rowHeight, dropAfter: $dropAfter) { id, after in
@@ -735,8 +1056,8 @@ struct ConversationRow: View {
         let config = session.config
         let model: String
         if config.harness == .sai { model = config.saiModel }
-        else if config.provider.usesAccount { model = "Automatic" }
-        else if config.provider == .openAICompatible { model = config.customModel?.model ?? "OpenAI-compatible" }
+        else if config.provider.usesAccount { model = AccountModelPicker.title(for: config.accountModel) }
+        else if config.provider.usesOpenAICompatibleProxy { model = config.modelConnection?.model ?? config.provider.displayName }
         else { model = config.provider == .ollama ? config.ollamaModel : config.openRouterModel }
         return "\(config.harness.displayName) · \(model)"
     }

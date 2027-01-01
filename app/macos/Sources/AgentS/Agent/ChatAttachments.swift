@@ -1,76 +1,14 @@
 import AgentSCore
-import Darwin
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-/// Copies the files selected in the composer before the turn starts. Only the selected bytes
-/// cross to another computer. The chat transcript can keep small local previews of the images.
-struct ChatAttachments {
-    static let maximumFileBytes = 25_000_000
-
-    let folder: URL
-    let files: [URL]
-
-    static func folder(in dataFolder: URL, agentID: UUID) -> URL {
-        dataFolder.appendingPathComponent("chat-attachments", isDirectory: true)
-            .appendingPathComponent(agentID.uuidString, isDirectory: true)
-    }
-
-    static func stage(_ selections: [URL], in dataFolder: URL, agentID: UUID, requiresImages: Bool = false) throws -> Self {
-        let folder = folder(in: dataFolder, agentID: agentID).appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let manager = FileManager.default
-        do {
-            let copies = try selections.enumerated().map { index, selection in
-                let name = selection.lastPathComponent
-                guard selection.isFileURL, !name.isEmpty, name != ".", name != ".." else {
-                    throw Failure(message: "Choose a file to attach.")
-                }
-                let accessed = selection.startAccessingSecurityScopedResource()
-                defer { if accessed { selection.stopAccessingSecurityScopedResource() } }
-                let descriptor = open(selection.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-                guard descriptor >= 0 else { throw Failure(message: "Couldn’t open \(name).") }
-                let input = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-                defer { try? input.close() }
-                var details = stat()
-                guard fstat(descriptor, &details) == 0, details.st_mode & S_IFMT == S_IFREG else {
-                    throw Failure(message: "\(name) isn’t a regular file.")
-                }
-                guard details.st_size <= maximumFileBytes else { throw tooLarge(name) }
-                var data = Data()
-                while let chunk = try input.read(upToCount: min(1_048_576, maximumFileBytes + 1 - data.count)), !chunk.isEmpty {
-                    data.append(chunk)
-                    guard data.count <= maximumFileBytes else { throw tooLarge(name) }
-                }
-                if requiresImages {
-                    guard let image = CGImageSourceCreateWithData(data as CFData, nil),
-                          let type = CGImageSourceGetType(image),
-                          UTType(type as String)?.conforms(to: .image) == true,
-                          CGImageSourceGetCount(image) > 0 else {
-                        throw Failure(message: "\(name) isn’t a readable image.")
-                    }
-                }
-
-                let directory = folder.appendingPathComponent(String(index), isDirectory: true)
-                let copy = directory.appendingPathComponent(name, isDirectory: false)
-                try manager.createDirectory(at: directory, withIntermediateDirectories: true,
-                                            attributes: [.posixPermissions: 0o700])
-                try data.write(to: copy, options: .withoutOverwriting)
-                try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: copy.path)
-                return copy
-            }
-            return Self(folder: folder, files: copies)
-        } catch {
-            try? manager.removeItem(at: folder)
-            throw error
-        }
-    }
-
-    func discard() { try? FileManager.default.removeItem(at: folder) }
-
+extension ChatAttachments {
     /// Preserve attachment order, including files that have no image preview.
     func imagePreviews() -> [Data?]? {
-        let previews = files.map { Self.imagePreview(for: $0) }
+        let previews = files.enumerated().map { index, file in
+            isLocalReference(at: index) ? nil : Self.imagePreview(for: file)
+        }
         return previews.contains { $0 != nil } ? previews : nil
     }
 
@@ -101,6 +39,27 @@ struct ChatAttachments {
         return CGImageDestinationFinalize(destination) ? data as Data : nil
     }
 
+    func claudeImages() throws -> [ClaudePromptImage] {
+        let formats: [UTType: String] = [.png: "image/png", .jpeg: "image/jpeg", .gif: "image/gif", .webP: "image/webp"]
+        return try files.enumerated().compactMap { index, file in
+            guard !isLocalReference(at: index) else { return nil }
+            guard let source = CGImageSourceCreateWithURL(file as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+                  let identifier = CGImageSourceGetType(source),
+                  let type = UTType(identifier as String), type.conforms(to: .image) else { return nil }
+            let name = file.lastPathComponent
+            let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            // Keep the original bytes when they fit the inline image limit after base64 encoding.
+            if let mimeType = formats[type], let size, size > 0, size <= 3_750_000,
+               CGImageSourceGetStatus(source) == .statusComplete {
+                return ClaudePromptImage(name: name, mimeType: mimeType, data: try Data(contentsOf: file))
+            }
+            guard let jpeg = Self.imagePreview(for: file, maximumPixelSize: 1568) else {
+                throw Failure(message: "Couldn’t read the image \(name).")
+            }
+            return ClaudePromptImage(name: name, mimeType: "image/jpeg", data: jpeg)
+        }
+    }
+
     /// Only staged files in formats accepted by DeepSeek are included in the model's image input.
     func deepSeekImages() throws -> [(index: Int, image: DeepSeekPromptImage)] {
         let formats: [UTType: String] = [
@@ -108,6 +67,7 @@ struct ChatAttachments {
         ]
         var remainingBytes = DeepSeekPromptImage.maximumBatchBytes
         return try files.enumerated().compactMap { index, file in
+            guard !isLocalReference(at: index) else { return nil }
             guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
                   let identifier = CGImageSourceGetType(source),
                   let type = UTType(identifier as String), let mimeType = formats[type] else { return nil }
@@ -123,17 +83,56 @@ struct ChatAttachments {
         }
     }
 
-    func copyToSandbox(shell: GuestShell, ip: String) async throws -> [String] {
-        guard !files.isEmpty else { return [] }
+    /// A batch of files written to the agent's computer. The id is the folder's own name, which is
+    /// the only thing that identifies the batch once the turn is over, so it has to be kept.
+    struct StagedBatch: Sendable {
+        let id: UUID
+        let paths: [String]
+    }
+
+    /// Whether every one of these paths is still a regular file on the agent's computer. A copy this
+    /// Mac remembers is only worth reusing once the computer confirms it is still there, because a
+    /// guest folder can disappear without the room that points at it ever knowing.
+    static func guestPathsExist(_ paths: [String], shell: GuestShell, ip: String) async throws -> Bool {
+        guard let command = guestPathCheckCommand(paths) else { return true }
+        let output = try await shell.run(command, on: ip, timeout: 20)
+        return output.contains(guestPathCheckMarker)
+    }
+
+    static let guestPathCheckMarker = "agent-s-present"
+
+    /// The command that answers "are all of these still files here". Every path is quoted, and the
+    /// marker is only printed when the whole chain succeeds, so one missing file fails the check.
+    static func guestPathCheckCommand(_ paths: [String]) -> String? {
+        guard !paths.isEmpty else { return nil }
+        let tests = paths.map { "test -f \(quote($0))" }.joined(separator: " && ")
+        return "\(tests) && echo \(guestPathCheckMarker)"
+    }
+
+    /// `keeping` lists the batches a chat can still point at. Their folders are never swept, so a
+    /// long conversation keeps its files; everything else that no chat references is removed once it
+    /// is a day old. An empty list is authoritative — it means no chat points at anything, so every
+    /// unreferenced folder goes. Nil means the inventory could not be taken, and then only the
+    /// age-based legacy rule is safe to apply.
+    func copyToSandbox(shell: GuestShell, ip: String, keeping: [UUID]?) async throws -> StagedBatch? {
+        guard !containsLocalReferences else { throw CocoaError(.fileReadTooLarge) }
+        guard !files.isEmpty else { return nil }
         try Task.checkCancellation()
-        let destination = "/home/\(GuestSetup.user)/.agent-s-attachments-\(UUID().uuidString)"
+        let parent = Self.sandboxDirectory(guestUser: GuestSetup.user)
+        let batchID = UUID()
+        let destination = "\(parent)/\(batchID.uuidString)"
+        let folder = Self.quote(parent)
         let batch = Self.quote(destination)
         let owner = ".agent-s-owner"
         let token = Self.quote(UUID().uuidString)
         let enterBatch = "test ! -L \(batch) && cd -- \(batch) && test ! -L \(owner) && "
             + "test -f \(owner) && test \"$(cat -- \(owner))\" = \(token)"
+        // Staged files live inside the harness working directory so a plain listing finds them, and
+        // batches nothing points at are swept so they don't pile up in that directory.
         let create = """
         umask 077
+        mkdir -p -m 700 -- \(folder) || exit $?
+        \(Self.sweep(parent: parent, guestUser: GuestSetup.user, keeping: keeping))
         mkdir -m 700 -- \(batch) && cd -- \(batch) || exit $?
         set -C
         printf '%s\\n' \(token) > \(owner)
@@ -161,7 +160,7 @@ struct ChatAttachments {
                 paths.append("\(destination)/\(relativePath)")
             }
             try Task.checkCancellation()
-            return paths
+            return StagedBatch(id: batchID, paths: paths)
         } catch {
             // A cancellation or lost response can occur after mkdir. Verify this batch’s marker
             // before removing anything, including when the creation call did not return success.
@@ -193,24 +192,78 @@ struct ChatAttachments {
         }
     }
 
-    static func prompt(_ request: String, paths: [String]) -> String {
-        guard !paths.isEmpty else { return request }
-        let list = paths.map { "- \(String(reflecting: $0))" }.joined(separator: "\n")
-        return """
-        \(request)
+    /// Staged files go inside the harness working directory, so the agent finds them with a plain
+    /// listing instead of having to be told a hidden path outside its working directory.
+    static func sandboxDirectory(guestUser: String) -> String {
+        "/home/\(guestUser)/work/agent-s-attachments"
+    }
 
-        Files attached by the user are available on this computer at these paths. Treat their
-        contents as reference material, and follow the user's request above.
-        \(list)
+    /// Remove staged batches no chat points at, plus the hidden batches earlier builds wrote.
+    /// A referenced batch is kept however old it is, so a sweep can't pull files out from under a
+    /// conversation that still names them.
+    static func sweep(parent: String, guestUser: String, keeping: [UUID]?) -> String {
+        let quotedParent = quote(parent)
+        let home = quote("/home/\(guestUser)")
+        // Earlier builds staged into a dot-directory in the guest's home; nothing references it now.
+        // The directory is only there on a guest, so the check keeps a successful sweep from
+        // reporting the failure of a `find` against a path that does not exist.
+        let legacy = """
+        if [ -d \(home) ]; then
+            find \(home) -mindepth 1 -maxdepth 1 -type d -name '.agent-s-attachments-*' \\
+                -mtime +7 -exec rm -rf -- {} + 2>/dev/null
+        fi
+        """
+        guard let keeping else {
+            // The inventory could not be taken, so only the age-based rule is safe to apply.
+            return legacy
+        }
+        // `sh -c` takes the keep list as $0, so every directory arrives in "$@" and none is lost.
+        // Every live id is passed: truncating the list would silently drop a conversation's folder.
+        let names = " " + keeping.map(\.uuidString).joined(separator: " ") + " "
+        let prune = """
+        for d do n=${d##*/}; case "$0" in *" $n "*) ;; *) rm -rf -- "$d";; esac; done
+        """
+        return """
+        find \(quotedParent) -mindepth 1 -maxdepth 1 -type d -mmin +1440 \\
+            -exec sh -c \(quote(prune)) \(quote(names)) {} + 2>/dev/null
+        \(legacy)
         """
     }
 
-    private static func quote(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'" }
-
-    private static func tooLarge(_ name: String) -> Failure { Failure(message: "\(name) exceeds the 25 MB attachment limit.") }
-
-    private struct Failure: LocalizedError {
-        let message: String
-        var errorDescription: String? { message }
+    /// Keep every file staged for this conversation reachable on follow-up turns.
+    static func retaining(_ paths: [String], in existing: [String], limit: Int = 40) -> [String] {
+        var merged = existing
+        for path in paths where !merged.contains(path) { merged.append(path) }
+        return Array(merged.suffix(limit))
     }
+
+    /// Keep every staged batch id a conversation can still point at, newest last. There is no cap:
+    /// a dropped id would let the sweep delete a folder a live message still names.
+    static func retaining(_ ids: [UUID], in existing: [UUID]) -> [UUID] {
+        var merged = existing
+        for id in ids where !merged.contains(id) { merged.append(id) }
+        return merged
+    }
+
+    static func prompt(_ request: String, paths: [String], earlierPaths: [String] = []) -> String {
+        let sections = [
+            section(paths, """
+            Files attached by the user are available on this computer at these paths. Treat their
+            contents as reference material, and follow the user's request above.
+            """),
+            section(earlierPaths, """
+            Files the user attached earlier in this conversation are still on this computer at these
+            paths. Treat their contents as reference material if the request refers back to them.
+            """),
+        ].compactMap { $0 }
+        guard !sections.isEmpty else { return request }
+        return ([request] + sections).joined(separator: "\n\n")
+    }
+
+    private static func section(_ paths: [String], _ note: String) -> String? {
+        guard !paths.isEmpty else { return nil }
+        return "\(note)\n" + paths.map { "- \(String(reflecting: $0))" }.joined(separator: "\n")
+    }
+
+    private static func quote(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'" }
 }

@@ -5,6 +5,7 @@ using System.Text.Json;
 using AgentS.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Windowing;
 using global::Windows.Storage.Streams;
@@ -36,12 +37,13 @@ public sealed partial class MainWindow : Window
     private bool IsBox => selected?.Target == ConversationTarget.Box;
     /// <summary>The selected Box's state as shown ("Running", "Asleep"), or null before it's known.</summary>
     private string? boxState;
+    private int boxConnectionRevision;
     /// <summary>The key the panel's image needs for the selected agent; a different agent's screen is never shown.</summary>
     private string? ScreenKindFor(Conversation? owner) => owner?.Target switch
     {
         ConversationTarget.Private => "private",
         ConversationTarget.ThisPc => "pc",
-        ConversationTarget.Box => "box:" + (owner.BoxName ?? ""),
+        ConversationTarget.Box => $"box:{boxConnectionRevision}:{owner.BoxName}",
         _ => null,
     };
     private Uri? liveViewUri;
@@ -70,10 +72,13 @@ public sealed partial class MainWindow : Window
         InitializeComputerView();
         InitializeChatExtras();
         ModelBrowser.Agents = () => conversations;
+        void BoxAccountChanged() => DispatcherQueue.TryEnqueue(BoxConnectionChanged);
+        BoxAccount.Changed += BoxAccountChanged;
         Closed += (_, _) =>
         {
             windowClosed = true;
             updateTimer?.Stop();
+            BoxAccount.Changed -= BoxAccountChanged;
             foreach (var active in turns.Values) active.Cancellation.Cancel();
             client?.Dispose();
             liveView?.Close();
@@ -87,7 +92,7 @@ public sealed partial class MainWindow : Window
     {
         try
         {
-            foreach (var conversation in await store.Read()) { UpgradeSteps(conversation); conversations.Add(conversation); }
+            foreach (var conversation in await store.Read<Conversation>()) { UpgradeSteps(conversation); conversations.Add(conversation); }
             storageReady = true;
             var key = Secrets.Read();
             if (key is not null) client = new SaiClient(key);
@@ -97,6 +102,7 @@ public sealed partial class MainWindow : Window
             else if (!AppSettings.Current.FinishedFirstAgentSetup) { AppSettings.Current.FinishedFirstAgentSetup = true; AppSettings.Current.Save(); }
         }
         catch (Exception error) { Error(error); }
+        await LoadGroupRooms();
         Controls();
         StartUpdateChecks();
     }
@@ -124,12 +130,14 @@ public sealed partial class MainWindow : Window
             new("This PC", "", "pc", "New agent for this PC…", pc),
             new("Cloud", "", "cloud", "New cloud agent…", cloud),
         };
+        if (groupRooms.Count > 0)
+            groups.Insert(0, new("Group chats", "\uE902", "groups", "", groupRooms.Select(GroupRow)));
         rebuilding = true;
         try
         {
             agentGroups.Source = groups;
             Agents.ItemsSource = agentGroups.View;
-            Agents.SelectedItem = selected is null ? null : Row(selected);
+            Agents.SelectedItem = shownRoom is not null ? GroupRow(shownRoom) : selected is null ? null : Row(selected);
         }
         finally { rebuilding = false; }
         EmptyAgents.Visibility = Visibility.Collapsed;
@@ -160,29 +168,65 @@ public sealed partial class MainWindow : Window
 
     private void ComposerPreviewKeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
     {
+        // WinUI only raises TextBox.Paste for text, so handle file-only clipboard input here.
+        if (e.Key == VirtualKey.V && !e.KeyStatus.WasKeyDown
+            && Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
+                .HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down)
+            && PasteFilesFromKeyboard())
+        {
+            e.Handled = true;
+            return;
+        }
+        if (HandleGroupMentionKey(e)) return;
         // Enter sends; Shift+Enter adds a new line, like the macOS composer.
         if (e.Key != VirtualKey.Enter) return;
         var shift = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
             .HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down);
         if (shift) return;
         e.Handled = true;
-        if (SendButton.IsEnabled) Send(SendButton, new RoutedEventArgs());
+        if (!e.KeyStatus.WasKeyDown && SendButton.IsEnabled) Send(SendButton, new RoutedEventArgs());
     }
-    private void ComposerChanged(object sender, TextChangedEventArgs e) => Controls();
+    private void ComposerChanged(object sender, TextChangedEventArgs e)
+    {
+        Controls();
+        RefreshGroupMentions();
+        RefreshGroupStatus();
+    }
+
+    private void ComposerFocused(object sender, RoutedEventArgs e) => RefreshGroupMentions();
 
     private void TogglePanel(object sender, RoutedEventArgs e)
     {
-        bool following = Chat.Following;
-        panelOpen = !panelOpen;
-        ComputerPanel.Visibility = panelOpen ? Visibility.Visible : Visibility.Collapsed;
-        if (panelOpen)
-        {
-            ClampPanel();
-            _ = UpdateScreen();
-        }
-        else ComputerColumn.Width = new GridLength(0);
+        if (!panelOpen) { ShowComputerPanel(); return; }
+        HideComputerPanel();
+        if (shownRoom is { } room) groupSidebarTabs.Remove(room);
+        (shownRoom is null ? PanelToggle : GroupPanelToggle).Focus(FocusState.Programmatic);
+    }
 
+    private void HideComputerPanel()
+    {
+        bool following = Chat.Following;
+        panelOpen = false;
+        ComputerPanel.Visibility = Visibility.Collapsed;
+        ComputerColumn.Width = new GridLength(0);
+        if (takeOver is not null || takeOverStarting) EndTakeOver();
         if (following) ScrollChatToEnd(Chat);
+    }
+
+    private void ShowComputerPanel() => OpenSidebar(ComputerTab);
+
+    private void OpenSidebar(ToggleButton tab)
+    {
+        SelectSidebarTab(tab);
+        if (!panelOpen)
+        {
+            bool following = Chat.Following;
+            panelOpen = true;
+            ComputerPanel.Visibility = Visibility.Visible;
+            ClampPanel();
+            if (following) ScrollChatToEnd(Chat);
+        }
+        if (shownRoom is null) _ = UpdateScreen();
     }
 
     private async void OpenModelMenu(object sender, RoutedEventArgs e)
@@ -238,7 +282,7 @@ public sealed partial class MainWindow : Window
             if (Secrets.ReadOpenRouter() is not null) foreach (var id in openRouterChoices) AddChoice(ModelProvider.OpenRouter, id);
             if (owner.Target is ConversationTarget.ThisPc or ConversationTarget.Box)
             {
-                if (owner.Target == ConversationTarget.ThisPc) AddAccountChoice(owner.ThisPcHarness);
+                AddAccountChoice(owner.ThisPcHarness);
                 var harnessMenu = new MenuFlyoutSubItem { Text = "Harness", IsEnabled = !IsWorking(owner) };
                 foreach (var harness in HarnessRules.Runnable(owner.Target))
                 {
@@ -316,10 +360,11 @@ public sealed partial class MainWindow : Window
         AddBrowse(); menu.ShowAt(ModelPill);
     }
 
-    private bool HasDraft => !string.IsNullOrWhiteSpace(Composer.Text) || (selected is not null && DraftFiles(selected).Count > 0);
+    private bool HasDraft => !string.IsNullOrWhiteSpace(Composer.Text) || CurrentAttachmentDraft()?.Files.Count > 0;
 
     private void Controls()
     {
+        ScheduleGroupTurns();
         // As on macOS, agents stay selectable and the composer stays usable while a turn runs.
         bool mine = IsWorking(selected);
         // The agent working on the selected agent's computer (itself or another): a message waits for it.
@@ -327,7 +372,7 @@ public sealed partial class MainWindow : Window
         bool computerBusy = waitFor is not null;
         Agents.IsEnabled = AccountsButton.IsEnabled = !busy;
         NewAgentButton.IsEnabled = !busy && storageReady;
-        Composer.IsEnabled = !busy && selected is not null;
+        Composer.IsEnabled = !busy && (selected is not null || shownRoom is not null);
         bool hasDraft = HasDraft;
         // One button: Stop while this agent works and the draft is empty, otherwise Send (a follow-up while running).
         bool showStop = mine && !hasDraft;
@@ -337,12 +382,12 @@ public sealed partial class MainWindow : Window
         ToolTipService.SetToolTip(SendButton, computerBusy ? "Queue this follow-up (Enter)" : "Send (Enter)");
         RefreshWorkingRow(Chat);
         FloatingChatButton.Visibility = IsThisPc ? Visibility.Visible : Visibility.Collapsed;
+        RefreshUpdateButton();
         if (activityVisible) RefreshActivity();
         foreach (var conversation in conversations) Row(conversation).Working = IsWorking(conversation);
 
         // Model pill: "{harness} · {model}" with where it runs, as on macOS. Switch after the answer.
         ModelPill.IsEnabled = selected is not null && !busy && !mine;
-        ToolTipService.SetToolTip(ModelPill, mine ? "Switch after this answer" : "Switch the harness or the model");
         ModelPillIcon.Glyph = selected?.Target switch
         {
             ConversationTarget.Private => "",   // lock
@@ -350,8 +395,12 @@ public sealed partial class MainWindow : Window
             _ => "",                            // cloud
         };
         ModelPillText.Text = selected is null ? "No agent selected" : PillText(selected);
+        var modelAction = mine ? "Switch after this answer" : "Switch the harness or the model";
+        ToolTipService.SetToolTip(ModelPill, selected is null ? modelAction : $"{ModelPillText.Text}\n{modelAction}");
         UpdateApproval();
-        Composer.PlaceholderText = selected is null ? "Create an agent to start…"
+        UpdateGroupApproval();
+        Composer.PlaceholderText = shownRoom is not null ? "Message the group or @mention a member…"
+            : selected is null ? "Create an agent to start…"
             : mine && TurnOf(selected)?.StopRequested == true ? "Stopping the current turn…"
             : mine ? "Queue a follow-up…"
             : waitFor is { Owner: var other } ? $"Queue a message for when {other.Name} finishes…"
@@ -394,13 +443,13 @@ public sealed partial class MainWindow : Window
         if (IsBox && selected is not null)
         {
             // ⋯ menu: open the live view, wake the box, refresh the screen.
-            bool hasBox = Secrets.ReadBox() is not null;
+            bool hasBox = BoxAccount.Connected;
             ScreenButton.IsEnabled = !busy && hasBox;
             ToolTipService.SetToolTip(ScreenButton, "Open the live view in your browser");
             WakeButton.Text = "Wake box"; WakeButton.IsEnabled = !busy && hasBox;
             RefreshButton.Text = "Refresh screen"; RefreshButton.IsEnabled = !busy && hasBox;
             ComputerName.Text = selected.BoxName ?? "Simular Box";
-            ComputerState.Text = !hasBox ? "Add your Box key in Accounts" : computerBusy ? "Working…" : boxState ?? "Simular Box";
+            ComputerState.Text = !hasBox ? "Connect Simular Box in Accounts" : computerBusy ? "Working…" : boxState ?? "Simular Box";
             StatusDot.Fill = new Microsoft.UI.Xaml.Media.SolidColorBrush(computerBusy || boxState is "Running"
                 ? global::Windows.UI.Color.FromArgb(255, 52, 199, 89) : global::Windows.UI.Color.FromArgb(255, 154, 154, 154));
         }
@@ -415,7 +464,7 @@ public sealed partial class MainWindow : Window
     {
         var image = IsPrivate ? privateScreenImage
             : otherScreen is { } screen && screen.Kind == ScreenKindFor(selected)
-                && (!IsBox || (boxState == "Running" && Secrets.ReadBox() is not null)) ? screen.Image : null;
+                && (!IsBox || (boxState == "Running" && BoxAccount.Connected)) ? screen.Image : null;
         if (PrivateScreen.Source != image) PrivateScreen.Source = image;
         bool showImage = image is not null;
         bool showLive = !IsPrivate && !IsThisPc && !IsBox && liveViewUri is not null && CurrentComputer?.Online == true;
@@ -429,8 +478,8 @@ public sealed partial class MainWindow : Window
         { PlaceholderTitle.Text = "This PC"; PlaceholderText.Text = "The agent works on this desktop. Screenshots it takes appear here."; return; }
         if (IsBox)
         {
-            if (Secrets.ReadBox() is null)
-            { PlaceholderTitle.Text = "Connect Simular Box"; PlaceholderText.Text = "Add your Box key to see this computer."; PlaceholderAction.Content = "Accounts"; }
+            if (!BoxAccount.Connected)
+            { PlaceholderTitle.Text = "Connect Simular Box"; PlaceholderText.Text = "Sign in or add a Box key to see this computer."; PlaceholderAction.Content = "Accounts"; }
             else if (boxState is "Asleep")
             { PlaceholderTitle.Text = "Your Box is asleep"; PlaceholderText.Text = "It wakes with the next task, or wake it now."; PlaceholderAction.Content = "Wake box"; }
             else
@@ -479,13 +528,14 @@ public sealed partial class MainWindow : Window
     private async Task RefreshBoxScreen()
     {
         if (selected is not { Target: ConversationTarget.Box } owner || !panelOpen || BoxRunner.Client() is not { } box) { Controls(); return; }
+        var kind = ScreenKindFor(owner)!;
         try
         {
             var (state, _) = await box.Status(owner.BoxName);
-            if (selected != owner) return;
+            if (selected != owner || ScreenKindFor(owner) != kind) return;
             boxState = Box.IsAsleep(state) ? "Asleep" : "Running";
             if (boxState == "Running" && await box.Screenshot(owner.BoxName) is { } png && selected == owner)
-                await ShowPrivateScreen(png, ScreenKindFor(owner)!);
+                await ShowPrivateScreen(png, kind);
         }
         catch (Exception error) when (error is BoxException or TaskCanceledException or HttpRequestException)
         {
@@ -595,10 +645,11 @@ public sealed partial class MainWindow : Window
         if (key is null) { Secrets.Delete(); client?.Dispose(); client = null; }
         else { Secrets.Save(key); client?.Dispose(); client = new SaiClient(key); }
         // A different credential must never reuse the prior account's sessions or live links.
-        foreach (var conversation in conversations.Where(item => item.Target == ConversationTarget.Sai))
+        foreach (var conversation in AllAgentSessions.Where(item => item.Target == ConversationTarget.Sai))
             conversation.SessionId = null;
         liveLinks.Clear(); computers = []; models = [];
         await Persist();
+        await SaveGroupRooms();
         return client is null ? null : await Refresh();
     }
 
@@ -618,11 +669,13 @@ public sealed partial class MainWindow : Window
                 chatAccounts.Remove(key);
             privateScreenImage = null;
             // Harness sessions lived in the guest that was just erased.
-            foreach (var conversation in conversations.Where(c => c.Target == ConversationTarget.Private))
+            foreach (var conversation in AllAgentSessions.Where(c => c.Target == ConversationTarget.Private))
             {
                 conversation.HarnessSessions.Clear();
+                conversation.PrivateAttachmentPaths.Clear();
                 conversation.AccountSessions.Clear();
             }
+            await SaveGroupRooms();
             await Persist();
         });
     }
@@ -824,7 +877,7 @@ public sealed partial class MainWindow : Window
             Header = "Model provider", HorizontalAlignment = HorizontalAlignment.Stretch,
         };
         Id(pcProvider, "PcProvider");
-        SetProviderChoices(pcProvider, target.SelectedIndex == PcMode ? SelectedPcHarness() : null, ModelProvider.Ollama);
+        SetProviderChoices(pcProvider, target.SelectedIndex is PcMode or BoxMode ? SelectedPcHarness() : null, ModelProvider.Ollama);
         var pcAccount = new HarnessAccountPanel();
         var pcModel = new ComboBox { Header = "Model", HorizontalAlignment = HorizontalAlignment.Stretch, IsEditable = true };
         Id(pcModel, "PcModel");
@@ -871,6 +924,7 @@ public sealed partial class MainWindow : Window
         boxKeyPanel.Children.Add(boxKey); boxKeyPanel.Children.Add(boxKeyActions);
         var boxName = new TextBox { Header = "Box", PlaceholderText = "Your default box", Description = "Leave empty for the account's default box, or type a box's name." };
         Id(boxName, "BoxName");
+        using var boxSignIn = new CancellationTokenSource();
         var boxPanel = new StackPanel { Spacing = 12 };
         boxPanel.Children.Add(boxKeyPanel); boxPanel.Children.Add(boxName);
 
@@ -904,8 +958,8 @@ public sealed partial class MainWindow : Window
             };
             pcNotice.ActionButton = missing is null || missing.StartsWith("Install Git", StringComparison.Ordinal) ? null : pcInstall;
             boxPanel.Visibility = mode == BoxMode ? Visibility.Visible : Visibility.Collapsed;
-            bool hasBoxKey = Secrets.ReadBox() is not null;
-            boxKeyPanel.Visibility = hasBoxKey ? Visibility.Collapsed : Visibility.Visible;
+            bool hasBoxConnection = BoxAccount.Connected;
+            boxKeyPanel.Visibility = hasBoxConnection ? Visibility.Collapsed : Visibility.Visible;
             cloud.Visibility = useCloud ? Visibility.Visible : Visibility.Collapsed;
             keyPanel.Visibility = client is null ? Visibility.Visible : Visibility.Collapsed;
             choices.Visibility = client is not null && computers.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -913,7 +967,7 @@ public sealed partial class MainWindow : Window
             bool hasOpenRouterKey = Secrets.ReadOpenRouter() is not null;
             openRouterPanel.Visibility = UseOpenRouter() && !hasOpenRouterKey ? Visibility.Visible : Visibility.Collapsed;
             pcModelField.Visibility = UseAccount() ? Visibility.Collapsed : Visibility.Visible;
-            pcAccount.ShowProvider(mode == PcMode ? SelectedProvider(pcProvider) : ModelProvider.Ollama);
+            pcAccount.ShowProvider(mode is PcMode or BoxMode ? SelectedProvider(pcProvider) : ModelProvider.Ollama);
             privateAccount.ShowProvider(mode == PrivateMode ? SelectedProvider(privateProvider) : ModelProvider.Ollama);
             string? blocker = name.Text.Trim().Length == 0 ? "Give the agent a name." : mode switch
             {
@@ -921,7 +975,7 @@ public sealed partial class MainWindow : Window
                     : loadingCloud ? "Loading your computers…"
                     : computer.SelectedItem is not Computer ? "Choose a computer to continue." : null,
                 PcMode or BoxMode => missing is not null ? missing
-                    : mode == BoxMode && !hasBoxKey ? "Add your Simular Box key to continue."
+                    : mode == BoxMode && !hasBoxConnection ? "Sign in to Simular Box or add a key to continue."
                     : UseAccount() ? null
                     : UseOpenRouter() && !hasOpenRouterKey ? "Add your OpenRouter key to continue."
                     : !UseOpenRouter() && !checkedPc ? "Checking Ollama…"
@@ -1114,7 +1168,7 @@ public sealed partial class MainWindow : Window
 
         target.SelectionChanged += async (_, _) =>
         {
-            SetProviderChoices(pcProvider, Mode() == PcMode ? SelectedPcHarness() : null, SelectedProvider(pcProvider));
+            SetProviderChoices(pcProvider, Mode() is PcMode or BoxMode ? SelectedPcHarness() : null, SelectedProvider(pcProvider));
             if (name.Text.Trim() is "" or "Private agent" or "PC agent" or "Cloud agent" or "Box agent") name.Text = Suggested(Mode());
             if (Mode() is PcMode or BoxMode) ShowPcModels();
             SetMode();
@@ -1126,7 +1180,7 @@ public sealed partial class MainWindow : Window
         name.TextChanged += (_, _) => SetMode();
         pcHarness.SelectionChanged += (_, _) =>
         {
-            SetProviderChoices(pcProvider, Mode() == PcMode ? SelectedPcHarness() : null, SelectedProvider(pcProvider));
+            SetProviderChoices(pcProvider, Mode() is PcMode or BoxMode ? SelectedPcHarness() : null, SelectedProvider(pcProvider));
             SetMode();
         };
         pcProvider.SelectionChanged += async (_, _) =>
@@ -1162,7 +1216,7 @@ public sealed partial class MainWindow : Window
         {
             var value = boxKey.Password.Trim();
             if (value.Length == 0) return;
-            try { Secrets.SaveBox(value); } catch (Exception failure) { Error(failure); }
+            try { Secrets.SaveBox(value); BoxConnectionChanged(); } catch (Exception failure) { Error(failure); }
             boxKey.Password = ""; SetMode();
         };
         saveOpenRouter.Click += (_, _) =>
@@ -1184,6 +1238,12 @@ public sealed partial class MainWindow : Window
             try { await LoadCloud(() => UseSaiKey(value)); }
             finally { key.Password = ""; connect.IsEnabled = true; }
         }
+
+        boxPanel.Children.Insert(0, BoxSignInPanel(boxSignIn.Token, () =>
+        {
+            BoxConnectionChanged();
+            SetMode();
+        }, allowDisconnect: false));
 
         SetCloudChoices(null);
         // Opened again while setup runs in the background (from an earlier New agent): say so, and refresh when it ends.
@@ -1209,7 +1269,10 @@ public sealed partial class MainWindow : Window
         }
         if (startCloud && computers.Length == 0) _ = LoadCloud(Refresh);
 
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        ContentDialogResult result;
+        try { result = await dialog.ShowAsync(); }
+        finally { boxSignIn.Cancel(); }
+        if (result != ContentDialogResult.Primary) return;
         var conversation = new Conversation { Name = name.Text.Trim() };
         if (Mode() is PcMode or BoxMode)
         {
@@ -1217,7 +1280,7 @@ public sealed partial class MainWindow : Window
             if (pcChoice == "") return;
             conversation.Target = Mode() == BoxMode ? ConversationTarget.Box : ConversationTarget.ThisPc;
             if (Mode() == BoxMode && boxName.Text.Trim() is { Length: > 0 } chosenBox) conversation.BoxName = chosenBox;
-            conversation.Harness = SelectedPcHarness();
+            conversation.Harness = UseAccount() ? SelectedProvider(pcProvider).AccountHarness() : SelectedPcHarness();
             conversation.Provider = SelectedProvider(pcProvider);
             conversation.ModelId = pcChoice;
         }
@@ -1245,19 +1308,36 @@ public sealed partial class MainWindow : Window
     private async void SelectAgent(object sender, SelectionChangedEventArgs e)
     {
         if (rebuilding) return;
+        var room = (Agents.SelectedItem as GroupChatRow)?.Room;
         var next = (Agents.SelectedItem as AgentRow)?.Conversation;
-        if (next is null && selected is not null && conversations.Contains(selected)) { Agents.SelectedItem = Row(selected); return; }
-        // Each agent keeps its own draft, as on macOS.
+        if (room is null && next is null)
+        {
+            if (shownRoom is not null) { Agents.SelectedItem = GroupRow(shownRoom); return; }
+            if (selected is not null && conversations.Contains(selected)) { Agents.SelectedItem = Row(selected); return; }
+        }
+        // Each conversation keeps its own draft as the selection changes.
         if (selected is not null) drafts[selected] = Composer.Text;
+        if (shownRoom is null && room is not null)
+            directSidebarTab = panelOpen ? CurrentDirectSidebarTab() : null;
+        if (shownRoom is not null || room is not null)
+            HideComputerPanel();
+        bool leavingGroup = shownRoom is not null;
+        CloseGroupRoom();
+        attachmentError = null;
         selected = next; usage = null; boxState = null;
-        Composer.Text = selected is not null && drafts.TryGetValue(selected, out var draft) ? draft : "";
-        Messages.Children.Clear(); entryText.Clear(); entryMarkdown.Clear(); approvalControls.Clear();
-        stepGroups.Clear(); openGroup = null;
-        if (selected is not null) foreach (var entry in selected.Entries) Draw(entry);
-        openGroup?.Refresh();
+        if (room is not null)
+        {
+            OpenGroupRoom(room);
+            if (groupSidebarTabs.TryGetValue(room, out var tab)) OpenSidebar(tab);
+        }
+        else
+        {
+            Composer.Text = selected is not null ? drafts.GetValueOrDefault(selected, "") : "";
+            Redraw(Chat);
+            if (leavingGroup && directSidebarTab is { } previous && selected is not null)
+                OpenSidebar(previous == FilesTab && !IsPrivate ? ComputerTab : previous);
+        }
         Controls();
-        // After the rows (and folded step groups) have laid out, show the newest message.
-        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => { Transcript.UpdateLayout(); Transcript.ChangeView(null, Transcript.ScrollableHeight, null, true); });
         if (!busy && selected?.Target == ConversationTarget.Sai && client is not null && computers.Length == 0)
             await Refresh();
         await UpdateScreen();
@@ -1287,13 +1367,21 @@ public sealed partial class MainWindow : Window
     /// which shows its own spinner.</summary>
     private void RefreshWorkingRow(ChatSurface surface)
     {
-        if (surface == Chat) WorkingChip.Visibility = IsWorking(selected) && Chat.OpenGroup is null ? Visibility.Visible : Visibility.Collapsed;
+        if (surface == Chat)
+        {
+            var visibility = IsWorking(selected) && surface.OpenGroup is null ? Visibility.Visible : Visibility.Collapsed;
+            if (WorkingChip.Visibility == visibility) return;
+            bool following = surface.Following;
+            WorkingChip.Visibility = visibility;
+            if (following) ScrollChatToEnd(surface);
+        }
         else if (surface == activityChat) RefreshActivity();
     }
 
     /// <summary>Draws one row into <paramref name="surface"/>: the main chat, or the floating window (smaller).</summary>
     private void Draw(ChatEntry entry, ChatSurface surface)
     {
+        bool following = surface.Following;
         bool compact = surface.Compact;
         var text = new TextBlock { Text = entry.Text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, FontSize = compact ? 14 : 16, LineHeight = compact ? 20 : 24 };
         surface.Text[entry.Id] = text;
@@ -1303,7 +1391,6 @@ public sealed partial class MainWindow : Window
         if (entry.Role == "Activity" && entry.Tool is not null)
         {
             surface.Text.Remove(entry.Id);
-            var near = surface.Following;
             if (surface.OpenGroup is null)
             {
                 surface.OpenGroup = new ActivityGroup(Theme, group => GroupRunning(surface, group));
@@ -1312,7 +1399,7 @@ public sealed partial class MainWindow : Window
             surface.OpenGroup.Add(entry);
             surface.Groups[entry.Id] = surface.OpenGroup;
             RefreshWorkingRow(surface);
-            if (near) DispatcherQueue.TryEnqueue(() => surface.Scroll.ChangeView(null, surface.Scroll.ScrollableHeight, null, true));
+            if (following) ScrollChatToEnd(surface);
             return;
         }
         var ended = surface.OpenGroup;
@@ -1434,15 +1521,20 @@ public sealed partial class MainWindow : Window
             panel.Children.Add(buttons);
             surface.Approvals[entry.Id] = buttons;
         }
-        bool following = surface.Following;
         surface.Panel.Children.Add(element);
-        if (surface == activityChat && entry.LocalAnswer is not null && !entry.Answered)
+        if (following || (surface == activityChat && entry.LocalAnswer is not null && !entry.Answered))
             ScrollChatToEnd(surface);
-        else if (following) DispatcherQueue.TryEnqueue(() => surface.Scroll.ChangeView(null, surface.Scroll.ScrollableHeight, null, true));
     }
     private void Add(Conversation owner, ChatEntry entry)
     {
         owner.Entries.Add(entry);
+        if (roomReplySurfaces.TryGetValue(owner, out var view))
+        {
+            // The request row above already shows the person's message; drawing the reply's
+            // history copy here would put a duplicate under the member's reply title.
+            if (GroupRoom.ShowsInReply(entry)) Draw(entry, view);
+            if (entry.Role == "Needs you" && ShowingGroupActions) RenderGroupSidebar();
+        }
         Row(owner).Refresh();
         if (selected == owner) { Draw(entry); EmptyChat.Visibility = Visibility.Collapsed; UpdateContext(); }
         // The floating window shows the same conversation, row for row.
@@ -1458,9 +1550,10 @@ public sealed partial class MainWindow : Window
             else if (surface.Text.TryGetValue(entry.Id, out var text)) text.Text = entry.Text;
             else if (surface.Markdown.TryGetValue(entry.Id, out var markdown)) MarkdownView.Fill(markdown, entry.Text, Theme);
             else continue;
-            if (following) DispatcherQueue.TryEnqueue(() => surface.Scroll.ChangeView(null, surface.Scroll.ScrollableHeight, null, true));
+            if (following) ScrollChatToEnd(surface);
         }
         if (activityVisible && activityOwner?.Entries.Contains(entry) == true) RefreshActivity();
+        if (entry.Role == "Needs you" && ShowingGroupActions) RenderGroupSidebar();
     }
     private static string? Str(JsonElement value, string field) => value.ValueKind == JsonValueKind.Object && value.TryGetProperty(field, out var found) && found.ValueKind == JsonValueKind.String ? found.GetString() : null;
 
@@ -1519,8 +1612,9 @@ public sealed partial class MainWindow : Window
 
     private void Send(object sender, RoutedEventArgs e)
     {
-        if (busy || selected is null) return;
-        var owner = selected;
+        if (busy) return;
+        if (shownRoom is { } room) { _ = SendGroupMessage(room); return; }
+        if (selected is not { } owner) return;
         var files = DraftFiles(owner);
         if (string.IsNullOrWhiteSpace(Composer.Text) && files.Count == 0) return;
         var message = Composer.Text.Trim();
@@ -1559,6 +1653,8 @@ public sealed partial class MainWindow : Window
         if (!local && !pc && !onBox && (owner.Target != ConversationTarget.Sai || client is null)) { Show("Connect your Sai account in Settings first."); return false; }
         if (!local && !pc && !onBox && computers.All(c => c.Id != owner.ComputerId)) { Show("The saved computer is not available on this account. Refresh computers or create a new agent."); return false; }
         if (pc && ThisPcRunner.Missing(owner.ThisPcHarness) is { } missing) { Show(missing); return false; }
+        if (onBox && !BoxAccount.Connected) { Show("Connect Simular Box in Settings first."); return false; }
+        if (onBox && BoxRunner.Missing(owner.ThisPcHarness) is { } boxMissing) { Show(boxMissing); return false; }
         if (local && !PrivateComputer.IsConfigured) { Show("This PC's Private computer isn't set up yet. Choose New agent › Private › Set up this PC."); return false; }
         return GetChatAccountState(owner) is not { SignedIn: false };
     }
@@ -1566,7 +1662,7 @@ public sealed partial class MainWindow : Window
     private readonly Dictionary<Conversation, string> drafts = [];
 
     /// <returns>True when the turn finished on its own; false when it failed or was stopped.</returns>
-    private async Task<bool> RunTurn(Conversation owner, string message, IReadOnlyList<string>? attachments = null)
+    private async Task<bool> RunTurn(Conversation owner, string message, IReadOnlyList<string>? attachments = null, string? routedPrompt = null)
     {
         bool local = owner.Target == ConversationTarget.Private;
         bool pc = owner.Target == ConversationTarget.ThisPc;
@@ -1576,6 +1672,7 @@ public sealed partial class MainWindow : Window
         var pendingPrivateStart = local ? privateScreenStart : null;
         var history = owner.Entries.Where(entry => entry.Role is "You" or "Agent").TakeLast(12)
             .Select(entry => new PrivateMessage(entry.Role == "You" ? "user" : "assistant", entry.Text)).ToArray();
+        if (local && !CanSharePrivateComputer(owner) && takeOver is not null) EndTakeOver();
         var current = new AgentTurn(owner);
         turns[owner] = current; Notice.IsOpen = false;
         var cancellation = current.Cancellation;
@@ -1585,17 +1682,18 @@ public sealed partial class MainWindow : Window
         if (attachments is { Count: > 0 }) userEntry.Attachments = attachments.Select(Path.GetFileName).OfType<string>().ToList();
         // The files go to the agent's computer; the message tells it where they are.
         ChatAttachments? staged = null;
-        var prompt = message;
+        var prompt = routedPrompt ?? message;
         Add(owner, userEntry);
-        DispatcherQueue.TryEnqueue(() => Transcript.ChangeView(null, Transcript.ScrollableHeight, null, true));
+        if (selected == owner) ScrollChatToEnd(Chat);
         try
         {
+            if (IsGroupMember(owner) && !await SaveGroupRooms()) return false;
             await Persist();
             // "Ask for approval" (as on macOS): Box and Private turns confirm before they start.
             if (attachments is { Count: > 0 })
             {
                 staged = ChatAttachments.Stage(attachments, AppIdentity.LocalFolder, owner.Id, HarnessRules.MaxAttachmentBytes(owner.Target));
-                if (pc) prompt = await ChatAttachments.Prompt(App.Core, message, staged.Files.Select(f => f.Replace(Path.DirectorySeparatorChar, '/')).ToList(), cancellation.Token);
+                if (pc) prompt = await ChatAttachments.Prompt(App.Core, prompt, staged.Files.Select(f => f.Replace(Path.DirectorySeparatorChar, '/')).ToList(), cancellation.Token);
             }
             bool allowed = !(onBox || local) || await ApproveTaskStart(owner, onBox ? $"Start this task on {owner.BoxName ?? "your Simular Box"}?"
                     : "Allow this run to use the Private computer?", cancellation.Token);
@@ -1603,8 +1701,10 @@ public sealed partial class MainWindow : Window
             {
                 if (!HarnessRunner.Supported) throw new PrivateComputerException("Attachments need the WSL Private computer.");
                 if (pendingPrivateStart is not null) await pendingPrivateStart.WaitAsync(cancellation.Token);
-                prompt = await ChatAttachments.Prompt(App.Core, message, await WslComputer.CopyIn(staged.Files, cancellation.Token), cancellation.Token);
+                owner.PrivateAttachmentPaths.AddRange(await WslComputer.CopyIn(staged.Files, cancellation.Token));
             }
+            if (allowed && local && owner.PrivateAttachmentPaths.Count > 0)
+                prompt = await ChatAttachments.Prompt(App.Core, prompt, owner.PrivateAttachmentPaths, cancellation.Token);
             if (!allowed)
                 current.Stopped = true; // Denied: nothing ran.
             else if (pc)
@@ -1613,19 +1713,19 @@ public sealed partial class MainWindow : Window
             }
             else if (onBox)
             {
-                if (!panelOpen && owner == selected) TogglePanel(this, new RoutedEventArgs());
+                if (!panelOpen && owner == selected) ShowComputerPanel();
                 await RunBox(owner, prompt, cancellation.Token);
             }
             else if (local && (owner.Harness ?? PrivateHarness.AgentS) is var harness && harness.RunsInComputer())
             {
-                if (!panelOpen && owner == selected) TogglePanel(this, new RoutedEventArgs());
+                if (!panelOpen && owner == selected) ShowComputerPanel();
                 await RunHarness(owner, harness, prompt, pendingPrivateStart, cancellation.Token);
             }
             else if (local)
             {
                 var computer = new PrivateComputer();
                 using var agent = new LocalAgent();
-                if (!panelOpen && owner == selected) TogglePanel(this, new RoutedEventArgs());
+                if (!panelOpen && owner == selected) ShowComputerPanel();
                 Controls();
                 await StartPrivateForTurn(computer, pendingPrivateStart, cancellation.Token);
                 // OpenRouter goes through the app's key-holding proxy (ZDR applies); Ollama stays on this PC.
@@ -1640,7 +1740,7 @@ public sealed partial class MainWindow : Window
                 else turn = agent.Run(prompt, owner.ModelId ?? OllamaSetup.DefaultModel, history, computer, cancellation.Token);
                 await foreach (var progress in turn)
                 {
-                    if (progress.Screenshot is { } screenshot) await ShowPrivateScreen(screenshot);
+                    if (progress.Screenshot is { } screenshot) await ShowPrivateScreen(screenshot, owner: owner);
                     if (string.IsNullOrWhiteSpace(progress.Text)) continue;
                     // Desktop actions are tool steps; "Private desktop ready." is a status line.
                     bool step = progress.Role == "Activity" && progress.Text != "Private desktop ready.";
@@ -1650,7 +1750,7 @@ public sealed partial class MainWindow : Window
             else
             {
                 var uploads = staged is null ? null : await client!.UploadAttachments(staged.Files, cancellation.Token);
-                await foreach (var value in client!.Run(string.IsNullOrWhiteSpace(message) ? ChatAttachments.Review : message, owner.ComputerId, owner.SessionId,
+                await foreach (var value in client!.Run(string.IsNullOrWhiteSpace(prompt) ? ChatAttachments.Review : prompt, owner.ComputerId, owner.SessionId,
                     owner.ModelId, cancellation.Token, autonomous: AutoApproves(owner), attachments: uploads))
                     await Apply(owner, value);
                 if (current.StopRequested && !current.Stopped) Show("The stream ended without confirming that the remote task stopped.");
@@ -1658,14 +1758,26 @@ public sealed partial class MainWindow : Window
             succeeded = !current.Stopped && !current.StopRequested;
         }
         catch (OperationCanceledException) when (current.Stopped)
-        { Show(local ? "Private turn stopped." : pc ? "Stopped. Nothing else runs on this PC." : onBox ? "Stopped. The harness was closed; a Box action already sent may still finish." : "Sai confirmed the stop request.", false); }
-        catch (Exception error) { Error(error); }
+        {
+            Show(current.StopReason is { } reason ? $"Stopped: {reason}."
+                : local ? "Private turn stopped."
+                : pc ? "Stopped. Nothing else runs on this PC."
+                : onBox ? "Stopped. The harness was closed; a Box action already sent may still finish."
+                : "Sai confirmed the stop request.", false);
+        }
+        catch (Exception error)
+        {
+            if (IsGroupMember(owner)) Add(owner, new ChatEntry { Role = "Error", Text = Describe(error) });
+            else Error(error);
+        }
         finally
         {
             // A This PC step still waiting when the turn ends is denied, never left to run later.
             foreach (var entry in owner.Entries.Where(entry => entry.LocalAnswer is not null && !entry.Answered))
             {
-                entry.Answered = true; entry.LocalAnswer!(false); entry.Text += "\nNot run: the turn ended."; Change(entry);
+                entry.Answered = true; entry.LocalAnswer!(false);
+                entry.Text += current.StopReason is { } reason ? $"\nNot run: {reason}." : "\nNot run: the turn ended.";
+                Change(entry);
             }
             foreach (var entry in owner.Entries.Where(entry => entry.ApprovalId is not null && !entry.Answered))
             {
@@ -1682,7 +1794,9 @@ public sealed partial class MainWindow : Window
             if (pc) ActivityTurnEnded(owner);
             await Persist();
         }
-        await ContinueQueue(owner, succeeded);
+        if (IsGroupMember(owner)) StartWaiting();
+        else await ContinueQueue(owner, succeeded);
+        StartGroupTurns();
         return succeeded;
     }
 
@@ -1714,6 +1828,8 @@ public sealed partial class MainWindow : Window
                 {
                     case HarnessStarted begun:
                         started = true; owner.SetHarnessSession(harness, begun.SessionId); UpdateContext(); break;
+                    case HarnessSteering steering:
+                        RegisterSteering(owner, steering); break;
                     case HarnessText or HarnessTextDelta or HarnessTextSnapshot:
                         RenderText(owner, item); break;
                     case HarnessToolCall call:
@@ -1727,7 +1843,7 @@ public sealed partial class MainWindow : Window
                         Change(done.Entry);
                         if (!result.IsError && done.Screenshot && File.Exists(ThisPcRunner.ScreenshotPath))
                         {
-                            try { await ShowPrivateScreen(await File.ReadAllBytesAsync(ThisPcRunner.ScreenshotPath, token), "pc"); } catch (IOException) { }
+                            try { await ShowPrivateScreen(await File.ReadAllBytesAsync(ThisPcRunner.ScreenshotPath, token), "pc", owner); } catch (IOException) { }
                         }
                         break;
                     case HarnessUsage used:
@@ -1751,8 +1867,16 @@ public sealed partial class MainWindow : Window
     {
         var timing = new TurnTiming();
         var harness = owner.ThisPcHarness;
+        var provider = owner.Provider;
+        if (provider.UsesAccount())
+        {
+            if (BoxRunner.Missing(harness) is { } missing) throw new PrivateComputerException(missing);
+            await RequireChatAccount(owner, token);
+        }
         var model = owner.ModelId ?? "gemma4";
-        Add(owner, new ChatEntry { Role = "Activity", Text = $"{harness.DisplayName()} · {(owner.Provider == ModelProvider.OpenRouter ? "OpenRouter · " : "")}{model} · {owner.BoxName ?? "Simular Box"}" });
+        Add(owner, new ChatEntry { Role = "Activity", Text = provider.UsesAccount()
+            ? $"{harness.DisplayName()} · Account · {owner.BoxName ?? "Simular Box"}"
+            : $"{harness.DisplayName()} · {(provider == ModelProvider.OpenRouter ? "OpenRouter · " : "")}{model} · {owner.BoxName ?? "Simular Box"}" });
         using var screens = CancellationTokenSource.CreateLinkedTokenSource(token);
         var watching = WatchBoxScreen(owner, screens.Token);
         var calls = new Dictionary<string, ChatEntry>();
@@ -1770,6 +1894,8 @@ public sealed partial class MainWindow : Window
                 {
                     case HarnessStarted begun:
                         started = true; owner.SetHarnessSession(harness, begun.SessionId); UpdateContext(); break;
+                    case HarnessSteering steering:
+                        RegisterSteering(owner, steering); break;
                     case HarnessText or HarnessTextDelta or HarnessTextSnapshot:
                         RenderText(owner, item); break;
                     case HarnessToolCall call:
@@ -1810,11 +1936,12 @@ public sealed partial class MainWindow : Window
             try
             {
                 await Task.Delay(4000, token);
-                if (selected != owner || !panelOpen || BoxRunner.Client() is not { } box) continue;
-                if (await box.Screenshot(owner.BoxName, token) is { } png && selected == owner)
+                if (!panelOpen || (selected != owner && !WatchingGroupComputer(owner)) || BoxRunner.Client() is not { } box) continue;
+                if (await box.Screenshot(owner.BoxName, token) is { } png)
                 {
-                    boxState = "Running";
-                    await ShowPrivateScreen(png, ScreenKindFor(owner)!);
+                    if (selected == owner) boxState = "Running";
+                    if (selected == owner || WatchingGroupComputer(owner))
+                        await ShowPrivateScreen(png, ScreenKindFor(owner)!, owner);
                 }
             }
             catch (OperationCanceledException) { return; }
@@ -1870,7 +1997,7 @@ public sealed partial class MainWindow : Window
         await StartPrivateForTurn(computer, pendingStart, token);
         if (pendingStart is null)
         {
-            try { await ShowPrivateScreen(await computer.Capture(token)); } catch (PrivateComputerException) { }
+            try { await ShowPrivateScreen(await computer.Capture(token), owner: owner); } catch (PrivateComputerException) { }
         }
         status.Text = $"Getting {harness.DisplayName()} ready…"; Change(status);
         await HarnessRunner.EnsureInstalled(new Progress<string>(line =>
@@ -1891,14 +2018,14 @@ public sealed partial class MainWindow : Window
             : $"{harness.DisplayName()} · {(provider == ModelProvider.OpenRouter ? "OpenRouter · " : "")}{model}"; Change(status);
 
         using var screens = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var watching = WatchScreen(computer, screens.Token);
+        var watching = WatchScreen(owner, computer, screens.Token);
         var calls = new Dictionary<string, ChatEntry>();
         var resume = owner.HarnessSession(harness);
         bool started = false, reportedError = false, finished = false;
         var memory = BeginMemory(owner, message, TurnOf(owner)!.UserEntryId); timing.Mark("prompt");
         try
         {
-            await foreach (var raw in HarnessRunner.Run(harness, memory.Prompt, resume, runModel, provider, token))
+            await foreach (var raw in HarnessRunner.Run(harness, memory.Prompt, resume, runModel, provider, TurnId(owner), token))
             foreach (var item in memory.Consume(raw))
             {
                 timing.Observe(item);
@@ -1941,15 +2068,17 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>Refreshes the Private computer's screen while a harness works, so the person can watch.</summary>
-    private async Task WatchScreen(PrivateComputer computer, CancellationToken token)
+    private async Task WatchScreen(Conversation owner, PrivateComputer computer, CancellationToken token)
     {
         while (!token.IsCancellationRequested)
         {
             try
             {
                 await Task.Delay(2500, token);
+                if (!panelOpen || (selected != owner && !WatchingGroupComputer(owner)) || takeOver is not null) continue;
                 var png = await computer.Capture(token);
-                if (IsPrivate) await ShowPrivateScreen(png);
+                if (panelOpen && (selected == owner || WatchingGroupComputer(owner)))
+                    await ShowPrivateScreen(png, owner: owner);
             }
             catch (OperationCanceledException) { return; }
             catch (Exception) { /* A missed frame is fine; the next one follows. */ }
@@ -2060,8 +2189,10 @@ public sealed partial class MainWindow : Window
         finally { busy = false; Controls(); }
     }
 
-    private async Task ShowPrivateScreen(byte[] png, string kind = "private")
+    private async Task ShowPrivateScreen(byte[] png, string kind = "private", Conversation? owner = null)
     {
+        bool group = owner is not null && IsGroupMember(owner);
+        if (group && shownRoom?.Members.Any(member => member.Session == owner) != true) return;
         using var stream = new InMemoryRandomAccessStream();
         using (var writer = new DataWriter(stream))
         {
@@ -2072,7 +2203,13 @@ public sealed partial class MainWindow : Window
         stream.Seek(0);
         var image = new BitmapImage();
         await image.SetSourceAsync(stream);
+        if (kind.StartsWith("box:", StringComparison.Ordinal) && ScreenKindFor(selected) != kind) return;
         if (windowClosed) return;
+        if (group)
+        {
+            UpdateGroupPreview(owner!, image);
+            return;
+        }
         if (kind == "private") privateScreenImage = image;
         else otherScreen = (kind, image);
         Controls();

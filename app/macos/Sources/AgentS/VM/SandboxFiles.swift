@@ -44,10 +44,11 @@ final class SandboxDrive: ObservableObject {
 
     var canWrite: Bool { !needsSandbox || isSandboxReady }
 
+    /// The sandbox itself decides this, not the agent whose panel opened it: a group chat can browse
+    /// the member sandbox's files while another conversation is selected in the sidebar.
     private var isSandboxReady: Bool {
         guard let model else { return false }
-        return model.agent.config.usesLocalComputer && model.phase == .ready
-            && model.guestIP != nil && !model.isSavingSandbox
+        return model.phase == .ready && model.guestIP != nil && !model.isSavingSandbox
     }
 
     // MARK: - Browsing

@@ -5,10 +5,18 @@ import AgentSCore
 /// The conversation: messages, replies, and expandable runs of tool steps.
 /// The pill on top switches the model; the Computer button opens the screen beside the chat.
 struct ChatView: View {
+    @State private var resizingTranscript = false
+    @EnvironmentObject private var taskChats: TaskChats
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var agent: AgentSession
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Binding var showComputer: Bool
+    let sidebarControls: ChatSidebarControls
+    let showsSidebar: Bool
+    @Binding var selectedTask: UUID?
+    @Binding var newTask: TaskChatMessage?
+    @Binding var actionItem: ActionItem?
+    let discoveryRequest: UUID?
+    let showTasks: () -> Void
     @State private var drafts: [UUID: String] = [:]
     @State private var draftMentions: [UUID: DraftMention] = [:]
     @State private var attachmentDrafts: [UUID: ComposerAttachmentDraft] = [:]
@@ -21,9 +29,11 @@ struct ChatView: View {
     @ScaledMetric(relativeTo: .callout) private var followUpRowHeight: CGFloat = 26
     @State private var followsLatest = true
     @State private var transcriptViewport: CGSize?
+    @State private var transcriptCache = ChatTranscriptCache()
     @State private var showsOpenRouterCatalog = false
     @State private var showsOpenRouterSettings = false
     @State private var showsCustomModelSettings = false
+    @State private var showsAccountModelCatalog = false
     @State private var showsOllamaCatalog = false
     @State private var showsBoxSignIn = false
     @State private var handoff: HandoffRequest?
@@ -35,7 +45,7 @@ struct ChatView: View {
 
     private struct TranscriptRevision: Equatable {
         let agentID: UUID
-        let lastItem: ChatItem?
+        let lastItemID: String?
         let target: TranscriptAnchor?
     }
 
@@ -117,8 +127,32 @@ struct ChatView: View {
                 }
                 .frame(width: 520, height: 400)
             }
+            .sheet(isPresented: $showsAccountModelCatalog) {
+                AccountModelCatalogSheet(route: AppModel.AccountRoute(agent.config), selection: $model.accountModel,
+                                           thinkingLevel: $model.accountThinkingLevel)
+            }
+            .sheet(item: $newTask) { message in
+                let requestID = agent.individualTaskIndex.requestID(for: message)
+                let request = agent.items.first { IndividualTaskTranscript.messageID(for: $0.id) == requestID }
+                let title = GroupChatTaskRecognition.cleanTitle(request?.text ?? message.text)
+                let suggestedTitle = title.isEmpty ? TaskChatReply.preview(of: message, limit: 100) : title
+                GroupChatTaskTitleSheet(title: "Create task", value: suggestedTitle) { title in
+                    guard let id = agent.createIndividualTask(title, from: message) else { return false }
+                    openTask(id)
+                    return true
+                }
+            }
             .fileImporter(isPresented: $showsAttachmentPicker, allowedContentTypes: [.data],
                           allowsMultipleSelection: true, onCompletion: attachPickedFiles)
+            .onChange(of: actionItem?.id) { _, itemID in
+                if itemID != nil { composerFocused = true }
+            }
+            .onChange(of: discoveryRequest) {
+                if !draft.wrappedValue.contains(ActionItem.discoveryRequest) {
+                    draft.wrappedValue += (draft.wrappedValue.isEmpty ? "" : "\n\n") + ActionItem.discoveryRequest
+                }
+                composerFocused = true
+            }
             .onChange(of: agent.id) {
                 highlightedMentionID = nil
                 dismissesMentionSuggestions = false
@@ -175,12 +209,18 @@ struct ChatView: View {
             .frame(maxWidth: 820)
             .padding(.horizontal, 24).padding(.bottom, 16).padding(.top, 8)
         }
+        .environment(\.requestEmailSend) { _, draft in
+            if let error = model.requestEmailSend(draft, to: agent) { return error }
+            followsLatest = true
+            return nil
+        }
         .onDrop(of: [.fileURL, .image], isTargeted: $isFileDropTargeted, perform: acceptFileDrop)
     }
 
     private var transcript: some View {
-        let transcript = ChatTranscript(agent.items)
+        let transcript = transcriptCache.read(agent)
         let rows = transcript.rows
+        let editableEmailDraftID = transcript.editableEmailDraftID
         let activityAtEnd: Bool
         if let last = rows.last, last.isCurrentTurn, case .activity = last.content {
             activityAtEnd = true
@@ -190,7 +230,7 @@ struct ChatView: View {
         let showsWorking = agent.isRunning && agent.pendingActionItems.isEmpty
         let showsWorkingRow = showsWorking && !activityAtEnd
         let target: TranscriptAnchor? = showsWorkingRow ? .working : rows.last.map { .row($0.id) }
-        let revision = TranscriptRevision(agentID: agent.id, lastItem: transcript.lastItem, target: target)
+        let revision = TranscriptRevision(agentID: agent.id, lastItemID: transcript.lastItem?.id, target: target)
         return ScrollViewReader { proxy in
             ScrollView {
                 VStack(spacing: 0) {
@@ -199,7 +239,29 @@ struct ChatView: View {
                         ForEach(rows) { row in
                             ChatTranscriptRow(row: row, isRunning: agent.isRunning,
                                               showsWorking: showsWorking && activityAtEnd && row.id == rows.last?.id,
-                                              onHandoffDecision: agent.decideHandoff)
+                                              onHandoffDecision: agent.decideHandoff,
+                                              isEmailDraftEditable: row.id == editableEmailDraftID,
+                                              preparesMarkdownInBackground: row.id == transcript.lastItem?.id,
+                                              generatedURL: { url in
+                                                  let turn = IndividualTaskTranscript(agent, endingAt: row.id)
+                                                  let id = IndividualTaskTranscript.messageID(for: row.id)
+                                                  guard let location = turn.locations[id] else { return nil }
+                                                  return taskChats.taskFileURL(url, location: location)
+                                              })
+                                .contextMenu {
+                                    if let message = IndividualTaskTranscript(agent, endingAt: row.id).messages.last {
+                                        ChatTaskMessageMenu(index: agent.individualTaskIndex, message: message,
+                                            moveToTask: agent.moveIndividualMessage,
+                                            createTask: { newTask = message }, openTask: openTask)
+                                    }
+                                }
+                                .background {
+                                    if row.id == rows.last?.id && !resizingTranscript {
+                                        Color.clear.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
+                                            if followsLatest { scrollToLatest(proxy, target: target) }
+                                        }
+                                    }
+                                }
                                 .id(TranscriptAnchor.row(row.id))
                         }
                         if showsWorkingRow {
@@ -212,6 +274,7 @@ struct ChatView: View {
                         }
                     }
                     .padding(.horizontal, 24).padding(.vertical, 16)
+                    .transcriptWidth(resizing: $resizingTranscript)
                     .frame(maxWidth: 820, alignment: .leading)
                     .frame(maxWidth: .infinity)
                 }
@@ -220,15 +283,18 @@ struct ChatView: View {
                         followsLatest = document.bounds.maxY - scrollView.contentView.bounds.maxY <= Self.nearBottom
                     }
                 })
+                .onChange(of: resizingTranscript) {
+                    if !resizingTranscript && followsLatest { scrollToLatest(proxy, target: target) }
+                }
                 .onGeometryChange(for: CGSize?.self) { geometry in
                     geometry.bounds(of: NamedCoordinateSpace.scrollView(axis: .vertical))?.size
                 } action: { size in
-                    if let size, size.height > 0 { trackViewport(size, proxy: proxy, target: target) }
+                    if !resizingTranscript, let size, size.height > 0 { trackViewport(size, proxy: proxy, target: target) }
                 }
             }
             .overlay(alignment: .bottom) {
                 Group {
-                    if !followsLatest, revision.lastItem != nil {
+                    if !followsLatest, revision.lastItemID != nil {
                         CircleButton(systemImage: "arrow.down", help: "Jump to latest message") {
                             followsLatest = true
                             withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.88)) {
@@ -253,12 +319,16 @@ struct ChatView: View {
                 }
             }
             .task(id: revision) {
-                // Text can stream into the last item without changing the number of rows.
                 await Task.yield()
-                guard !Task.isCancelled, followsLatest, revision.lastItem != nil else { return }
+                guard !Task.isCancelled, followsLatest, revision.lastItemID != nil else { return }
                 scrollToLatest(proxy, target: target)
             }
         }
+    }
+
+    private func openTask(_ id: UUID) {
+        selectedTask = id
+        showTasks()
     }
 
     private func scrollToLatest(_ proxy: ScrollViewProxy, target: TranscriptAnchor?) {
@@ -300,8 +370,7 @@ struct ChatView: View {
                         model.showMacTurnPanel(for: agent)
                     }
                 }
-                // While the panel is open, the button lives at the top of the panel instead.
-                if !showComputer { ComputerToggle(showComputer: $showComputer) }
+                if !showsSidebar { sidebarControls }
             }
             .fixedSize()
             .padding(.trailing, 16)
@@ -401,7 +470,7 @@ struct ChatView: View {
                         ForEach(model.availableProviders) { choice in
                             Button {
                                 model.provider = choice
-                                if model.provider == .openAICompatible, !model.hasCustomModelKey {
+                                if model.provider.usesOpenAICompatibleProxy, !model.hasCustomModelKey {
                                     showsCustomModelSettings = true
                                 }
                             } label: {
@@ -430,11 +499,13 @@ struct ChatView: View {
                         }
                         Button("OpenRouter settings…") { showsOpenRouterSettings = true }
                         Toggle("Request Zero Data Retention (ZDR)", isOn: $model.openRouterRequiresZDR)
-                    } else if model.provider == .openAICompatible {
+                    } else if model.provider.usesOpenAICompatibleProxy {
                         if let custom = model.customModel { Text(custom.model) }
                         Button("Configure connection…") { showsCustomModelSettings = true }
                     } else if let notice = model.provider.accountDataNotice {
-                        Text("Automatic")
+                        Button("\(model.harness.displayName) model and thinking…") {
+                            showsAccountModelCatalog = true
+                        }
                         if let billing = model.provider.accountBillingLabel { Text(billing) }
                         Text(notice)
                     }
@@ -824,6 +895,9 @@ struct ChatView: View {
         let choosingMention = hasAttachments && !suggestions.isEmpty && !agent.isStopping
         let actionEnabled = canSend || choosingMention || (stopsTurn && (!agent.isStopping || agent.forcedFollowUpID != nil))
         return VStack(alignment: .leading, spacing: 4) {
+            if let actionItem {
+                ActionItemAttachment(item: actionItem) { self.actionItem = nil }
+            }
             attachmentDraftDetails
             HStack(alignment: .top, spacing: 10) {
                 if supportsAttachments { attachmentButton.disabled(isImporting) }
@@ -851,8 +925,8 @@ struct ChatView: View {
                             return .handled
                         }
                         .disabled(!model.canChat && !agent.isRunning && !agent.config.usesLocalComputer)
-                        .background(ComposerKeyboardShortcuts(isEnabled: composerFocused && supportsAttachments,
-                                                          paste: pasteImages))
+                        .background(ComposerKeyboardShortcuts(isEnabled: composerFocused,
+                                                               pasteImages: pasteImages))
                         .padding(.vertical, 9)
                     roundButton(actionSymbol, help: stopsTurn ? stopLabel : submissionLabel) {
                         if stopsTurn { agent.stop() }
@@ -896,6 +970,11 @@ struct ChatView: View {
             .padding(.horizontal, 14)
         } else if let attachmentFeedback {
             Text(attachmentFeedback)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 14)
+        } else if AppModel.canReceiveLocalFileReferences(agent.config), attachmentDraft.hasOversizedFiles {
+            Text("Files over 25 MB are shared by path. Keep them in place while the agent works.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 14)
@@ -1005,7 +1084,7 @@ struct ChatView: View {
                     Form { KeySetup.openRouter(model) }.formStyle(.grouped).frame(maxWidth: 480, maxHeight: 200)
                 }
             }
-            if model.provider == .openAICompatible, !model.hasCustomModelKey {
+            if model.provider.usesOpenAICompatibleProxy, !model.hasCustomModelKey {
                 Button("Configure model connection…") { showsCustomModelSettings = true }
             }
         }
@@ -1016,6 +1095,7 @@ struct ChatView: View {
     private var sandboxDescription: String {
         switch model.provider {
         case .openRouter: "The sandbox runs on this Mac. OpenRouter processes model requests."
+        case .cerebras: "The sandbox runs on this Mac. Cerebras processes model requests."
         case .openAICompatible: "The sandbox runs on this Mac. Model requests go to your configured endpoint."
         default: "The agent works in a Linux VM on this Mac. Open the computer to watch or take over."
         }
@@ -1060,11 +1140,13 @@ struct ChatView: View {
         let session = agent
         let field = draft
         let original = field.wrappedValue
-        let text = original.trimmingCharacters(in: .whitespacesAndNewlines)
+        let question = original.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = actionItem?.discussionPrompt(question: question) ?? question
         if let mention = draftMentions[session.id] {
             followsLatest = true
-            if model.startHandoff(text, from: session, to: mention.recipientID), field.wrappedValue == original {
-                field.wrappedValue = ""
+            if model.startHandoff(text, from: session, to: mention.recipientID) {
+                if field.wrappedValue == original { field.wrappedValue = "" }
+                actionItem = nil
             }
             return
         }
@@ -1076,6 +1158,7 @@ struct ChatView: View {
         if accepted {
             if field.wrappedValue == original { field.wrappedValue = "" }
             attachmentDrafts[conversation] = nil
+            actionItem = nil
             if !wasRunning || session.supportsSteering { followsLatest = true }
         }
     }
@@ -1085,6 +1168,7 @@ struct ChatApprovalMenu: View {
     let selection: Bool?
     let scope: String
     let compact: Bool
+    var filesystemNote: String? = nil
     let onSelect: (Bool) -> Void
 
     var body: some View {
@@ -1093,6 +1177,10 @@ struct ChatApprovalMenu: View {
         Menu {
             approvalOption("Ask for approval", autoApprove: false)
             approvalOption("Auto approve", autoApprove: true)
+            if let filesystemNote {
+                Divider()
+                Text(filesystemNote)
+            }
         } label: {
             ChatHeaderMenuLabel(title: compact ? nil : (mode ?? "Approvals"),
                                 icon: autoApproves ? "checkmark.shield" : "shield", active: autoApproves, compact: compact)
@@ -1103,7 +1191,7 @@ struct ChatApprovalMenu: View {
         .modifier(ChatButtonHover())
         .accessibilityLabel("Approvals")
         .accessibilityValue(mode ?? "Settings vary by computer")
-        .help(mode.map { "\($0)\n\(scope)" } ?? scope)
+        .help([mode, scope, filesystemNote].compactMap { $0 }.joined(separator: "\n"))
     }
 
     private func approvalOption(_ title: String, autoApprove: Bool) -> some View {
@@ -1144,6 +1232,7 @@ private struct ChatHeaderMenuLabel: View {
 
 struct ChatButtonHover: ViewModifier {
     var tint = Color.primary.opacity(0.09)
+    var shape = AnyShape(Capsule())
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
@@ -1151,7 +1240,7 @@ struct ChatButtonHover: ViewModifier {
     func body(content: Content) -> some View {
         let highlighted = isHovered && isEnabled
         content
-            .overlay { Capsule().fill(tint).opacity(highlighted ? 1 : 0).allowsHitTesting(false) }
+            .overlay { shape.fill(tint).opacity(highlighted ? 1 : 0).allowsHitTesting(false) }
             .onHover { isHovered = $0 }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: highlighted)
     }
@@ -1161,6 +1250,8 @@ struct ComposerAttachmentDraft {
     var files: [ComposerFile] = []
     var pendingDrops = 0
     var error: String?
+
+    var hasOversizedFiles: Bool { files.contains { $0.isOversized } }
 
     mutating func append(_ file: ComposerFile) {
         guard !files.contains(where: { $0.url.standardizedFileURL == file.url.standardizedFileURL }) else { return }
@@ -1191,24 +1282,23 @@ struct ComposerAttachmentDraft {
 struct ComposerFile: Identifiable, Sendable {
     let id = UUID()
     let url: URL
+    let isOversized: Bool
     private let temporaryImage: TemporaryComposerImage?
 
     init(url: URL) {
         self.url = url
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        let metadata = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        isOversized = metadata?.isRegularFile == true
+            && (metadata?.fileSize ?? 0) > ChatAttachments.maximumFileBytes
         temporaryImage = nil
     }
 
     private init(image: TemporaryComposerImage) {
         url = image.url
+        isOversized = false
         temporaryImage = image
-    }
-
-    var isImage: Bool {
-        if temporaryImage != nil { return true }
-        if UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true { return true }
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        return (try? url.resourceValues(forKeys: [.contentTypeKey]).contentType)?.conforms(to: .image) == true
     }
 
     private static let standardImages: [UTType] = [.png, .jpeg, .gif, .tiff, .heic, .heif, .bmp, .ico, .svg, .webP, .image]
@@ -1310,7 +1400,7 @@ private final class TemporaryComposerImage: Sendable {
 struct ChatAttachmentPreview: View {
     private let name: String
     private let file: ComposerFile?
-    private let preview: Data?
+    private let preview: NSImage?
     private let remove: (() -> Void)?
     @State private var draftPreview: Data?
 
@@ -1321,7 +1411,7 @@ struct ChatAttachmentPreview: View {
         self.remove = remove
     }
 
-    init(name: String, preview: Data?) {
+    init(name: String, preview: NSImage?) {
         self.name = name
         file = nil
         self.preview = preview
@@ -1329,10 +1419,19 @@ struct ChatAttachmentPreview: View {
     }
 
     var body: some View {
-        VStack(alignment: file == nil ? .trailing : .leading, spacing: 4) {
-            if let data = preview ?? draftPreview, let image = NSImage(data: data) {
-                let scale = min((file == nil ? 200 : 88) / image.size.width,
-                                (file == nil ? 150 : 64) / image.size.height)
+        VStack(alignment: file == nil ? .center : .leading, spacing: 4) {
+            if let preview {
+                Color.clear
+                    .frame(height: 150)
+                    .frame(idealWidth: 200, maxWidth: 200)
+                    .background(Theme.bubble)
+                    .overlay {
+                        Image(nsImage: preview).resizable().scaledToFit()
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .accessibilityHidden(true)
+            } else if let draftPreview, let image = NSImage(data: draftPreview) {
+                let scale = min(88 / image.size.width, 64 / image.size.height)
                 Image(nsImage: image)
                     .resizable()
                     .frame(width: image.size.width * scale, height: image.size.height * scale)
@@ -1340,6 +1439,7 @@ struct ChatAttachmentPreview: View {
                     .accessibilityHidden(true)
             }
             ChatAttachmentChip(name: name, remove: remove)
+                .frame(maxWidth: preview == nil ? nil : 200)
         }
         .task(id: file?.id) {
             guard let file else { return }
@@ -1351,16 +1451,151 @@ struct ChatAttachmentPreview: View {
     }
 }
 
+struct GeneratedAttachments: View {
+    let text: String
+    let resolve: ((URL) -> URL?)?
+
+    static func files(in text: String, resolve: (URL) -> URL?) -> [URL] {
+        var seen = Set<URL>()
+        return GroupChatTaskAsset.links(in: text).compactMap { _, link in
+            guard link.isFileURL, link.path.hasPrefix("/"), let file = resolve(link),
+                  seen.insert(file).inserted,
+                  (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+            else { return nil }
+            return file
+        }
+    }
+
+    nonisolated static func download(_ file: URL, to folder: URL) throws -> URL {
+        let destination = SandboxFiles.uniqueURL(in: folder, named: file.lastPathComponent)
+        try FileManager.default.copyItem(at: file, to: destination)
+        return destination
+    }
+
+    var body: some View {
+        if let resolve {
+            let files = Self.files(in: text, resolve: resolve)
+            ChatMessageAttachments(names: files.map { $0.lastPathComponent }, previews: nil,
+                                   attachmentURL: { files[$0] }, downloadable: true)
+        }
+    }
+}
+
 struct ChatMessageAttachments: View {
     let names: [String]
     let previews: [Data?]?
+    var attachmentURL: ((Int) -> URL?)? = nil
+    var downloadable = false
+
+    private func download(_ url: URL) {
+        Task {
+            do {
+                let local = try await Task.detached(priority: .userInitiated) {
+                    let folder = try FileManager.default.url(for: .downloadsDirectory, in: .userDomainMask,
+                                                             appropriateFor: nil, create: true)
+                    return try GeneratedAttachments.download(url, to: folder)
+                }.value
+                NSWorkspace.shared.activateFileViewerSelecting([local])
+            } catch {
+                NSApp.presentError(error)
+            }
+        }
+    }
 
     var body: some View {
-        ForEach(Array(names.enumerated()), id: \.offset) { index, name in
-            let preview = previews.flatMap { $0.indices.contains(index) ? $0[index] : nil }
-            ChatAttachmentPreview(name: name, preview: preview)
-                .fixedSize(horizontal: true, vertical: false)
+        if !names.isEmpty {
+            ChatAttachmentLayout(leading: downloadable) {
+                ForEach(Array(names.enumerated()), id: \.offset) { index, name in
+                    let data = previews.flatMap { $0.indices.contains(index) ? $0[index] : nil }
+                    let preview = data.flatMap(NSImage.init(data:))
+                    let card = ChatAttachmentPreview(name: name, preview: preview)
+                    Group {
+                        if let url = attachmentURL?(index) {
+                            HStack(spacing: 6) {
+                                Button { NSWorkspace.shared.open(url) } label: { card }
+                                    .accessibilityLabel("Open \(name)")
+                                if downloadable {
+                                    Button { download(url) } label: {
+                                        Image(systemName: "arrow.down.circle").font(.title3)
+                                    }
+                                    .help("Download to Downloads")
+                                    .accessibilityLabel("Download \(name)")
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                            }
+                        } else {
+                            card
+                        }
+                    }
+                    .layoutValue(key: ChatAttachmentLayout.HasPreview.self, value: preview != nil)
+                }
+            }
         }
+    }
+}
+
+private struct ChatAttachmentLayout: Layout {
+    let leading: Bool
+    struct HasPreview: LayoutValueKey {
+        static let defaultValue = false
+    }
+
+    private struct Row {
+        var sizes: [CGSize] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    private let columnSpacing: CGFloat = 8
+    private let rowSpacing: CGFloat = 4
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rows = rows(fitting: proposal.width ?? .infinity, subviews: subviews)
+        let height = rows.reduce(CGFloat.zero) { $0 + $1.height }
+        return CGSize(width: rows.map(\.width).max() ?? 0,
+                      height: height + CGFloat(max(0, rows.count - 1)) * rowSpacing)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        var index = subviews.startIndex
+        for row in rows(fitting: proposal.width ?? .infinity, subviews: subviews) {
+            var x = leading ? bounds.minX : bounds.maxX - row.width
+            for size in row.sizes {
+                subviews[index].place(at: CGPoint(x: x, y: y), anchor: .topLeading, proposal: ProposedViewSize(size))
+                index = subviews.index(after: index)
+                x += size.width + columnSpacing
+            }
+            y += row.height + rowSpacing
+        }
+    }
+
+    private func rows(fitting width: CGFloat, subviews: Subviews) -> [Row] {
+        var rows: [Row] = []
+        var row = Row()
+        for subview in subviews {
+            let ideal = subview.sizeThatFits(.unspecified)
+            let size = ideal.width <= width ? ideal
+                : subview.sizeThatFits(ProposedViewSize(width: width, height: nil))
+            let hasPreview = subview[HasPreview.self]
+            if !row.sizes.isEmpty && (!hasPreview || row.width + columnSpacing + size.width > width) {
+                rows.append(row)
+                row = Row()
+            }
+            if !row.sizes.isEmpty { row.width += columnSpacing }
+            row.sizes.append(size)
+            row.width += size.width
+            row.height = max(row.height, size.height)
+            if !hasPreview {
+                rows.append(row)
+                row = Row()
+            }
+        }
+        if !row.sizes.isEmpty { rows.append(row) }
+        return rows
     }
 }
 
@@ -1399,25 +1634,145 @@ private struct ChatAttachmentChip: View {
 }
 
 /// Listens to user scrolling in the transcript, separately from programmatic layout changes.
-private struct TranscriptScrollObserver: NSViewRepresentable {
+struct TranscriptScrollObserver: NSViewRepresentable {
+    var followLatest: (() -> Bool)? = nil
     let onScroll: (NSScrollView) -> Void
 
     func makeNSView(context: Context) -> ObserverView { ObserverView() }
-    func updateNSView(_ view: ObserverView, context: Context) { view.onScroll = onScroll }
+    func updateNSView(_ view: ObserverView, context: Context) {
+        view.onScroll = onScroll
+        view.followLatest = followLatest
+    }
 
     final class ObserverView: NSView {
         var onScroll: ((NSScrollView) -> Void)?
+        var followLatest: (() -> Bool)?
+        private var followPending = false
+        private struct Heights: Equatable {
+            let viewport: CGFloat
+            let document: CGFloat
+        }
+        private var lastSize: Heights?
+        private var clampPending = false
+        /// Whether a gesture owns the offset right now. Set at the gesture's start notification,
+        /// which arrives before its first bounds change.
+        private(set) var isTrackingLiveScroll = false
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            NotificationCenter.default.removeObserver(self, name: NSScrollView.didLiveScrollNotification, object: nil)
+            NotificationCenter.default.removeObserver(self)
             guard window != nil, let scrollView = enclosingScrollView else { return }
-            NotificationCenter.default.addObserver(self, selector: #selector(didScroll(_:)),
-                                                   name: NSScrollView.didLiveScrollNotification, object: scrollView)
+            let center = NotificationCenter.default
+            // The start notification arrives before the first bounds change of a gesture, so the
+            // guard is already set when that change asks for a correction.
+            center.addObserver(self, selector: #selector(willStartScroll(_:)),
+                               name: NSScrollView.willStartLiveScrollNotification, object: scrollView)
+            center.addObserver(self, selector: #selector(didScroll(_:)),
+                               name: NSScrollView.didLiveScrollNotification, object: scrollView)
+            center.addObserver(self, selector: #selector(didEndScroll(_:)),
+                               name: NSScrollView.didEndLiveScrollNotification, object: scrollView)
+            // A lazy stack reports estimated row heights, so the bottom anchor can resolve past the
+            // real end of the document and leave the viewport drawing nothing. Clamp it back after
+            // anything that changes the layout, but never while the user is still scrolling.
+            if let document = scrollView.documentView {
+                document.postsFrameChangedNotifications = true
+                center.addObserver(self, selector: #selector(layoutChanged(_:)),
+                                   name: NSView.frameDidChangeNotification, object: document)
+            }
+            scrollView.contentView.postsBoundsChangedNotifications = true
+            center.addObserver(self, selector: #selector(layoutChanged(_:)),
+                               name: NSView.boundsDidChangeNotification, object: scrollView.contentView)
+            if let window {
+                center.addObserver(self, selector: #selector(layoutChanged(_:)),
+                                   name: NSWindow.didResizeNotification, object: window)
+            }
+            lastSize = nil
+            scheduleFollow(scrollView)
+            Self.clamp(scrollView)
+        }
+
+        override func viewDidMoveToSuperview() {
+            super.viewDidMoveToSuperview()
+            if superview == nil { NotificationCenter.default.removeObserver(self) }
+        }
+
+        @objc func willStartScroll(_ notification: Notification) {
+            isTrackingLiveScroll = true
         }
 
         @objc private func didScroll(_ notification: Notification) {
-            if let scrollView = notification.object as? NSScrollView { onScroll?(scrollView) }
+            guard let scrollView = notification.object as? NSScrollView else { return }
+            isTrackingLiveScroll = true
+            onScroll?(scrollView)
+        }
+
+        @objc func didEndScroll(_ notification: Notification) {
+            isTrackingLiveScroll = false
+            if let scrollView = notification.object as? NSScrollView { Self.clamp(scrollView) }
+        }
+
+        // Ignore offset-only notifications, including our own correction. Sample the latest
+        // dimensions once per burst so streaming cannot enqueue a scroll per layout pass.
+        private func scheduleFollow(_ scrollView: NSScrollView) {
+            guard followLatest != nil, !followPending, let document = scrollView.documentView else { return }
+            let size = Heights(viewport: scrollView.contentView.bounds.height, document: document.bounds.height)
+            guard size != lastSize else { return }
+            lastSize = size
+            guard followLatest?() == true else { return }
+            followPending = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(32)) { [weak self] in
+                guard let self else { return }
+                self.followPending = false
+                guard !self.isTrackingLiveScroll, self.followLatest?() == true,
+                      let scroll = self.enclosingScrollView, let document = scroll.documentView else { return }
+                let clip = scroll.contentView
+                self.lastSize = Heights(viewport: clip.bounds.height, document: document.bounds.height)
+                guard let y = Self.followOriginY(clip.bounds.origin.y, documentHeight: document.bounds.height,
+                                                 viewportHeight: clip.bounds.height) else { return }
+                clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: y))
+                scroll.reflectScrolledClipView(clip)
+            }
+        }
+
+        nonisolated static func followOriginY(_ origin: CGFloat, documentHeight: CGFloat,
+                                              viewportHeight: CGFloat) -> CGFloat? {
+            let bottom = documentHeight - viewportHeight
+            guard viewportHeight > 0, bottom > 0, bottom - origin > 0.5 else { return nil }
+            return bottom
+        }
+
+        @objc private func layoutChanged(_ notification: Notification) {
+            // A gesture owns the offset, including the rubber band past the end.
+            guard !isTrackingLiveScroll else { return }
+            if let scroll = enclosingScrollView { scheduleFollow(scroll) }
+            // A bounds change can arrive in the middle of SwiftUI applying layout, followed by the
+            // real one. Correct after the pass has settled, and only if the user hasn't taken over.
+            guard !clampPending else { return }
+            clampPending = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.clampPending = false
+                guard !self.isTrackingLiveScroll, let scrollView = self.enclosingScrollView else { return }
+                Self.clamp(scrollView)
+            }
+        }
+
+        /// The offset to write, or nil when the clip view is already inside the document. Only an
+        /// offset past the end is corrected; a reading position further up is left where it is.
+        nonisolated static func clampedOriginY(_ originY: CGFloat, documentHeight: CGFloat,
+                                               viewportHeight: CGFloat) -> CGFloat? {
+            let limit = max(0, documentHeight - viewportHeight)
+            return originY > limit ? limit : nil
+        }
+
+        /// Keep the clip view inside the document. Only an offset past the end is corrected; a
+        /// reading position further up is left exactly where the user put it.
+        static func clamp(_ scrollView: NSScrollView) {
+            guard let document = scrollView.documentView else { return }
+            let clip = scrollView.contentView
+            guard let y = clampedOriginY(clip.bounds.origin.y, documentHeight: document.bounds.height,
+                                         viewportHeight: clip.bounds.height) else { return }
+            clip.setBoundsOrigin(NSPoint(x: clip.bounds.origin.x, y: y))
         }
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -1428,6 +1783,10 @@ struct ChatRow: View {
     let item: ChatItem
     var onHandoffDecision: ((UUID, Bool) -> Void)?
     var neutralUserMessages = false
+    var isEmailDraftEditable = false
+
+    var preparesMarkdownInBackground = false
+    var generatedURL: ((URL) -> URL?)? = nil
 
     var body: some View {
         switch item.kind {
@@ -1453,10 +1812,13 @@ struct ChatRow: View {
         case .agent:
             VStack(alignment: .leading, spacing: 4) {
                 handoffAttribution
-                ChatMarkdown(markdown: item.text)
+                ChatReplyContent(text: item.text, messageID: item.id, isEmailDraftEditable: isEmailDraftEditable,
+                                 preparesMarkdownInBackground: preparesMarkdownInBackground)
+                    .equatable()
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 4)
+                GeneratedAttachments(text: item.text, resolve: generatedURL)
             }
         case .step:
             ChatActivityBar(steps: ArraySlice([item]), isCurrentTurnRunning: false, showsWorking: false)
@@ -1481,7 +1843,8 @@ struct ChatRow: View {
 
     private func incomingHandoff(from sender: HandoffSender) -> some View {
         HStack(alignment: .top, spacing: 8) {
-            AgentAvatar(name: sender.name, avatarImage: sender.avatarImage, avatarColor: sender.avatarColor, size: 24)
+            AgentAvatar(name: sender.name, avatarImage: sender.avatarImage, avatarColor: sender.avatarColor,
+                        harness: sender.harness, size: 24)
                 .accessibilityHidden(true)
             UserPromptBubble(prompt: item.text, senderName: sender.name)
                 .multilineTextAlignment(.leading)
@@ -1506,7 +1869,7 @@ private struct HandoffShareCard: View {
             HStack(alignment: .top, spacing: 8) {
                 let participant = share.replyFrom ?? share.destination
                 AgentAvatar(name: participant.name, avatarImage: participant.avatarImage,
-                            avatarColor: participant.avatarColor, size: 24)
+                            avatarColor: participant.avatarColor, harness: participant.harness, size: 24)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: title).font(.callout.weight(.semibold))
@@ -1615,6 +1978,10 @@ struct ApprovalCard: View {
         VStack(alignment: .leading, spacing: 10) {
             if isFilesystemApproval {
                 Label("Codex requests filesystem access", systemImage: "folder.badge.questionmark").font(.callout.bold())
+                if answer == nil {
+                    Text("Codex needs your approval to expand its sandbox access.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Text(verbatim: text).font(.callout).textSelection(.enabled)
             } else {
                 Label(text, systemImage: "hand.raised").font(.callout)
@@ -1733,7 +2100,7 @@ struct MacAccessRows: View {
                 }
             }
             if showsHarnessSetup {
-                row("simulang", detail: "npm install -g @simular-ai/simulang", ok: MacAccess.simulang != nil) { EmptyView() }
+                row("Mac automation", detail: "Included with Agent S", ok: MacAccess.hasAutomationRuntime) { EmptyView() }
                 if model.harness == .claudeCode {
                     row("Claude Code", detail: "claude.com/claude-code", ok: BoxAccount.claude != nil) { EmptyView() }
                 }

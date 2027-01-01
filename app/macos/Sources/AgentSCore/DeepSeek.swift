@@ -42,7 +42,7 @@ public struct DeepSeekCommand: Equatable, Sendable {
     /// The overlay applied on top of dsh's headless profile.
     public var patch: String {
         let id: String
-        if provider == .openAICompatible {
+        if provider.usesOpenAICompatibleProxy {
             // A JSON string is a YAML double-quoted scalar. Keep the endpoint's exact ID
             // without letting it introduce another field or a dsh JavaScript tag.
             let encoder = JSONEncoder()
@@ -53,7 +53,7 @@ public struct DeepSeekCommand: Equatable, Sendable {
             id = "\"\(String(model.filter { allowed.contains($0) }))\""
         }
         let limits = ModelTokenLimits.resolve(modelLimits, for: provider)
-        let hasLimits = provider == .openAICompatible || modelLimits?.isEmpty == false
+        let hasLimits = provider.usesOpenAICompatibleProxy || modelLimits?.isEmpty == false
         let limitSettings = hasLimits
             ? "\n            contextWindow: \(limits.contextTokens)\n            maxTokens: \(limits.outputTokens)" : ""
         let imageSettings = acceptsImages ? "\n            input: [text, image]" : ""

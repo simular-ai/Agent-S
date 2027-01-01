@@ -131,7 +131,8 @@ internal static class ThisPcRunner
         start.RedirectStandardInput = start.RedirectStandardOutput = start.RedirectStandardError = true;
         start.StandardOutputEncoding = start.StandardErrorEncoding = Encoding.UTF8;
         start.WorkingDirectory = usesAccount ? ThisPcAccount.ClaudeProfile : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        foreach (var argument in ThisPcAgent.ClaudeArguments(prompt, resume, PcToolPath, ThisPcAgent.McpConfig(bridge.Port), usesAccount))
+        var workspaceCard = WorkspaceCard.Discover(start.WorkingDirectory);
+        foreach (var argument in ThisPcAgent.ClaudeArguments(prompt, resume, PcToolPath, ThisPcAgent.McpConfig(bridge.Port), usesAccount, workspaceCard))
             start.ArgumentList.Add(argument);
         // Agent S's own Claude Code profile: the person's ~/.claude settings, hooks and credentials stay out of it.
         start.Environment["CLAUDE_CONFIG_DIR"] = ProfileFolder;

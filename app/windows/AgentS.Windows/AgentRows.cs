@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using AgentS.Core;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 
 namespace AgentS.Windows;
@@ -67,11 +68,36 @@ public sealed class AgentRow(Conversation conversation) : INotifyPropertyChanged
 }
 
 /// <summary>A sidebar section: Private, This PC or Cloud. Empty, it links to creating an agent there.</summary>
-public sealed class AgentGroup(string title, string glyph, string kind, string emptyLink, IEnumerable<AgentRow> rows) : List<AgentRow>(rows)
+public sealed class AgentGroup(string title, string glyph, string kind, string emptyLink, IEnumerable<object> rows) : List<object>(rows)
 {
     public string Title { get; } = title;
     public string Glyph { get; } = glyph;
     public string Kind { get; } = kind;
     public string EmptyLink { get; } = emptyLink;
-    public Visibility EmptyVisibility => Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility EmptyVisibility => Count == 0 && EmptyLink.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+}
+
+public sealed class GroupChatRow(GroupRoom room) : INotifyPropertyChanged
+{
+    public GroupRoom Room { get; } = room;
+    public string Name => Room.Name;
+    public string Preview => Room.Requests.LastOrDefault()?.Text.ReplaceLineEndings(" ").Trim()
+        ?? $"{Room.Members.Count(member => member.Active)} members";
+    public bool Working => Room.Requests.Any(request => request.Replies.Any(reply => reply.State == GroupReplyState.Running));
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+    public void Refresh()
+    {
+        PropertyChanged?.Invoke(this, new(nameof(Name)));
+        PropertyChanged?.Invoke(this, new(nameof(Preview)));
+        PropertyChanged?.Invoke(this, new(nameof(Working)));
+    }
+}
+
+public sealed class SidebarChatTemplateSelector : DataTemplateSelector
+{
+    public DataTemplate AgentTemplate { get; set; } = null!;
+    public DataTemplate GroupTemplate { get; set; } = null!;
+    protected override DataTemplate SelectTemplateCore(object item) => item is GroupChatRow ? GroupTemplate : AgentTemplate;
+    protected override DataTemplate SelectTemplateCore(object item, DependencyObject container) => SelectTemplateCore(item);
 }

@@ -7,11 +7,16 @@ struct ChatTranscriptRow: View {
     var showsWorking = false
     var onHandoffDecision: ((UUID, Bool) -> Void)?
     var neutralUserMessages = false
+    var isEmailDraftEditable = false
+    var preparesMarkdownInBackground = false
+    var generatedURL: ((URL) -> URL?)? = nil
 
     var body: some View {
         switch row.content {
         case let .message(item):
-            ChatRow(item: item, onHandoffDecision: onHandoffDecision, neutralUserMessages: neutralUserMessages)
+            ChatRow(item: item, onHandoffDecision: onHandoffDecision, neutralUserMessages: neutralUserMessages,
+                    isEmailDraftEditable: isEmailDraftEditable,
+                    preparesMarkdownInBackground: preparesMarkdownInBackground, generatedURL: generatedURL)
         case let .activity(steps):
             ChatActivityBar(steps: steps, isCurrentTurnRunning: isRunning && row.isCurrentTurn,
                             showsWorking: showsWorking, didCompleteTurn: row.didCompleteTurn)
@@ -124,7 +129,6 @@ struct ChatActivitySteps: View {
     private static let rowSpacing: CGFloat = 8
     private static let detailInset: CGFloat = 10
     private static let titleInset = rowInset + iconWidth + rowSpacing
-    static let titleLeadingInset = listInset + titleInset
 
     let steps: ArraySlice<ChatItem>
     let isCurrentTurnRunning: Bool

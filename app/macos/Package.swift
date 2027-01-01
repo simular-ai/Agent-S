@@ -1,4 +1,4 @@
-// swift-tools-version: 6.2
+// swift-tools-version: 6.4
 import PackageDescription
 
 let package = Package(
@@ -11,6 +11,7 @@ let package = Package(
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1"),
         .package(url: "https://github.com/no-problem-dev/swift-markdown-view.git", from: "8.0.0"),
         .package(url: "https://github.com/swiftlang/swift-markdown.git", from: "0.9.0"),
+        .package(url: "https://github.com/thesysdev/openui.git", revision: "026b3d6e57e47c9cdc6fcfc1905210c863f10296"),
     ],
     targets: [
         // Pure logic: parsing Claude Code's stream, DHCP leases, the guest's cloud-init, the
@@ -24,7 +25,9 @@ let package = Package(
                 .product(name: "Sparkle", package: "Sparkle"),
                 .product(name: "SwiftMarkdownView", package: "swift-markdown-view"),
                 .product(name: "Markdown", package: "swift-markdown"),
+                .product(name: "OpenUI", package: "openui"),
             ],
+            resources: [.copy("AvatarLogos")],
             // Virtualization's delegates and Process callbacks predate strict concurrency; the app
             // keeps its state on the main actor by hand.
             swiftSettings: [.swiftLanguageMode(.v5)],
@@ -36,5 +39,6 @@ let package = Package(
             ]
         ),
         .testTarget(name: "AgentSCoreTests", dependencies: ["AgentSCore"]),
+        .testTarget(name: "AgentSTests", dependencies: ["AgentS", "AgentSCore"]),
     ]
 )

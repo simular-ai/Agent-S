@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(UniformTypeIdentifiers)
+import UniformTypeIdentifiers
+#endif
 
 public struct TaskChatMember: Identifiable, Equatable, Codable, Sendable {
     public let id: UUID
@@ -19,7 +22,7 @@ public struct TaskChatMember: Identifiable, Equatable, Codable, Sendable {
 public struct TaskChatMessage: Identifiable, Equatable, Codable, Sendable {
     public enum Author: Equatable, Codable, Sendable {
         case user
-        case bot(id: UUID, name: String, avatarColor: Int?, avatarImage: String?)
+        case bot(id: UUID, name: String, avatarColor: Int?, avatarImage: String?, harness: Harness? = nil)
         case notice
     }
 
@@ -28,38 +31,76 @@ public struct TaskChatMessage: Identifiable, Equatable, Codable, Sendable {
     public let text: String
     public let sentAt: Date?
     public let needsOpenRouterKey: Bool?
+    public let sandboxWasOff: Bool?
     public let isPartialReply: Bool?
+    public let wasStopped: Bool?
+    /// Whether this user message was delivered into an active turn.
+    public var isSteering: Bool?
     public let attachmentNames: [String]?
     public let attachmentPreviews: [Data?]?
     /// The user request a bot's reply answers. Set on bot replies.
     public let originalUserMessageID: UUID?
+    /// The dispatch that produced this reply, which can differ from its quote after a continuation.
+    public let requestMessageID: UUID?
+    public let attachmentBatchID: UUID?
     /// The message the user picked to reply to. Set on messages the user sends as a reply.
     public let replyToMessageID: UUID?
+    /// The attachment message this message is about, resolved when the user sent it. Stored so a
+    /// reply that starts later — after a handoff, or after newer uploads — cannot resolve to a
+    /// different set of files than the one the user meant.
+    public var attachmentSourceMessageID: UUID?
     // Older transcripts are already ordered in storage and have no sequence numbers.
     private let transcriptOrder: Int?
 
     public var orderInTranscript: Int { transcriptOrder ?? 0 }
 
     public var agentAuthorID: UUID? {
-        guard case let .bot(id, _, _, _) = author else { return nil }
+        guard case let .bot(id, _, _, _, _) = author else { return nil }
         return id
     }
 
     public init(id: UUID = UUID(), author: Author, text: String, attachmentNames: [String]? = nil,
                 attachmentPreviews: [Data?]? = nil, originalUserMessageID: UUID? = nil,
-                replyToMessageID: UUID? = nil, transcriptOrder: Int? = nil,
-                needsOpenRouterKey: Bool? = nil, isPartialReply: Bool? = nil, sentAt: Date? = nil) {
+                replyToMessageID: UUID? = nil, requestMessageID: UUID? = nil, attachmentBatchID: UUID? = nil,
+                attachmentSourceMessageID: UUID? = nil, transcriptOrder: Int? = nil,
+                needsOpenRouterKey: Bool? = nil, isPartialReply: Bool? = nil, isSteering: Bool? = nil,
+                wasStopped: Bool? = nil, sandboxWasOff: Bool? = nil, sentAt: Date? = nil) {
         self.id = id
         self.author = author
         self.text = text
         self.sentAt = sentAt
         self.needsOpenRouterKey = needsOpenRouterKey
+        self.sandboxWasOff = sandboxWasOff
         self.isPartialReply = isPartialReply
+        self.wasStopped = wasStopped
+        self.isSteering = isSteering
         self.attachmentNames = attachmentNames
         self.attachmentPreviews = attachmentPreviews
         self.originalUserMessageID = originalUserMessageID
+        self.requestMessageID = requestMessageID
+        self.attachmentBatchID = attachmentBatchID
+        self.attachmentSourceMessageID = attachmentSourceMessageID
         self.replyToMessageID = replyToMessageID
         self.transcriptOrder = transcriptOrder
+    }
+
+    /// A copy carrying an explicit position. Transcripts written before sequence numbers existed
+    /// are only in array order, so they need one assigned once instead of sorting on equal keys.
+    public func numbered(_ order: Int) -> TaskChatMessage {
+        TaskChatMessage(id: id, author: author, text: text, attachmentNames: attachmentNames,
+                        attachmentPreviews: attachmentPreviews, originalUserMessageID: originalUserMessageID,
+                        replyToMessageID: replyToMessageID, requestMessageID: requestMessageID,
+                        attachmentBatchID: attachmentBatchID,
+                        attachmentSourceMessageID: attachmentSourceMessageID, transcriptOrder: order,
+                        needsOpenRouterKey: needsOpenRouterKey, isPartialReply: isPartialReply,
+                        isSteering: isSteering, wasStopped: wasStopped, sandboxWasOff: sandboxWasOff, sentAt: sentAt)
+    }
+
+    /// Number messages in the order the transcript already stores them. Their visible order is what
+    /// the user has been reading, so it is preserved exactly; only the missing keys are filled in.
+    public static func numberingInStoredOrder(_ messages: [TaskChatMessage], startingAt start: Int = 1)
+        -> [TaskChatMessage] {
+        messages.enumerated().map { $0.element.numbered(start + $0.offset) }
     }
 }
 
@@ -88,7 +129,7 @@ public enum TaskChatReply {
     public static func speaker(of message: TaskChatMessage) -> String? {
         switch message.author {
         case .user: return "User"
-        case let .bot(_, name, _, _):
+        case let .bot(_, name, _, _, _):
             let speaker = String(reflecting: name)
             return message.isPartialReply == true ? "\(speaker) (partial reply)" : speaker
         case .notice: return nil
@@ -97,23 +138,104 @@ public enum TaskChatReply {
 
     /// A short quote preview. Attachments stand in when the message has no text.
     public static func preview(of message: TaskChatMessage, limit: Int = 200) -> String {
-        let text = message.text.isEmpty
-            ? (message.attachmentNames ?? []).joined(separator: ", ")
-            : message.text
+        let readable = quotableText(of: message)
+        let text = readable.isEmpty ? (message.attachmentNames ?? []).joined(separator: ", ") : readable
+        return singleLine(text, limit: limit)
+    }
+
+    private static func singleLine(_ text: String, limit: Int) -> String {
         let flat = text.split(whereSeparator: \.isNewline).joined(separator: " ")
             .trimmingCharacters(in: .whitespaces)
         guard flat.count > limit else { return flat }
         return flat.prefix(limit).trimmingCharacters(in: .whitespaces) + "…"
     }
 
+    public struct QuotePreview {
+        public let text: String
+        public let accessibilityText: String
+        public let imageCount: Int
+        public let thumbnail: Data?
+    }
+
+    /// The text and image hint shared by transcript quotes and the composer.
+    public static func quotePreview(of message: TaskChatMessage, limit: Int = 600) -> QuotePreview {
+        let previews = message.attachmentPreviews ?? []
+        var imageCount = 0
+        var thumbnail: Data?
+        var files: [String] = []
+        for (index, name) in (message.attachmentNames ?? []).enumerated() {
+            let preview = previews.indices.contains(index) ? previews[index] : nil
+            if preview != nil || hasImageExtension(name) {
+                imageCount += 1
+                thumbnail = thumbnail ?? preview
+            } else {
+                files.append(name)
+            }
+        }
+
+        let readable = quotableText(of: message).trimmingCharacters(in: .whitespacesAndNewlines)
+        let imageSummary = imageCount == 1 ? "1 image" : "\(imageCount) images"
+        let attachments = imageCount > 0 ? [imageSummary] + files : files
+        let text = readable.isEmpty ? attachments.joined(separator: ", ") : readable
+        let shortText = singleLine(text, limit: 200)
+        let accessibilityText = imageCount > 0 && !readable.isEmpty ? "\(imageSummary), \(shortText)" : shortText
+        let body = text.count > limit
+            ? text.prefix(limit).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+            : text
+        return QuotePreview(text: body, accessibilityText: accessibilityText, imageCount: imageCount,
+                            thumbnail: thumbnail)
+    }
+
+    private static func hasImageExtension(_ name: String) -> Bool {
+        #if canImport(UniformTypeIdentifiers)
+        UTType(filenameExtension: (name as NSString).pathExtension)?.conforms(to: .image) == true
+        #else
+        false
+        #endif
+    }
+
+    /// A standalone draft collapses to its summary.
+    private static func quotableText(of message: TaskChatMessage) -> String {
+        if message.agentAuthorID != nil, let email = ChatEmailDraft.parseReply(message.text) {
+            let prose = [email.before, email.after].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            return prose.isEmpty ? email.draft.summary : prose.joined(separator: "\n\n")
+        }
+        let text = message.agentAuthorID.flatMap { _ in
+            ChatSlackReplyDraft(reply: message.text).map { ChatDraft.slackReply($0).summary }
+        } ?? message.text
+        return strippingOpenUIPayload(text)
+    }
+
+    /// A message can carry a draft card's source as a fenced block; quoting that payload shows the
+    /// reader machine text, so the fence is dropped and the prose around it is kept.
+    static func strippingOpenUIPayload(_ text: String) -> String {
+        guard text.contains("```openui") else { return text }
+        var kept: [String] = []
+        var insideFence = false
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed == "```openui" {
+                insideFence = true
+            } else if insideFence, trimmed == "```" {
+                insideFence = false
+            } else if !insideFence {
+                kept.append(String(line))
+            }
+        }
+        return kept.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// Tells the agent which earlier message the user answered. Group history is capped, so the
     /// quoted message may be older than what the prompt already carries.
     public static func promptContext(for message: TaskChatMessage, in messages: [TaskChatMessage],
-                                     limit: Int = 4_000) -> String {
+                                     limit: Int = 4_000,
+                                     referenceText: (TaskChatMessage) -> String = { $0.text }) -> String {
         guard message.replyToMessageID != nil,
               let quoted = quotedMessage(for: message, in: messages) else { return "" }
         let speaker = speaker(of: quoted).map { "\($0) " } ?? ""
-        let text = quoted.text.isEmpty ? preview(of: quoted) : String(quoted.text.prefix(limit))
+        let reference = referenceText(quoted)
+        let text = reference.isEmpty ? preview(of: quoted) : String(reference.prefix(limit))
         return """
 
 
@@ -218,30 +340,29 @@ public enum TaskChatRouting {
         return activeMembers.isEmpty && !earlierReplyIsWaiting
     }
 
-    /// Nil means an explicit mention could not be resolved. An unaddressed message goes to the roster.
+    /// A message with no resolved agent mentions goes to the roster.
     public static func userRecipients(in text: String, members: [TaskChatMember], reservedHandles: Set<String> = []) -> [UUID]? {
         guard let recipients = addressedRecipients(in: text, members: members, reservedHandles: reservedHandles) else { return nil }
         return recipients.isEmpty ? nextRecipients(members.map(\.id), members: members, excluding: []) : recipients
     }
 
-    /// A quoted agent reply takes precedence over mentions. Nil means the address is unavailable.
-    /// An empty result leaves the choice to the caller.
+    /// A quoted agent reply keeps the quoted agent and adds everyone the text mentions, so a reply
+    /// can pull in a second member without dropping the one it answers. Unknown handles stay in
+    /// the message text. Nil means the quoted agent has left the room. An empty result leaves
+    /// the choice to the caller.
     public static func addressedRecipients(in text: String, members: [TaskChatMember], reservedHandles: Set<String> = [],
                                            replyingTo agentID: UUID? = nil) -> [UUID]? {
-        if let agentID {
-            return members.contains(where: { $0.id == agentID }) ? [agentID] : nil
+        let mentioned = mentions(in: text, members: members, reservedHandles: reservedHandles).map(\.id)
+        guard let agentID else {
+            return nextRecipients(mentioned, members: members, excluding: [])
         }
-        let mentions = mentions(in: text, members: members, reservedHandles: reservedHandles)
-        let recipients = mentions.compactMap(\.id)
-        guard recipients.count == mentions.count else { return nil }
-        return nextRecipients(recipients, members: members, excluding: [])
+        guard members.contains(where: { $0.id == agentID }) else { return nil }
+        return nextRecipients([agentID] + mentioned, members: members, excluding: [])
     }
 
     public static func mentionRanges(in text: String, members: [TaskChatMember],
                                      reservedHandles: Set<String> = []) -> [Range<String.Index>] {
-        mentions(in: text, members: members, reservedHandles: reservedHandles).compactMap {
-            $0.id == nil ? nil : $0.range
-        }
+        mentions(in: text, members: members, reservedHandles: reservedHandles).map(\.range)
     }
 
     /// A bare instruction to resume the previous request, without replacing or redirecting it.
@@ -251,13 +372,13 @@ public enum TaskChatRouting {
     }
 
     private static func mentions(in text: String, members: [TaskChatMember],
-                                 reservedHandles: Set<String>) -> [(id: UUID?, range: Range<String.Index>)] {
+                                 reservedHandles: Set<String>) -> [(id: UUID, range: Range<String.Index>)] {
         let handles = aliases(for: members, using: \.handle)
         let names = aliases(for: members, using: \.name).filter { !reservedHandles.contains($0.key) }
         // Handles remain authoritative when somebody's display name is spelled the same way.
         let targets = handles.merging(names) { handle, _ in handle }
         let tokens = targets.keys.sorted { $0.count > $1.count }
-        var resolved: [(UUID?, Range<String.Index>)] = []
+        var resolved: [(UUID, Range<String.Index>)] = []
         for line in routableLines(in: text) {
             let bounds = NSRange(line.startIndex..<line.endIndex, in: text)
             let code = inlineCode.matches(in: text, range: bounds).map(\.range)
@@ -268,10 +389,8 @@ public enum TaskChatRouting {
                 let tokensAtStart = tokens.lazy.compactMap { token in
                     mentionEnd(for: token, in: tail).map { (token, $0) }
                 }
-                if let (token, end) = tokensAtStart.first, let ids = targets[token], ids.count == 1 {
-                    resolved.append((ids.first, start.lowerBound..<end))
-                } else {
-                    resolved.append((nil, start))
+                if let (token, end) = tokensAtStart.first, let ids = targets[token], ids.count == 1, let id = ids.first {
+                    resolved.append((id, start.lowerBound..<end))
                 }
             }
         }
@@ -290,18 +409,26 @@ public enum TaskChatRouting {
 
     /// The text addressed to this handle, in the order the sender wrote the requests.
     public static func botRequest(in text: String, to member: TaskChatMember) -> String? {
-        let handle = folded(member.handle)
-        let requests = botDirectives(in: text).filter { $0.handle == handle }.map(\.request)
-        return requests.isEmpty ? nil : requests.joined(separator: "\n")
+        botHandoff(in: text, to: member)?.text
     }
 
-    private static func botDirectives(in text: String) -> [(handle: String, request: String)] {
+    public static func botHandoff(in text: String, to member: TaskChatMember) -> (text: String, needsReply: Bool)? {
+        let handle = folded(member.handle)
+        let requests = botDirectives(in: text).filter { $0.handle == handle }
+        guard !requests.isEmpty else { return nil }
+        return (requests.map(\.request).joined(separator: "\n"), requests.contains(where: \.needsReply))
+    }
+
+    private static func botDirectives(in text: String) -> [(handle: String, request: String, needsReply: Bool)] {
         routableLines(in: text).compactMap { line in
             guard line.first == "@", let separator = line.firstIndex(of: ":") else { return nil }
             let handle = folded(String(line[line.index(after: line.startIndex)..<separator]))
-            let request = line[line.index(after: separator)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            let body = line[line.index(after: separator)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            let queueMarker = "[queue]"
+            let queued = body == queueMarker || body.hasPrefix(queueMarker + " ")
+            let request = queued ? body.dropFirst(queueMarker.count).trimmingCharacters(in: .whitespaces) : body
             guard !handle.isEmpty, !request.isEmpty else { return nil }
-            return (handle, request)
+            return (handle, request, !queued)
         }
     }
 
@@ -315,10 +442,8 @@ public enum TaskChatRouting {
     /// A pending user reply can take the bot’s request. Give members who already replied a
     /// follow-up without allowing a bot exchange to keep a user message running indefinitely.
     public static func followUps(in text: String, from sender: UUID, members: [TaskChatMember],
-                                 queuedUserReplies: Set<UUID>, scheduledReplies: [UUID: Int],
-                                 allowsHandoffs: Bool = true)
+                                 queuedUserReplies: Set<UUID>, scheduledReplies: [UUID: Int])
         -> (redirect: Set<UUID>, enqueue: [UUID], limited: [UUID]) {
-        guard allowsHandoffs else { return ([], [], []) }
         var redirect = Set<UUID>()
         var enqueue: [UUID] = []
         var limited: [UUID] = []

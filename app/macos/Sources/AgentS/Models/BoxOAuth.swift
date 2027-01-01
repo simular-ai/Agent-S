@@ -85,11 +85,13 @@ enum BoxOAuth {
             group.addTask { @MainActor in
                 for port in ports {
                     try Task.checkCancellation()
-                    guard let listener = try? BoxOAuthCallback(port: port, state: state) else { continue }
+                    guard let endpointPort = NWEndpoint.Port(rawValue: port),
+                          let listener = try? LoopbackOAuthCallback(
+                            port: endpointPort, state: state, service: "Simular Box") else { continue }
                     defer { listener.cancel() }
                     var events = listener.events.makeAsyncIterator()
                     // The port can be occupied. Retry with another registered redirect in that case.
-                    guard await events.next() == .ready else { continue }
+                    guard await events.next() == .ready(port) else { continue }
                     try Task.checkCancellation()
                     let redirect = redirectURL(port)
                     guard let url = BoxOAuthRequest.authorizationURL(endpoint: metadata.authorization_endpoint,
@@ -258,74 +260,5 @@ enum BoxOAuth {
         let (data, response) = try await BoxAccount.transport.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw Failure.invalidResponse }
         return (data, http)
-    }
-}
-
-private final class BoxOAuthCallback: @unchecked Sendable {
-    enum Event: Equatable, Sendable {
-        case ready
-        case callback(BoxOAuthRequest.Callback)
-    }
-
-    let events: AsyncStream<Event>
-    private let continuation: AsyncStream<Event>.Continuation
-    private let listener: NWListener
-    private let queue = DispatchQueue(label: "ai.simular.agent-s.box-oauth")
-    private let port: UInt16
-    private let state: String
-    private var accepted = false
-
-    init(port: UInt16, state: String) throws {
-        self.port = port
-        self.state = state
-        let parameters = NWParameters.tcp
-        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!)
-        listener = try NWListener(using: parameters)
-        (events, continuation) = AsyncStream.makeStream()
-        listener.stateUpdateHandler = { [weak self] state in
-            switch state {
-            case .ready: self?.continuation.yield(.ready)
-            case .failed, .waiting, .cancelled: self?.continuation.finish()
-            default: break
-            }
-        }
-        listener.newConnectionHandler = { [weak self] connection in
-            guard let self else { connection.cancel(); return }
-            connection.start(queue: self.queue)
-            self.queue.asyncAfter(deadline: .now() + 5) { [weak connection] in connection?.cancel() }
-            self.read(connection, bytes: Data())
-        }
-        listener.start(queue: queue)
-    }
-
-    func cancel() {
-        listener.cancel()
-        continuation.finish()
-    }
-
-    private func read(_ connection: NWConnection, bytes: Data) {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] data, _, complete, error in
-            guard let self, error == nil else { connection.cancel(); return }
-            var bytes = bytes
-            if let data { bytes.append(data) }
-            guard bytes.count <= 16_384 else { connection.cancel(); return }
-            if let end = bytes.range(of: Data("\r\n\r\n".utf8)) {
-                let request = String(decoding: bytes[..<end.upperBound], as: UTF8.self)
-                let callback = self.accepted ? nil : BoxOAuthRequest.callback(from: request, port: self.port, state: self.state)
-                if let callback {
-                    self.accepted = true
-                    self.continuation.yield(.callback(callback))
-                }
-                let status = callback == nil ? "400 Bad Request" : "200 OK"
-                let message = callback == nil ? "Invalid sign-in callback." : "Return to Agent S. You can close this tab."
-                let body = "<!doctype html><meta charset=utf-8><title>Simular Box</title><p>\(message)</p>"
-                let response = "HTTP/1.1 \(status)\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.utf8.count)\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n\(body)"
-                connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
-            } else if complete {
-                connection.cancel()
-            } else {
-                self.read(connection, bytes: bytes)
-            }
-        }
     }
 }

@@ -68,4 +68,24 @@ struct SandboxCodexTurnTests {
         #expect(stop.contains(#"if [ "$owner" = "$description" ]; then stop_unit; fi"#))
         #expect(!stop.contains("systemctl --user"))
     }
+
+    @Test func claudeCloneHasItsOwnServiceDesktopLeaseAndTemporaryBrowser() throws {
+        let original = SandboxCodexTurn(agentID: agentID, turnID: firstID, harness: .claudeCode)
+        let clone = SandboxCodexTurn(agentID: nextID, turnID: nextID, harness: .claudeCode)
+        let originalID = agentID.uuidString.lowercased()
+        let cloneID = nextID.uuidString.lowercased()
+        let launch = clone.launchCommand("claude", browserAgentID: agentID, usesTemporaryBrowser: true)
+        #expect(original.launchCommand("claude", browserAgentID: agentID)
+            .contains("AGENT_S_BROWSER_AGENT=\(originalID)"))
+        #expect(launch.contains("unit='agent-s-claude-code-\(cloneID).service'"))
+        #expect(launch.contains("AGENT_S_DESKTOP_TURN=\(cloneID)"))
+        let browserDirectory = try #require(launch.split(separator: " ").first {
+            $0.hasPrefix("--property=RuntimeDirectory=")
+        }?.split(separator: "=").last)
+        let browserPath = GuestTools.web.replacingOccurrences(of: "$AGENT_S_DESKTOP_TURN", with: cloneID)
+        #expect(browserPath.contains("== \"/run/\(browserDirectory)\""))
+        #expect(!launch.contains("AGENT_S_BROWSER_AGENT="))
+        #expect(clone.stopCommand.contains("unit='agent-s-claude-code-\(cloneID).service'"))
+        #expect(!clone.stopCommand.contains(originalID))
+    }
 }

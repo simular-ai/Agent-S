@@ -23,6 +23,11 @@ internal static class Secrets
     public static void SaveBox(string key) => new PasswordVault().Add(new PasswordCredential(BoxResource, "api-key", key));
     public static void DeleteBox() => Delete(BoxResource);
 
+    private const string GitHubResource = "ai.simular.agent-s.windows.github";
+    public static string? ReadGitHub() => Read(GitHubResource);
+    public static void SaveGitHub(string key) => new PasswordVault().Add(new PasswordCredential(GitHubResource, "api-key", key));
+    public static void DeleteGitHub() => Delete(GitHubResource);
+
     private static string? Read(string resource)
     {
         try
@@ -41,21 +46,21 @@ internal static class Secrets
     }
 }
 
-internal sealed class HistoryStore
+internal sealed class HistoryStore(string fileName = "conversations.json")
 {
     /// <summary>Conversations and settings. AGENT_S_DATA_DIR points them elsewhere (fresh-install previews and smoke tests); the Private computer, CLI profiles and keys are unaffected.</summary>
     public static string DataFolder => Environment.GetEnvironmentVariable("AGENT_S_DATA_DIR") is { Length: > 0 } custom
         ? custom : AppIdentity.LocalFolder;
-    private readonly string path = Path.Combine(DataFolder, "conversations.json");
+    private readonly string path = Path.Combine(DataFolder, fileName);
     private readonly SemaphoreSlim gate = new(1, 1);
-    public async Task<List<Conversation>> Read()
+    public async Task<List<T>> Read<T>()
     {
         if (!File.Exists(path)) return [];
         // Refuse a corrupt/unreasonably large file without silently overwriting it.
         if (new FileInfo(path).Length > 20_000_000) throw new IOException("Conversation history is too large to open.");
-        return JsonSerializer.Deserialize<List<Conversation>>(await File.ReadAllTextAsync(path)) ?? [];
+        return JsonSerializer.Deserialize<List<T>>(await File.ReadAllTextAsync(path)) ?? [];
     }
-    public async Task Save(IEnumerable<Conversation> conversations)
+    public async Task Save<T>(IEnumerable<T> conversations)
     {
         var json = JsonSerializer.Serialize(conversations);
         if (System.Text.Encoding.UTF8.GetByteCount(json) > 20_000_000) throw new IOException("Conversation history exceeds the storage limit.");
@@ -64,7 +69,15 @@ internal sealed class HistoryStore
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             await File.WriteAllTextAsync(path + ".tmp", json);
-            File.Move(path + ".tmp", path, true);
+            // A reader can briefly hold the existing file open without delete sharing on Windows.
+            // Keep the save gate while retrying so an older snapshot cannot replace a newer one.
+            for (int attempt = 0; ; attempt++)
+            {
+                try { File.Move(path + ".tmp", path, true); break; }
+                catch (Exception error) when (attempt < 6 &&
+                    (error is IOException or UnauthorizedAccessException) && (error.HResult & 0xFFFF) is 5 or 32 or 33)
+                { await Task.Delay(50 * (attempt + 1)); }
+            }
         }
         finally { gate.Release(); }
     }

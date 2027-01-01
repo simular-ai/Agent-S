@@ -63,6 +63,25 @@ public sealed partial class MainWindow
     {
         if (selected is not { Target: ConversationTarget.ThisPc } owner) return;
         ShowActivity(owner, manual: true);
+        // Reveal the desktop: the chat steps aside so the person can watch the agent work in other apps.
+        MinimizeChatForFloatingActivity();
+    }
+
+    /// <summary>
+    /// Minimizes the main window so the floating chat sits over the desktop. The floating window keeps the
+    /// conversation, approvals and Stop; opening the chat (its header or the taskbar) restores the window.
+    /// </summary>
+    private void MinimizeChatForFloatingActivity()
+    {
+        if (AppWindow.Presenter is OverlappedPresenter { State: not OverlappedPresenterState.Minimized } presenter)
+            presenter.Minimize();
+    }
+
+    /// <summary>Brings the main window back after it stepped aside for the floating chat.</summary>
+    private void RestoreChatAfterFloatingActivity()
+    {
+        if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
+            presenter.Restore();
     }
 
     /// <summary>Opens the window for <paramref name="owner"/>. Automatic openings come from app work or approvals.</summary>
@@ -107,11 +126,18 @@ public sealed partial class MainWindow
         activityWindow.AppWindow.Hide();
         activityVisible = false; activityManual = false; activityFocused = false;
         ActivityPauseChanged();
+        // The chat comes back when the floating window closes; it stepped aside to show the desktop.
+        RestoreChatAfterFloatingActivity();
     }
 
     private void OpenChat(Conversation owner)
     {
-        if (!conversations.Contains(owner)) return;
+        if (!conversations.Contains(owner))
+        {
+            var room = groupRooms.FirstOrDefault(candidate => candidate.Members.Any(member => member.Session == owner));
+            if (room is not null) OpenGroupRoom(room);
+            return;
+        }
         Select(owner);
         if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter) presenter.Restore();
         Activate();
@@ -178,6 +204,8 @@ public sealed partial class MainWindow
             HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
         };
         ToolTipService.SetToolTip(open, "Open the full conversation");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(open, "ActivityOpenChat");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(open, "Open the full conversation");
         open.Click += (_, _) => { if (activityOwner is { } owner) OpenChat(owner); };
         activityTakeOver = Accent(new Button { Content = "Take over" });
         activityTakeOver.Click += (_, _) => SetPcPaused(!pcPaused);
@@ -225,6 +253,12 @@ public sealed partial class MainWindow
         Grid.SetColumnSpan(activityComposerStatus, 2);
         composer.Children.Add(activityComposerStatus);
         activityComposer = new TextBox { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MaxHeight = 96 };
+        activityComposer.Paste += async (sender, e) =>
+        {
+            var owner = activityOwner;
+            await PasteComposerLinks((TextBox)sender, e, global::Windows.ApplicationModel.DataTransfer.Clipboard.GetContent(),
+                () => activityOwner == owner);
+        };
         activityComposer.GotFocus += (_, _) => { activityComposerFocused = true; ActivityPauseChanged(); };
         activityComposer.LostFocus += (_, _) => { activityComposerFocused = false; ActivityPauseChanged(); };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(activityComposer, "Message");
@@ -249,7 +283,11 @@ public sealed partial class MainWindow
         activityComposer.PreviewKeyDown += (_, args) =>
         {
             bool shift = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(global::Windows.System.VirtualKey.Shift).HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down);
-            if (args.Key == global::Windows.System.VirtualKey.Enter && !shift) { args.Handled = true; Submit(); }
+            if (args.Key == global::Windows.System.VirtualKey.Enter && !shift)
+            {
+                args.Handled = true;
+                if (!args.KeyStatus.WasKeyDown) Submit();
+            }
         };
         Grid.SetColumn(send, 1);
         composer.Children.Add(activityComposer); composer.Children.Add(send);
@@ -289,7 +327,7 @@ public sealed partial class MainWindow
     {
         if (entry.Answered || entry.LocalAnswer is not { } answer) return;
         entry.Answered = true;
-        if (rest && conversations.FirstOrDefault(c => c.Entries.Contains(entry)) is { } entryOwner && TurnOf(entryOwner) is { } turn) turn.ApproveRest = true;
+        if (rest && turns.Keys.FirstOrDefault(c => c.Entries.Contains(entry)) is { } entryOwner && TurnOf(entryOwner) is { } turn) turn.ApproveRest = true;
         answer(allowed);
         entry.Text += "\n" + note;
         foreach (var surface in Surfaces)

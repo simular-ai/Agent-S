@@ -151,8 +151,11 @@ public static class ThisPcAgent
     }
 
     /// <summary>Claude Code's arguments for one turn.</summary>
-    public static List<string> ClaudeArguments(string prompt, string? resume, string pcToolPath, string mcpConfig, bool usesAccount = false)
+    public static List<string> ClaudeArguments(string prompt, string? resume, string pcToolPath, string mcpConfig,
+        bool usesAccount = false, WorkspaceCard? workspaceCard = null)
     {
+        var instructions = Instructions(pcToolPath);
+        if (workspaceCard is not null) instructions += "\n\n" + workspaceCard.PromptSection;
         var args = new List<string>
         {
             "-p",
@@ -164,7 +167,7 @@ public static class ThisPcAgent
             "--disable-slash-commands",
             "--permission-mode", "dontAsk",
             "--no-chrome",
-            "--system-prompt", Instructions(pcToolPath),
+            "--system-prompt", instructions,
         };
         if (usesAccount)
         {

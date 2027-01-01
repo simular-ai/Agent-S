@@ -10,6 +10,8 @@ public enum GuestTools {
     public static let uiScriptPath = "/usr/local/lib/sai/ui.ts"
     static let desktopLeasePath = "/usr/local/lib/sai/desktop-lease"
     static let desktopLauncherPath = "/usr/local/lib/sai/launch-desktop-app"
+    public static let desktopTakeoverCommand = "\(desktopLeasePath) --takeover"
+    public static let desktopTakeoverReady = "AGENT_S_DESKTOP_TAKEOVER_READY"
 
     /// `/usr/local/bin/ui`: sets up the display and accessibility bus, then runs a verb.
     public static let ui = #"""
@@ -21,6 +23,7 @@ public enum GuestTools {
 #   ui tree [--all]                list the focused window's elements, each with [ref=N]
 #   ui click <ref>                 click an element
 #   ui type <ref> <text> [--enter] type into a text field (replacing its text)
+#   ui plan '<json>'               run 1-8 click or fill steps in one call, checking each result
 #   ui key <keys...>               press keys, e.g. ui key ctrl+l   ui key Return
 #   ui screenshot                  save a half-size screenshot and print its path
 #   ui release                     let another turn use the desktop
@@ -55,6 +58,10 @@ case "$1" in
     shift
     AGENT_S_BROWSER_AGENT= AGENT_S_BROWSER_FOREGROUND=1 exec web open "$@"
     ;;
+  browser)
+    shift
+    AGENT_S_BROWSER_AGENT= AGENT_S_BROWSER_VISIBLE=1 exec web "$@"
+    ;;
   key)
     shift
     xdotool key "$@" && echo "Pressed $*."
@@ -80,12 +87,42 @@ umask 077
 state="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/agent-s-desktop"
 mkdir -p "$state" || exit 1
 turn="${AGENT_S_DESKTOP_TURN:-}"
+if [[ ${1:-} == --takeover ]]; then
+  exec flock --close -w 1 "$state/takeover" "$0" --wait-for-desktop
+fi
+if [[ ${1:-} == --wait-for-desktop ]]; then
+  # Reserve the next handoff and let any command already on the desktop finish.
+  deadline=$((SECONDS + 50))
+  while (( SECONDS < deadline )); do
+    # Readability here means the host released or disconnected before we got the screen.
+    if read -r -t 0; then exit 0; fi
+    flock --close -w 0.1 -E 75 "$state/lock" "$0" --locked takeover-ready
+    result=$?
+    if (( result == 0 )); then
+      printf '%s\n' '\#(desktopTakeoverReady)'
+      # The SSH connection owns the takeover. Closing stdin releases it without a cleanup file.
+      read -r _ || :
+      exit 0
+    fi
+    if (( result != 75 )); then exit "$result"; fi
+  done
+  exit 1
+fi
+
+check_takeover() {
+  if ! flock -s -n "$state/takeover" true; then
+    echo 'The user is taking over the sandbox desktop. Wait for them to release control, then inspect it again.' >&2
+    exit 1
+  fi
+}
+
 if [[ ${1:-} == release ]]; then
   exec flock --close -w 2 "$state/lock" "$0" --locked release
 fi
 if [[ ${1:-} != --locked ]]; then
   deadline=$((SECONDS + 45))
   while (( SECONDS < deadline )); do
+    check_takeover
     flock --close -w 5 -E 75 "$state/lock" "$0" --locked "$@"
     result=$?
     if (( result != 75 )); then exit "$result"; fi
@@ -97,11 +134,17 @@ fi
 shift
 verb="${1:-tree}"
 
+if [[ $verb == takeover-ready ]]; then
+  # Refs and focus captured before user input can't authorize a later command.
+  : > "$state/lease"
+  exit $?
+fi
 read -r owner expires window 2>/dev/null < "$state/lease" || :
 if [[ $verb == release ]]; then
   if [[ -n $turn && $turn == "$owner" ]]; then : > "$state/lease"; fi
   exit 0
 fi
+check_takeover
 
 # Use monotonic time so a clock change cannot extend a desktop reservation.
 read -r now _ < /proc/uptime
@@ -146,9 +189,11 @@ exit "$result"
 //   ui tree [--all]                 the focused window, one element per line with [ref=N]
 //   ui click <ref>                  press/select/toggle the element (pointer click as fallback)
 //   ui type <ref> <text> [--enter]  focus a text field, replace its text, optionally press Enter
+//   ui plan '<json>'                run 1-8 click/fill steps in one call, checking each result
 // Refs number the elements in tree order, so they stay valid until the window changes:
 // take a fresh `ui tree` after anything that changes the page.
-import { Machine, AccessibilitySnapshot } from '@simular-ai/simulang-js'
+import { Machine, AccessibilitySnapshot, AccessibilityTree, AriaRole, TraversalOrder, ariaRoleToString } from '@simular-ai/simulang-js'
+import type { AccessibilityNodeJs } from '@simular-ai/simulang-js'
 import { execFileSync } from 'node:child_process'
 
 const [command = 'tree', ...args] = process.argv.slice(2)
@@ -171,8 +216,8 @@ function tree(all: boolean): string {
   return all ? text : text.split('\n').filter((line) => !noise.test(line)).join('\n')
 }
 
-function pointerClick(s: AccessibilitySnapshot, ref: number) {
-  const [x, y] = s.clickablePoint(ref, true)
+function pointerClick(source: AccessibilitySnapshot | AccessibilityTree, ref: number) {
+  const [x, y] = source.clickablePoint(ref, true)
   execFileSync('xdotool', ['mousemove', String(Math.round(x)), String(Math.round(y)), 'click', '1'])
 }
 
@@ -185,7 +230,189 @@ function ref(value: string | undefined): number {
   return n
 }
 
+// --- Checked plans -------------------------------------------------------------------------
+// One call runs up to eight clicks or text fills in the same window, checking the expected
+// result after each one and stopping before the next action when a check fails. The window is
+// first matched by title (and PID when given), then pinned by its X11 window ID for the plan.
+
+type Selector = { role: string; name: string; value?: string }
+type Step = { action: 'click'; target: Selector; expect: Selector }
+  | { action: 'fill'; target: Selector; text: string }
+type Plan = { window: string; pid?: number; steps: Step[] }
+
+const actionable = new Set(['button', 'link', 'textbox', 'searchbox', 'combobox', 'checkbox', 'radio',
+  'switch', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'slider', 'spinbutton'])
+
+function fields(value: unknown, required: string[], optional: string[] = []): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const keys = Object.keys(value)
+  return required.every((key) => keys.includes(key)) && keys.every((key) => required.includes(key) || optional.includes(key))
+}
+
+function selector(value: unknown, allowsValue = false): value is Selector {
+  return fields(value, ['role', 'name'], allowsValue ? ['value'] : [])
+    && typeof value.role === 'string' && /^[a-z][a-z0-9]*$/.test(value.role)
+    && typeof value.name === 'string' && value.name.trim().length > 0
+    && (value.value === undefined || typeof value.value === 'string')
+}
+
+function parsePlan(): Plan {
+  const usage = 'Expected one JSON plan with a window title, and 1-8 click or fill steps. Read the title from the first line of ui tree.'
+  if (args.length !== 1 || args[0].length > 16_384) throw new Error(usage)
+  let plan: unknown
+  try { plan = JSON.parse(args[0]) } catch { throw new Error(usage) }
+  if (!fields(plan, ['window', 'steps'], ['pid']) || typeof plan.window !== 'string' || !plan.window.trim()
+    || (plan.pid !== undefined && (typeof plan.pid !== 'number' || !Number.isSafeInteger(plan.pid) || plan.pid <= 0))
+    || !Array.isArray(plan.steps) || plan.steps.length < 1 || plan.steps.length > 8) throw new Error(usage)
+  for (const [index, step] of plan.steps.entries()) {
+    if (fields(step, ['action', 'target', 'expect']) && step.action === 'click'
+      && selector(step.target) && selector(step.expect, true) && actionable.has(step.target.role)) continue
+    if (fields(step, ['action', 'target', 'text']) && step.action === 'fill'
+      && selector(step.target) && ['textbox', 'searchbox', 'combobox'].includes(step.target.role)
+      && typeof step.text === 'string') continue
+    throw new Error(`Invalid action, target, or expectation in step ${index + 1}.`)
+  }
+  return plan as Plan
+}
+
+const clean = (text: string) => String(text || '').replace(/\s+/g, ' ').trim()
+
+const roles = new Map<string, AriaRole>()
+for (const value of Object.values(AriaRole)) {
+  if (typeof value === 'number') roles.set(ariaRoleToString(value), value)
+}
+
+function checkPlanWindow(plan: Plan, windowId?: number) {
+  const front = machine.focusedWindow()
+  const id = front?.id
+  if (!front || id == null) throw new Error('No identifiable window is focused.')
+  if (windowId !== undefined && id !== windowId) {
+    throw new Error('The focused window changed during the plan.')
+  }
+  if (clean(front.title) !== clean(plan.window)) {
+    throw new Error(`The focused window is "${clean(front.title)}", not "${clean(plan.window)}".`)
+  }
+  if (plan.pid !== undefined && front.pid !== plan.pid) {
+    throw new Error(`The focused window belongs to PID ${front.pid}, not ${plan.pid}.`)
+  }
+  return { front, id }
+}
+
+function findExact(plan: Plan, windowId: number, expected: Selector) {
+  const { front } = checkPlanWindow(plan, windowId)
+  const tree = AccessibilityTree.fromWindow(front)
+  if (tree.find(TraversalOrder.DepthFirst, null, null, false, 1).length === 0) {
+    throw new Error('The accessibility tree is not available for this window.')
+  }
+  const role = roles.get(expected.role)
+  let nodes: AccessibilityNodeJs[] = []
+  if (role !== undefined) {
+    const name = clean(expected.name)
+    // Every normalized exact match contains this word before normalization as well.
+    // Filtering on the entire name could hide matches with different whitespace.
+    const word = name.split(' ').reduce((longest, part) => part.length > longest.length ? part : longest)
+    const matchesName = (node: AccessibilityNodeJs) => clean(node.name || node.description || '') === name
+    const first = tree.find(TraversalOrder.DepthFirst, role, word, false, 2)
+    nodes = first.filter(matchesName)
+    if (first.length === 2 && nodes.length < 2) {
+      nodes = tree.find(TraversalOrder.DepthFirst, role, word).filter(matchesName)
+    }
+  }
+  checkPlanWindow(plan, windowId)
+  return { tree, nodes }
+}
+
+function observed(plan: Plan, windowId: number, expected: Selector): boolean {
+  const { nodes } = findExact(plan, windowId, expected)
+  if (nodes.length > 1) throw new Error('The expected control matches more than one element.')
+  return nodes.length === 1 && (expected.value === undefined || nodes[0].value === expected.value)
+}
+
+function click(tree: AccessibilityTree, id: number, role: string) {
+  try {
+    switch (role) {
+      case 'tab':
+      case 'radio':
+      case 'option': tree.select(id); break
+      case 'combobox': tree.expandCollapse(id); break
+      case 'checkbox':
+      case 'switch': tree.toggle(id); break
+      default: tree.activate(id)
+    }
+  } catch {
+    pointerClick(tree, id)
+  }
+}
+
+function fill(tree: AccessibilityTree, id: number, text: string) {
+  try {
+    tree.setValue(id, text)
+  } catch {
+    pointerClick(tree, id)
+    execFileSync('xdotool', ['key', 'ctrl+a'])
+    if (text === '') execFileSync('xdotool', ['key', 'BackSpace'])
+    else execFileSync('xdotool', ['type', '--delay', '20', '--', text])
+  }
+}
+
+async function runPlan(plan: Plan) {
+  let verified = 0
+  let windowId: number | undefined
+  for (const [index, step] of plan.steps.entries()) {
+    let attempted = false
+    try {
+      windowId ??= checkPlanWindow(plan).id
+      const { tree, nodes } = findExact(plan, windowId, step.target)
+      const target = nodes[0]
+      const id = target?.refId
+      if (nodes.length !== 1 || id == null || target.isEnabled !== true) {
+        throw new Error('The target must identify one enabled accessibility control.')
+      }
+      const expected = step.action === 'fill' ? { ...step.target, value: step.text } : step.expect
+      const already = step.action === 'fill'
+        ? target.value === step.text
+        : observed(plan, windowId, expected)
+      if (step.action === 'click' && already) {
+        throw new Error('The expected result is already present before the click.')
+      }
+      checkPlanWindow(plan, windowId)
+      if (!already) {
+        attempted = true
+        if (step.action === 'click') {
+          click(tree, id, step.target.role)
+        } else {
+          fill(tree, id, step.text)
+        }
+        const deadline = performance.now() + 1500
+        while (true) {
+          if (observed(plan, windowId, expected)) break
+          if (performance.now() >= deadline) throw new Error('The expected result did not appear.')
+          await new Promise((resolve) => setTimeout(resolve, 100))
+        }
+      }
+      verified++
+      console.log(`Step ${index + 1} verified.`)
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'Accessibility operation failed.'
+      const state = attempted ? 'This action may have taken effect.' : 'This action was not run.'
+      console.error(`Stopped at step ${index + 1}: ${detail} ${state} ${verified} of ${plan.steps.length} steps verified. Inspect the current UI before continuing.`)
+      process.exitCode = 1
+      return
+    }
+  }
+  console.log(`Verified all ${verified} plan steps.`)
+}
+
 switch (command) {
+  case 'plan': {
+    let plan: Plan
+    try { plan = parsePlan() } catch (error) {
+      console.error(error instanceof Error ? error.message : 'Invalid GUI plan.')
+      process.exit(2)
+    }
+    await runPlan(plan)
+    break
+  }
   case 'tree':
     console.log(tree(args.includes('+all')))
     break
@@ -213,7 +440,7 @@ switch (command) {
     break
   }
   default:
-    console.error(`Unknown command "${command}". Use: ui open <url> | ui launch <app> [args...] | ui tree | ui click <ref> | ui type <ref> <text> [--enter] | ui key <keys> | ui screenshot`)
+    console.error(`Unknown command "${command}". Use: ui open <url> | ui launch <app> [args...] | ui tree | ui click <ref> | ui type <ref> <text> [--enter] | ui key <keys> | ui screenshot | ui plan '<json>'`)
     process.exit(2)
 }
 """#
@@ -378,9 +605,22 @@ exec /usr/bin/chromium --headless --no-first-run --user-data-dir="$profile" \
 #   web type <ref> <text> [--enter]  fill a text field, optionally press Enter
 #   web read                         the page's visible text
 #   web key <key> | web back | web scroll [down|up] | web tabs
+#   web --visible tabs [url]           list tabs in the shared browser, optionally by origin
+#   web --visible open <url>           open a new tab in the shared browser
+#   web --visible --tab <id> snapshot  use a specific shared tab (also read, click, type, etc.)
+if [[ ${1:-} == --visible && ${AGENT_S_BROWSER_VISIBLE:-} != 1 ]]; then
+  shift
+  exec \#(desktopLeasePath) browser "$@"
+fi
 service='\#(browserServiceName)'
 port_file=
-if [[ -n ${AGENT_S_BROWSER_AGENT:-} ]]; then
+temporary_profile=
+if [[ ${AGENT_S_BROWSER_VISIBLE:-} != 1 && ${AGENT_S_BROWSER_FOREGROUND:-} != 1 &&
+      -n ${AGENT_S_DESKTOP_TURN:-} &&
+      ${RUNTIME_DIRECTORY:-} == "/run/agent-s-browser-$AGENT_S_DESKTOP_TURN" ]]; then
+  temporary_profile="$RUNTIME_DIRECTORY/profile"
+  port_file="$temporary_profile/DevToolsActivePort"
+elif [[ -n ${AGENT_S_BROWSER_AGENT:-} ]]; then
   if [[ ! $AGENT_S_BROWSER_AGENT =~ ^[a-f0-9-]{36}$ ]]; then
     echo "Invalid sandbox browser agent." >&2
     exit 1
@@ -418,13 +658,32 @@ wait_for_browser() {
 
 if ! browser_ready; then
   export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-  if [ "${1:-}" = open ]; then
+  if [[ -n $temporary_profile ]]; then
+    if [[ ${1:-} == open ]]; then
+      # Start Chromium in the clone's cgroup so stopping the clone also stops its browser.
+      (
+        flock -w 10 9 || exit 1
+        if browser_ready; then exit 0; fi
+        nohup /usr/bin/chromium --headless --no-first-run --user-data-dir="$temporary_profile" \
+          --remote-debugging-port=0 --remote-debugging-address=127.0.0.1 about:blank \
+          </dev/null >/dev/null 2>&1 9>&- &
+        wait_for_browser
+      ) 9>"$RUNTIME_DIRECTORY/browser.lock" || { echo "Couldn't start the clone's browser." >&2; exit 1; }
+    else
+      echo "The browser is not open. Run web open <url> first (for example: web open https://example.com)." >&2
+      exit 1
+    fi
+  elif [ "${1:-}" = open ]; then
     if ! systemctl --user start "$service"; then
       echo "Couldn't start the browser on the computer." >&2
       exit 1
     fi
   elif ! systemctl --user is-active --quiet "$service"; then
-    echo "The browser is not open. Run web open <url> first (for example: web open https://example.com)." >&2
+    if [[ ${AGENT_S_BROWSER_VISIBLE:-} == 1 ]]; then
+      echo "The shared browser is closed. Run web --visible open <url> to open it with its existing profile." >&2
+    else
+      echo "The browser is not open. Run web open <url> first (for example: web open https://example.com)." >&2
+    fi
     exit 1
   fi
   if ! wait_for_browser; then
@@ -453,7 +712,11 @@ exec node /usr/local/lib/sai/web.mjs "${args[@]}"
 import { chromium } from '/usr/local/lib/sai/node_modules/playwright-core/index.mjs'
 
 const CDP = process.env.AGENT_S_BROWSER_URL ?? 'http://127.0.0.1:9222'
-const [command = 'snapshot', ...args] = process.argv.slice(2)
+const visible = process.env.AGENT_S_BROWSER_VISIBLE === '1'
+const input = process.argv.slice(2)
+const tab = visible && input[0] === '--tab' ? input.splice(0, 2)[1] ?? '' : undefined
+const [command = 'snapshot', ...args] = input
+const webCommand = visible ? `web --visible --tab ${tab}` : 'web'
 const flag = (name) => args.includes('+' + name)
 const words = args.filter((a) => !a.startsWith('+'))
 
@@ -466,14 +729,67 @@ async function connect() {
   try {
     return await chromium.connectOverCDP(CDP, { timeout: 5000 })
   } catch {
-    fail('The browser is not open. Run web open <url> first (for example: web open https://example.com).')
+    fail(visible
+      ? 'Could not connect to the shared Chromium browser. Use ui tree to check the window.'
+      : 'The browser is not open. Run web open <url> first (for example: web open https://example.com).')
   }
 }
 
-// The last working tab in the selected browser.
+function pages(browser) {
+  return browser.contexts().flatMap((context) => context.pages())
+}
+
+// The last working tab in an agent's own browser.
 function currentPage(browser) {
-  const pages = browser.contexts().flatMap((c) => c.pages()).filter((p) => !p.url().startsWith('devtools://'))
-  return pages.at(-1)
+  return pages(browser).filter((page) => !page.url().startsWith('devtools://')).at(-1)
+}
+
+function webURL(value) {
+  const url = URL.parse(value)
+  return url && ['http:', 'https:'].includes(url.protocol) ? url : null
+}
+
+function withScheme(value) {
+  return /^[a-z]+:\/\//i.test(value) ? value : 'https://' + value
+}
+
+// Chromium target IDs survive navigation and tab reordering. A closed tab's ID cannot
+// silently select a different page, even if someone else opens a tab between commands.
+async function tabID(page) {
+  const session = await page.context().newCDPSession(page)
+  try {
+    const { targetInfo } = await session.send('Target.getTargetInfo')
+    return targetInfo.targetId
+  } finally {
+    await session.detach().catch(() => {})
+  }
+}
+
+async function sharedTabs(browser, origin) {
+  const tabs = pages(browser).filter((page) => {
+    const url = webURL(page.url())
+    return url && (!origin || url.origin === origin)
+  })
+  const entries = await Promise.all(tabs.map(async (page) => {
+    try {
+      return { id: await tabID(page), page }
+    } catch (error) {
+      if (!page.isClosed()) throw error
+      return null
+    }
+  }))
+  return entries.filter(Boolean)
+}
+
+async function listSharedTabs(browser) {
+  const origin = words[0] ? webURL(withScheme(words[0]))?.origin : undefined
+  if (words[0] && !origin) fail('Usage: web --visible tabs [http(s) URL]', 2)
+  const tabs = await sharedTabs(browser, origin)
+  if (!tabs.length) console.log('No matching tabs in the shared browser.')
+  for (const { id, page } of tabs) {
+    const title = (await page.title().catch(() => '')).replace(/\s+/g, ' ').trim()
+    console.log(`Shared tab ${id}: ${title} (${webURL(page.url())?.origin ?? 'page changed'})`)
+  }
 }
 
 async function settle(page) {
@@ -504,44 +820,67 @@ async function scope(page) {
 
 async function snapshot(page, all) {
   const { target, dialog } = await scope(page)
-  const text = (dialog ? 'A dialog is open; only it is shown (web key Escape closes it).\n' : '')
+  const text = (dialog ? `A dialog is open; only it is shown (${webCommand} key Escape closes it).\n` : '')
     + (await target.ariaSnapshot({ mode: 'ai' }))
   let lines = text.split('\n').map((l) => l.replace(/ \[cursor=pointer\]/g, ''))
   if (!all) lines = lines.filter((l) => !noise.test(l))
   if (lines.length > MAX_LINES) {
     const more = lines.length - MAX_LINES
     lines = lines.slice(0, MAX_LINES)
-    lines.push(`… ${more} more lines. Use web scroll down and web snapshot again, or web read for the text.`)
+    lines.push(`… ${more} more lines. Use ${webCommand} scroll down and ${webCommand} snapshot again, or ${webCommand} read.`)
   }
   return lines.join('\n')
 }
 
 // Refs live in the page; a fresh snapshot (same page, same order) makes them resolvable here.
 async function element(page, ref) {
-  if (!/^e\d+$/.test(ref ?? '')) fail(`Expected a ref like e12 from web snapshot, got "${ref ?? ''}"`, 2)
+  if (!/^e\d+$/.test(ref ?? '')) fail(`Expected a ref like e12 from ${webCommand} snapshot, got "${ref ?? ''}"`, 2)
   await (await scope(page)).target.ariaSnapshot({ mode: 'ai' })
   const locator = page.locator(`aria-ref=${ref}`)
-  if ((await locator.count()) === 0) fail(`No element ${ref} on the page now. Run web snapshot to get fresh refs.`)
+  if ((await locator.count()) === 0) fail(`No element ${ref} on the page now. Run ${webCommand} snapshot to get fresh refs.`)
   return locator
 }
 
 async function main() {
+  if (visible) {
+    if (command === 'open' || command === 'tabs') {
+      if (tab !== undefined) fail('Use web --visible open <url> or web --visible tabs [url] without --tab.', 2)
+    } else if (!tab) {
+      fail('Choose a tab with web --visible tabs [url], then run web --visible --tab <id> <command>.', 2)
+    }
+  }
   if (command === 'open') {
-    let url = words[0]
-    if (!url) fail('Usage: web open <url>', 2)
-    if (!/^[a-z]+:\/\//i.test(url)) url = 'https://' + url
+    if (!words[0]) fail('Usage: web open <url>', 2)
+    const url = withScheme(words[0])
+    if (visible && !webURL(url)) fail('Use an HTTP or HTTPS URL in the shared browser.', 2)
     const browser = await connect()
-    const page = currentPage(browser) ?? (await browser.contexts()[0].newPage())
+    const page = (visible ? undefined : currentPage(browser)) ?? (await browser.contexts()[0].newPage())
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch((e) => fail(`Could not open ${url}: ${e.message}`))
-    if (process.env.AGENT_S_BROWSER_FOREGROUND === '1') await page.bringToFront()
+    if (visible || process.env.AGENT_S_BROWSER_FOREGROUND === '1') await page.bringToFront()
     await settle(page)
-    console.log(`${await where(page)}. ${process.env.AGENT_S_BROWSER_FOREGROUND === '1' ? 'Run ui tree to inspect the window.' : 'Run web snapshot to see the page.'}`)
+    if (visible) {
+      const id = await tabID(page)
+      console.log(`Opened shared tab ${id}. ${await where(page)}. Run web --visible --tab ${id} snapshot to inspect it.`)
+    } else {
+      console.log(`${await where(page)}. ${process.env.AGENT_S_BROWSER_FOREGROUND === '1' ? 'Run ui tree to inspect the window.' : 'Run web snapshot to see the page.'}`)
+    }
     return
   }
 
   const browser = await connect()
-  const page = currentPage(browser)
-  if (!page) fail('No page is open. Run web open <url> first.')
+  if (visible && command === 'tabs') return listSharedTabs(browser)
+  const page = visible
+    ? (await sharedTabs(browser)).find(({ id }) => id === tab)?.page
+    : currentPage(browser)
+  if (!page) {
+    fail(visible
+      ? 'That shared tab is unavailable. Run web --visible tabs [url] to find it again.'
+      : 'No page is open. Run web open <url> first.')
+  }
+  if (visible) {
+    await page.bringToFront()
+    console.log(`Using shared browser tab ${tab}.`)
+  }
 
   switch (command) {
     case 'snapshot':
@@ -550,7 +889,7 @@ async function main() {
       break
     case 'read': {
       const text = await page.evaluate(() => document.body?.innerText ?? '')
-      const clipped = text.length > 8000 ? text.slice(0, 8000) + '\n… (more below; web scroll down then web read)' : text
+      const clipped = text.length > 8000 ? text.slice(0, 8000) + `\n… (more below; ${webCommand} scroll down then ${webCommand} read)` : text
       console.log(`${await where(page)}\n\n${clipped}`)
       break
     }
@@ -558,10 +897,10 @@ async function main() {
       const target = await element(page, words[0])
       await target.click({ timeout: 8000 }).catch((e) => {
         const covered = /intercepts pointer events|not visible|outside of the viewport/.test(e.message)
-        fail(`FAILED: could not click ${words[0]}${covered ? ' because something covers it (often an open dialog)' : ''}. Nothing was clicked. Run web snapshot and pick a ref from what it shows.`)
+        fail(`FAILED: could not click ${words[0]}${covered ? ' because something covers it (often an open dialog)' : ''}. Nothing was clicked. Run ${webCommand} snapshot and pick a ref from what it shows.`)
       })
       await settle(page)
-      console.log(`Clicked ${words[0]}. ${await where(page)}. Run web snapshot to see the result.`)
+      console.log(`Clicked ${words[0]}. ${await where(page)}. Run ${webCommand} snapshot to see the result.`)
       break
     }
     case 'type': {
@@ -592,11 +931,10 @@ async function main() {
     case 'scroll':
       await page.mouse.wheel(0, words[0] === 'up' ? -700 : 700)
       await page.waitForTimeout(600)
-      console.log(`Scrolled ${words[0] === 'up' ? 'up' : 'down'}. Run web snapshot to see what is visible.`)
+      console.log(`Scrolled ${words[0] === 'up' ? 'up' : 'down'}. Run ${webCommand} snapshot to see what is visible.`)
       break
     case 'tabs': {
-      const pages = browser.contexts().flatMap((c) => c.pages())
-      for (const [i, p] of pages.entries()) console.log(`${i + 1}. ${await p.title()} (${p.url()})`)
+      for (const [i, p] of pages(browser).entries()) console.log(`${i + 1}. ${await p.title()} (${p.url()})`)
       break
     }
     default:
@@ -618,6 +956,7 @@ main().then(() => process.exit(0), (e) => fail(e.message ?? String(e)))
             put(ui, uiPath, "755"), put(uiScript, uiScriptPath, "644"),
             put(uiAction, uiActionPath, "755"), put(desktopLease, desktopLeasePath, "755"),
             put(desktopLauncher, desktopLauncherPath, "755"),
+            put(GuestClipboard.supervisor, GuestClipboard.supervisorPath, "755"),
             put(web, webPath, "755"), put(webScript, webScriptPath, "644"),
             put(browserLauncher, browserLauncherPath, "755"),
             put(browserService, "/etc/systemd/user/\(browserServiceName)", "644"),
@@ -625,6 +964,7 @@ main().then(() => process.exit(0), (e) => fail(e.message ?? String(e)))
             put(backgroundBrowserService, "/etc/systemd/user/\(backgroundBrowserServiceName).service", "644"),
             installStreamingPlugin,
             migrateWorkspaceInstructions,
+            GuestDiskSpace.installCommand,
             #"XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" systemctl --user daemon-reload"#,
         ].joined(separator: " && ")
     }
@@ -649,6 +989,8 @@ main().then(() => process.exit(0), (e) => fail(e.message ?? String(e)))
     }
 
     public static let installTimeoutSeconds = 300
+
+    public static let startClipboardCommand = GuestClipboard.startCommand
 
     public static var installCommand: String {
         let commands = [GuestSetup.ensureNodeCommand(asRoot: false), GuestSetup.ensureBaseHarnessesCommand(asRoot: false),
@@ -704,17 +1046,6 @@ main().then(() => process.exit(0), (e) => fail(e.message ?? String(e)))
             + " || (cd /usr/local/lib/sai && sudo npm install --no-audit --no-fund --silent playwright-core@\(playwrightVersion) >/dev/null 2>&1))"
     }
 
-    /// Clipboard sharing for computers set up before it existed: install spice-vdagent once and
-    /// start it with the desktop. It must run inside the desktop's login session (spice-vdagentd
-    /// ignores agents from other sessions, such as this SSH one), so when it isn't running the
-    /// desktop session is restarted and Openbox's autostart starts it.
-    static var clipboard: String {
-        let autostart = "/home/sai/.config/openbox/autostart"
-        return [
-            "(command -v spice-vdagent >/dev/null || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q spice-vdagent >/dev/null 2>&1)",
-            "(grep -q spice-vdagent \(autostart) 2>/dev/null || { mkdir -p $(dirname \(autostart)) && echo spice-vdagent >> \(autostart); })",
-            "(pgrep -x spice-vdagent >/dev/null || sudo systemctl restart getty@tty1)",
-            "true",
-        ].joined(separator: " && ")
-    }
+    private static let clipboard =
+        "(command -v spice-vdagent >/dev/null || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q spice-vdagent >/dev/null 2>&1)"
 }

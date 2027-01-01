@@ -81,12 +81,15 @@ internal sealed class ActivityGroup : StackPanel
         count.Text = action is null ? "" : stepCount;
         var issues = new[] { failures > 0 ? $"{failures} failed" : null, unfinished > 0 ? $"{unfinished} unfinished" : null }.OfType<string>().ToArray();
         issue.Text = string.Join(", ", issues);
-        issue.Foreground = failures > 0 ? new SolidColorBrush(global::Windows.UI.Color.FromArgb(255, 221, 54, 72)) : theme("MutedText");
+        bool failed = failures > 0 && !steps.Any(s => s.Entry.Done && !s.Entry.Failed);
+        bool completed = !running && unfinished == 0 && !failed;
+        var statusBrush = failed ? new SolidColorBrush(global::Windows.UI.Color.FromArgb(255, 221, 54, 72))
+            : theme("MutedText");
+        issue.Foreground = statusBrush;
         ring.IsActive = running; ring.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
         icon.Visibility = running ? Visibility.Collapsed : Visibility.Visible;
-        icon.Glyph = failures > 0 ? "" : issues.Length == 0 ? "" : "";
-        icon.Foreground = failures > 0 ? new SolidColorBrush(global::Windows.UI.Color.FromArgb(255, 221, 54, 72))
-            : issues.Length == 0 ? new SolidColorBrush(global::Windows.UI.Color.FromArgb(255, 52, 199, 89)) : theme("MutedText");
+        icon.Glyph = failed ? "" : completed ? "" : "";
+        icon.Foreground = completed ? new SolidColorBrush(global::Windows.UI.Color.FromArgb(255, 52, 199, 89)) : statusBrush;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(this, title.Text);
         foreach (var (_, row) in steps) row.Refresh(running);
     }

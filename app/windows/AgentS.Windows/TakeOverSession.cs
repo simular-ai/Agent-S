@@ -21,14 +21,17 @@ internal sealed class TakeOverSession : IDisposable
 
     public TakeOverSession()
     {
-        input = Start(TakeOverInput.GuestLoop);
+        input = Start(TakeOverInput.GuestLoop, takeOver: true);
         frames = Start(TakeOverInput.FrameLoop);
         _ = input.StandardError.BaseStream.CopyToAsync(Stream.Null);
         _ = frames.StandardError.BaseStream.CopyToAsync(Stream.Null);
         _ = Task.Run(ReadFrames);
     }
 
-    private static Process Start(string script)
+    public async Task<bool> WaitUntilReady() =>
+        await input.StandardOutput.ReadLineAsync(stop.Token).AsTask().WaitAsync(TimeSpan.FromSeconds(5)) == "ready";
+
+    private static Process Start(string script, bool takeOver = false)
     {
         var start = new ProcessStartInfo(WslExe)
         {
@@ -36,7 +39,17 @@ internal sealed class TakeOverSession : IDisposable
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = Encoding.ASCII, StandardInputEncoding = new UTF8Encoding(false),
         };
-        foreach (var argument in WslComputer.AsAgent("/bin/bash", "-c", script.Replace("\r\n", "\n")))
+        const string acquire = """
+            set -e
+            state="$HOME/.local/state/agent-s/desktop"
+            mkdir -p "$state"
+            exec flock --close -w 2 "$state/lock" /bin/bash -c 'set -e; : > "$1/reservation"; printf "ready\n"; exec /bin/bash -c "$2"' _ "$state" "$1"
+            """;
+        string command = script.Replace("\r\n", "\n");
+        string[] args = takeOver
+            ? ["/bin/bash", "-c", acquire.Replace("\r\n", "\n"), "_", command]
+            : ["/bin/bash", "-c", command];
+        foreach (var argument in WslComputer.AsAgent(args))
             start.ArgumentList.Add(argument);
         return Process.Start(start) ?? throw new PrivateComputerException("Could not reach the Private computer in WSL.");
     }

@@ -25,6 +25,14 @@ struct MacActivityTests {
         #expect(MacAgent.isUICommand(tool: "Bash", input: ["command": "  mac\t "], macToolPath: macToolPath))
     }
 
+    @Test func presentsGUIPlanAsMacActivityWithoutEchoingInput() {
+        let command = #"\#(macToolPath) gui_plan '{"steps":[{"action":"fill","text":"Example content"}]}'"#
+        #expect(MacAgent.isUICommand(tool: "Bash", input: ["command": command], macToolPath: macToolPath))
+        #expect(ToolActivity.title(tool: "mac", summary: command) == "Run a Mac UI plan")
+        #expect(ToolActivity.activityTitle(tool: "Mac", summary: command, detail: command,
+                                          description: "Enter Example content") == "Run a Mac UI plan")
+    }
+
     @Test func ignoresShellAndFileOperations() {
         let commands = ["echo mac open Safari", "cat \(macToolPath)", "\(macToolPath)-copy tree", "macbook tree",
                         "mac unknown", "mac\nscreenshot"]

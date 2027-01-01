@@ -4,7 +4,7 @@ public struct WeeklySubscriptionLimit: Equatable, Sendable {
     public let remainingPercent: Int
     public let resetsAt: Date
 
-    private init?(usedPercent: Double, resetsAt: Double) {
+    init?(usedPercent: Double, resetsAt: Double) {
         guard (0...100).contains(usedPercent), resetsAt.isFinite, resetsAt > 0 else { return nil }
         remainingPercent = Int((100 - usedPercent).rounded())
         self.resetsAt = Date(timeIntervalSince1970: resetsAt)

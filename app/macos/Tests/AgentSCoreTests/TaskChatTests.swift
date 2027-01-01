@@ -12,6 +12,29 @@ struct TaskChatTests {
         TaskChatRouting.members(for: [(lead, "Lead"), (analyst, "Data Analyst"), (reviewer, "Reviewer")])
     }
 
+    @Test func storedOrderBecomesAnExplicitOrderWithoutLosingAnything() throws {
+        let author = TaskChatMessage.Author.bot(id: lead, name: "Lead", avatarColor: 3, avatarImage: nil)
+        let messages = [
+            TaskChatMessage(author: .user, text: "first", attachmentNames: ["notes.txt"]),
+            TaskChatMessage(author: author, text: "second", originalUserMessageID: UUID()),
+            TaskChatMessage(author: .notice, text: "third", needsOpenRouterKey: true),
+        ]
+        // Every message saved by an older build has no order at all.
+        #expect(messages.allSatisfy { $0.orderInTranscript == 0 })
+
+        let numbered = TaskChatMessage.numberingInStoredOrder(messages, startingAt: 11)
+        #expect(numbered.map(\.orderInTranscript) == [11, 12, 13])
+        #expect(numbered.map(\.text) == ["first", "second", "third"])
+        #expect(numbered[0].attachmentNames == ["notes.txt"])
+        #expect(numbered[1].originalUserMessageID == messages[1].originalUserMessageID)
+        #expect(numbered[2].needsOpenRouterKey == true)
+        #expect(numbered[1].agentAuthorID == lead)
+
+        // The sorted order is now the stored order, whatever order the keys were compared in.
+        #expect(numbered.sorted { $0.orderInTranscript < $1.orderInTranscript }.map(\.text)
+                == ["first", "second", "third"])
+    }
+
     @Test func replyKeepsItsOriginalMessageAcrossSaveAndReload() throws {
         let original = TaskChatMessage(author: .user, text: "Review this")
         let later = TaskChatMessage(author: .user, text: "Check something else")
@@ -24,6 +47,28 @@ struct TaskChatTests {
         #expect(restored[1].originalUserMessageID == nil)
         #expect(restored.last?.originalUserMessageID == original.id)
         #expect(restored.last?.originalUserMessageID != later.id)
+    }
+
+    @Test func steeringDeliverySurvivesSaveAndReload() throws {
+        let original = TaskChatMessage(author: .user, text: "Start here", transcriptOrder: 1)
+        let pending = TaskChatMessage(author: .user, text: "Try this next", replyToMessageID: original.id,
+                                      transcriptOrder: 2)
+        var delivered = pending
+        delivered.isSteering = true
+
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+        let legacyJSON = try encoder.encode(pending)
+        let legacyFields = try #require(JSONSerialization.jsonObject(with: legacyJSON) as? [String: Any])
+        #expect(legacyFields["isSteering"] == nil)
+        #expect(try decoder.decode(TaskChatMessage.self, from: legacyJSON) == pending)
+
+        let restored = try decoder.decode(TaskChatMessage.self, from: encoder.encode(delivered))
+        #expect(restored == delivered)
+        #expect(restored.isSteering == true)
+        #expect(restored.id == pending.id)
+        #expect(restored.replyToMessageID == original.id)
+        #expect(restored.orderInTranscript == pending.orderInTranscript)
     }
 
     @Test func openRouterKeyRecoverySurvivesSaveAndReload() throws {
@@ -62,14 +107,21 @@ struct TaskChatTests {
         #expect(TaskChatReply.promptContext(for: message, in: room).isEmpty)
     }
 
-    @Test func quotedAgentIsTheOnlyRecipient() {
+    @Test func aQuotedReplyReachesTheQuotedAgentAndAnyoneItNames() {
         let answer = TaskChatMessage(author: .bot(id: analyst, name: "Data Analyst · Clone 2",
                                                   avatarColor: nil, avatarImage: nil), text: "Analysis complete")
 
-        for text in ["Why?", "", "Continue", "Compare this with @reviewer's findings", "@removed-agent"] {
+        // A reply with no resolved mentions still answers only the quoted agent.
+        for text in ["Why?", "", "Continue", "@removed-agent"] {
             #expect(TaskChatRouting.addressedRecipients(in: text, members: roster,
                                                         replyingTo: answer.agentAuthorID) == [analyst])
         }
+        // A mention written beside the quote is asked too, with the quoted agent first.
+        #expect(TaskChatRouting.addressedRecipients(in: "@reviewer: check this", members: roster,
+                                                    replyingTo: answer.agentAuthorID) == [analyst, reviewer])
+        #expect(TaskChatRouting.addressedRecipients(in: "Compare this with @reviewer's findings", members: roster,
+                                                    replyingTo: answer.agentAuthorID) == [analyst, reviewer])
+        // The quoted agent must still be in the group, whatever the text says.
         #expect(TaskChatRouting.addressedRecipients(in: "@reviewer", members: roster.filter { $0.id != analyst },
                                                     replyingTo: answer.agentAuthorID) == nil)
         let ownMessage = TaskChatMessage(author: .user, text: "Any updates?")
@@ -77,13 +129,22 @@ struct TaskChatTests {
                                                     replyingTo: ownMessage.agentAuthorID) == [reviewer])
     }
 
-    @Test func directAgentReplyCannotStartAnotherAgentsWork() {
-        let plan = TaskChatRouting.followUps(in: "@reviewer: Check the findings", from: analyst, members: roster,
-                                             queuedUserReplies: [], scheduledReplies: [analyst: 1], allowsHandoffs: false)
+    @Test func quotedAgentCanHandOffToABusyMember() throws {
+        let quoted = TaskChatMessage(author: .bot(id: analyst, name: "Data Analyst", avatarColor: nil, avatarImage: nil),
+                                     text: "I can review the findings.")
+        let recipients = try #require(TaskChatRouting.addressedRecipients(in: "Please do.", members: roster,
+                                                                          replyingTo: quoted.agentAuthorID))
+        #expect(recipients == [analyst])
 
-        #expect(plan.redirect.isEmpty)
-        #expect(plan.enqueue.isEmpty)
+        let plan = TaskChatRouting.followUps(in: "@reviewer: Check the findings", from: analyst, members: roster,
+                                             queuedUserReplies: [],
+                                             scheduledReplies: Dictionary(uniqueKeysWithValues: recipients.map { ($0, 1) }))
+        #expect(plan.enqueue == [reviewer])
         #expect(plan.limited.isEmpty)
+        #expect(!TaskChatRouting.canStartReply(to: reviewer, allowsParallelReply: false, activeMembers: [reviewer],
+                                              waitingMembers: [], earlierReplyIsWaiting: false))
+        #expect(TaskChatRouting.canStartReply(to: reviewer, allowsParallelReply: false, activeMembers: [],
+                                             waitingMembers: [], earlierReplyIsWaiting: false))
     }
 
     @Test func replyQuotePrefersTheChosenMessageOverTheRound() {
@@ -105,6 +166,61 @@ struct TaskChatTests {
         #expect(preview.count <= 41)
         #expect(preview.hasSuffix("…"))
         #expect(TaskChatReply.preview(of: images) == "screen.png")
+    }
+
+    @Test func quoteBodyKeepsEveryLineForTheReplyCard() {
+        let text = "Ang · @deepseek-zdr I don't know who's who?\n\nAlso the link is not clickable."
+        let message = TaskChatMessage(author: .user, text: text)
+
+        let quote = TaskChatReply.quotePreview(of: message)
+        #expect(quote.text == text)
+        #expect(!quote.accessibilityText.contains("\n"))
+    }
+
+    @Test func quoteBodyShortensOnlyPastItsLimit() {
+        let long = TaskChatMessage(author: .user, text: String(repeating: "y", count: 700))
+        let short = TaskChatMessage(author: .user, text: String(repeating: "y", count: 500))
+        let body = TaskChatReply.quotePreview(of: long, limit: 40).text
+
+        #expect(body.count == 41)
+        #expect(body.hasSuffix("…"))
+        #expect(TaskChatReply.quotePreview(of: short).text == short.text)
+    }
+
+    @Test func quoteBodyFallsBackToAttachmentsAndHidesDraftSource() {
+        let files = TaskChatMessage(author: .user, text: "", attachmentNames: ["log.txt", "notes.pdf"])
+        let mixed = TaskChatMessage(author: .bot(id: lead, name: "Lead", avatarColor: nil, avatarImage: nil),
+                                    text: "Here is my reply.\n\n```openui\nroot = EmailDraft(\"a@b.c\", \"Hi\", \"Body\")\n```\n\nA note about the draft.")
+
+        #expect(TaskChatReply.quotePreview(of: files).text == "log.txt, notes.pdf")
+        #expect(TaskChatReply.quotePreview(of: mixed).text == "Here is my reply.\n\nA note about the draft.")
+    }
+
+    @Test func imageOnlyQuotesSummarizeImagesWithoutCachedThumbnails() {
+        let single = TaskChatMessage(author: .user, text: "  \n", attachmentNames: ["screenshot.PNG"])
+        let multiple = TaskChatMessage(author: .user, text: "", attachmentNames: ["a.png", "b.jpeg"])
+        let mixed = TaskChatMessage(author: .user, text: "", attachmentNames: ["a.png", "log.txt"])
+
+        let quote = TaskChatReply.quotePreview(of: single)
+        #expect(quote.imageCount == 1)
+        #expect(quote.thumbnail == nil)
+        #expect(quote.text == "1 image")
+        #expect(quote.accessibilityText == "1 image")
+        #expect(TaskChatReply.quotePreview(of: multiple).text == "2 images")
+        #expect(TaskChatReply.quotePreview(of: mixed).text == "1 image, log.txt")
+    }
+
+    @Test func captionedQuotesUseTheFirstCachedImageAndAnnounceTheTotal() {
+        let thumbnail = Data([1, 2, 3])
+        let message = TaskChatMessage(author: .user, text: "Compare these\ntwo screenshots.",
+                                      attachmentNames: ["log.txt", "before.heic", "after", "detail.gif"],
+                                      attachmentPreviews: [nil, nil, thumbnail])
+
+        let quote = TaskChatReply.quotePreview(of: message)
+        #expect(quote.text == message.text)
+        #expect(quote.imageCount == 3)
+        #expect(quote.thumbnail == thumbnail)
+        #expect(quote.accessibilityText == "3 images, Compare these two screenshots.")
     }
 
     @Test func promptNamesTheMessageTheUserRepliedTo() {
@@ -250,7 +366,7 @@ struct TaskChatTests {
         let edited = TaskChatRouting.members(for: [(analyst, "Analysis"), (reviewer, "Lead")],
                                              retaining: initial, reservedHandles: reserved)
         #expect(edited.map(\.handle) == ["analyst", "lead-2"])
-        #expect(TaskChatRouting.userRecipients(in: "@lead check this", members: edited, reservedHandles: reserved) == nil)
+        #expect(TaskChatRouting.addressedRecipients(in: "@lead check this", members: edited, reservedHandles: reserved) == [])
         #expect(TaskChatRouting.userRecipients(in: "@analyst check this", members: edited, reservedHandles: reserved) == [analyst])
         #expect(TaskChatRouting.userRecipients(in: "@lead-2 check this", members: edited, reservedHandles: reserved) == [reviewer])
     }
@@ -262,20 +378,23 @@ struct TaskChatTests {
         #expect(TaskChatRouting.userRecipients(in: "@lead,@reviewer", members: roster) == [lead, reviewer])
     }
 
-    @Test func distinguishesUnaddressedMessagesFromExplicitAndInvalidAddresses() {
+    @Test func addressesOnlyResolvedMentions() {
         #expect(TaskChatRouting.addressedRecipients(in: "Check `@lead` and test@example.test.", members: roster) == [])
+        #expect(TaskChatRouting.addressedRecipients(in: "Ask @unknown.", members: roster) == [])
         #expect(TaskChatRouting.addressedRecipients(in: "@reviewer and @Data Analyst and @reviewer", members: roster)
                 == [reviewer, analyst])
-        #expect(TaskChatRouting.addressedRecipients(in: "@reviewer and @unknown", members: roster) == nil)
+        let mixed = "@reviewer and @unknown"
+        #expect(TaskChatRouting.addressedRecipients(in: mixed, members: roster) == [reviewer])
+        #expect(TaskChatRouting.mentionRanges(in: mixed, members: roster).map { String(mixed[$0]) } == ["@reviewer"])
     }
 
-    @Test func refusesUnknownAndAmbiguousExplicitMentions() {
-        #expect(TaskChatRouting.userRecipients(in: "Ask @unknown.", members: roster) == nil)
-        #expect(TaskChatRouting.userRecipients(in: "Ask @lead and @unknown.", members: roster) == nil)
-        #expect(TaskChatRouting.userRecipients(in: "Ask @leader.", members: roster) == nil)
-        #expect(TaskChatRouting.userRecipients(in: "Ask @lead-other.", members: roster) == nil)
+    @Test func leavesUnknownAndAmbiguousMentionsAsProse() {
+        #expect(TaskChatRouting.userRecipients(in: "Ask @unknown.", members: roster) == [lead, analyst, reviewer])
+        #expect(TaskChatRouting.userRecipients(in: "Ask @lead and @unknown.", members: roster) == [lead])
+        #expect(TaskChatRouting.addressedRecipients(in: "Ask @leader.", members: roster) == [])
+        #expect(TaskChatRouting.addressedRecipients(in: "Ask @lead-other.", members: roster) == [])
         let duplicates = TaskChatRouting.members(for: [(lead, "Review Team"), (reviewer, "Review Team")])
-        #expect(TaskChatRouting.userRecipients(in: "Ask @Review Team.", members: duplicates) == nil)
+        #expect(TaskChatRouting.addressedRecipients(in: "Ask @Review Team.", members: duplicates) == [])
         #expect(TaskChatRouting.userRecipients(in: "Ask @review-team-2.", members: duplicates) == [reviewer])
     }
 
@@ -348,6 +467,21 @@ struct TaskChatTests {
         #expect(TaskChatRouting.botRecipients(in: reply, members: roster) == [analyst, lead])
     }
 
+    @Test func handoffsCanQueueWithoutRequiringAReply() throws {
+        let target = try #require(roster.first(where: { $0.id == lead }))
+        let queued = "@lead: [queue] Check the report."
+        let mixed = queued + "\n@reviewer: Check the sources.\n@lead: Send me your findings."
+        let queuedHandoff = try #require(TaskChatRouting.botHandoff(in: queued, to: target))
+        let mixedHandoff = try #require(TaskChatRouting.botHandoff(in: mixed, to: target))
+
+        #expect(queuedHandoff.text == "Check the report.")
+        #expect(!queuedHandoff.needsReply)
+        #expect(TaskChatRouting.botRecipients(in: queued, members: roster) == [lead])
+        #expect(mixedHandoff.text == "Check the report.\nSend me your findings.")
+        #expect(mixedHandoff.needsReply)
+        #expect(TaskChatRouting.botRecipients(in: "@lead: [queue]", members: roster).isEmpty)
+    }
+
     @Test func directBotMentionCanBringBackAMemberWhoAlreadyReplied() {
         let initial = [lead: 1, analyst: 1]
         let leadReply = TaskChatRouting.followUps(in: "@data-analyst: Propose a problem.", from: lead, members: roster,
@@ -396,6 +530,8 @@ struct TaskChatTests {
             TaskChatMessage(author: .user, text: "Please compare the reports.", sentAt: sentAt),
             TaskChatMessage(author: .bot(id: analyst, name: "Data Analyst", avatarColor: 1, avatarImage: "avatar.png"),
                             text: "The totals agree.", sentAt: sentAt.addingTimeInterval(60)),
+            TaskChatMessage(author: .bot(id: lead, name: "Lead", avatarColor: nil, avatarImage: nil, harness: .codex),
+                            text: "The reports are ready.", sentAt: sentAt.addingTimeInterval(90)),
             TaskChatMessage(author: .notice, text: "The task paused."),
         ]
         let saved = try JSONEncoder().encode(messages)

@@ -26,6 +26,18 @@ public static class SandboxAccount
         _ => throw new ArgumentOutOfRangeException(nameof(provider)),
     };
 
+    public static string ClaudeUsageCommand =>
+        Profile(ModelProvider.ClaudeAccount) + "\n" +
+        "cd \"$CLAUDE_CONFIG_DIR\" || exit 1\n" +
+        "TZ=UTC LC_ALL=C ENABLE_CLAUDEAI_MCP_SERVERS=false CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_DISABLE_FILE_MENTIONS=1 " +
+        "timeout --foreground 18s claude " + string.Join(' ', ClaudeUsageProbe.Arguments.Select(HarnessCommand.Quote));
+
+    public static string CodexUsageCommand =>
+        Profile(ModelProvider.CodexAccount) + "\n" +
+        "cd \"$CODEX_HOME\" || exit 1\n" +
+        "timeout --foreground 18s codex " + CodexOptions + " " +
+        string.Join(' ', AgentS.Core.CodexUsageCommand.Arguments([]).Select(HarnessCommand.Quote));
+
     public static string StatusCommand(ModelProvider provider) => Profile(provider) + "\n" + (provider switch
     {
         ModelProvider.ClaudeAccount => """

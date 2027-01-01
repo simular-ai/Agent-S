@@ -138,7 +138,7 @@ public enum ToolActivity {
         guard let description, description.utf8.count <= 240 else { return nil }
         let kind = toolKind(tool)
         let sensitive = #"(?i)(?:password|passwd|passphrase|credential|secret|authorization|(?:api|private)[ _-]?key|token|cookie|clipboard)"#
-        let entersText = #"(?i)(?:\b(?:mac|web|ui)\s+(?:type|fill)\b|\bxdotool\s+type\b)"#
+        let entersText = #"(?i)(?:\b(?:mac|web|ui)\s+(?:type|fill|gui_plan)\b|\bxdotool\s+type\b)"#
         guard !kind.hasSuffix("_type"), !kind.hasSuffix("_fill"),
               !["computer_act", "desk", "gui_plan"].contains(kind),
               kind.range(of: sensitive, options: .regularExpression) == nil,
@@ -187,19 +187,24 @@ public enum ToolActivity {
 
     private static func commandActivityTitle(_ source: String, wrapped: Bool = false) -> String? {
         let command = source.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let parsed = tokens(in: command[...]) else { return nil }
+        guard let parsed = tokens(in: command[...], splitNewlines: true) else { return nil }
         let action = withoutDirectoryChange(parsed)
         if !wrapped, let script = wrappedScript(action) { return commandActivityTitle(script, wrapped: true) }
         if isFileRedirect(action), let path = action.last?.value, let name = fileName(path) {
             return "Write \(name)"
         }
-        let words = action.compactMap(\.value)
-        guard words.count == action.count, let first = words.first, !first.isEmpty,
+        return simpleCommandActivityTitle(action[...]) ?? terminalSequenceTitle(action)
+    }
+
+    private static func simpleCommandActivityTitle(_ tokens: ArraySlice<ShellToken>, includesTarget: Bool = true) -> String? {
+        let words = tokens.compactMap(\.value)
+        guard words.count == tokens.count, let first = words.first, !first.isEmpty,
               let command = first.split(separator: "/").last else { return nil }
         let arguments = words.dropFirst()
         switch command {
         case "git": return gitActivity(arguments)
         case "gh": return githubActivity(arguments)
+        case "rg" where arguments.first == "--files": return "Find files"
         case "rg", "grep": return "Search file contents"
         case "find":
             let mutations: Set<String> = ["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf"]
@@ -207,16 +212,37 @@ public enum ToolActivity {
         case "ls": return "List files"
         case "cat":
             let paths = arguments.first == "--" ? arguments.dropFirst() : arguments
-            guard paths.count == 1, let path = paths.first, !path.hasPrefix("-"), let name = fileName(path) else { return nil }
-            return "Read \(name)"
+            guard !paths.isEmpty, paths.allSatisfy({ !$0.isEmpty && !$0.hasPrefix("-") }) else { return nil }
+            if includesTarget, paths.count == 1, let path = paths.first, let name = fileName(path) {
+                return "Read \(name)"
+            }
+            return paths.count == 1 ? "Read a file" : "Read files"
         case "web", "ui", "mac":
-            return browserTargetActivity(words)
+            return includesTarget ? browserTargetActivity(words) : nil
         case "curl", "wget":
             // Fetch options can also send data, upload files, or write to disk.
             return "Run \(command)"
         default:
             return developmentActivity(command, arguments: arguments)
         }
+    }
+
+    /// Describe a sequence only when each command is understood. Filters can narrow
+    /// the displayed output, and labels for compound commands omit argument values.
+    private static func terminalSequenceTitle(_ tokens: [ShellToken]) -> String? {
+        guard tokens.contains(where: { $0 == .then || $0 == .sequence || $0 == .pipe }) else { return nil }
+        let commands = tokens.split(omittingEmptySubsequences: false) { $0 == .then || $0 == .sequence }
+        var labels: [String] = []
+        for command in commands {
+            let pipeline = command.split(separator: .pipe, omittingEmptySubsequences: false)
+            guard let first = pipeline.first, pipeline.dropFirst().allSatisfy(isOutputFilter),
+                  let label = simpleCommandActivityTitle(first, includesTarget: false) else { return nil }
+            labels.append(label)
+        }
+        guard let first = labels.first else { return nil }
+        guard labels.count > 1 else { return first }
+        guard labels.count <= 2 else { return first + ", then \(labels.count - 1) more terminal actions" }
+        return first + ", then " + labels[1].prefix(1).lowercased() + labels[1].dropFirst()
     }
 
     private static func wrappedScript(_ tokens: [ShellToken]) -> String? {
@@ -311,7 +337,7 @@ public enum ToolActivity {
     }
 
     private static func browserTargetActivity(_ words: [String]) -> String? {
-        guard words.count >= 3 else { return nil }
+        guard words.count >= 3, !usesSharedBrowser(words) else { return nil }
         if let verb = browserVerb(words), ["open", "read"].contains(verb),
            let host = webHost(words[2]) {
             return verb == "open" ? "Open \(host)" : "Read \(host)"
@@ -364,6 +390,7 @@ public enum ToolActivity {
             case "click": return "Click a Mac control"
             case "type": return "Type in a Mac app"
             case "key": return "Press keys on the Mac"
+            case "gui_plan": return "Run a Mac UI plan"
             default: return nil
             }
         }
@@ -384,11 +411,14 @@ public enum ToolActivity {
                 case "click": return "Click an on-screen element"
                 case "type": return "Type in an app"
                 case "key": return "Press keys in an app"
+                case "plan": return "Run checked screen steps"
                 default: return nil
                 }
             }
         }
-        if let browser = browserVerb(words) { return computerTitle("browser_\(browser)") }
+        if let browser = browserVerb(words), let title = computerTitle("browser_\(browser)") {
+            return usesSharedBrowser(words) ? title + " · Shared browser" : title
+        }
         switch executable {
         case "cat", "/bin/cat":
             return words.dropFirst().contains { !$0.hasPrefix("-") && !$0.isEmpty } ? "Read a file" : nil
@@ -398,10 +428,19 @@ public enum ToolActivity {
         }
     }
 
+    private static func usesSharedBrowser(_ words: [String]) -> Bool {
+        (words.first == "web" || words.first == GuestTools.webPath) && words.dropFirst().first == "--visible"
+    }
+
     private static func browserVerb(_ words: [String]) -> String? {
-        guard words.count >= 2, words[0] == "web" || words[0] == GuestTools.webPath else { return nil }
-        switch words[1] {
-        case "open", "snapshot", "read", "click", "type", "key", "back", "scroll", "tabs": return words[1]
+        guard words.first == "web" || words.first == GuestTools.webPath else { return nil }
+        var arguments = words.dropFirst()
+        if usesSharedBrowser(words) {
+            arguments = arguments.dropFirst()
+            if arguments.first == "--tab" { arguments = arguments.dropFirst(2) }
+        }
+        switch arguments.first {
+        case "open", "snapshot", "read", "click", "type", "key", "back", "scroll", "tabs": return arguments.first
         default: return nil
         }
     }
@@ -410,6 +449,7 @@ public enum ToolActivity {
     private static func browserSequenceTitle(_ tokens: [ShellToken]) -> String? {
         let commands = tokens.split(omittingEmptySubsequences: false) { $0 == .then || $0 == .sequence }
         var actions: [String] = []
+        var shared = false
         for command in commands {
             if !actions.isEmpty, command.count == 2, command.first?.value == "sleep",
                let duration = command.last?.value.flatMap(Double.init), duration.isFinite, duration >= 0 {
@@ -424,9 +464,13 @@ public enum ToolActivity {
             let words = browser.compactMap(\.value)
             guard words.count == browser.count, let action = browserVerb(words) else { return nil }
             actions.append(action)
+            shared = shared || usesSharedBrowser(words)
         }
 
         guard let first = actions.first, let title = computerTitle("browser_\(first)") else { return nil }
+        if shared {
+            return (actions.count == 1 ? title : "Use the browser") + " · Shared browser"
+        }
         if actions.count == 1 { return title }
         switch actions {
         case ["click", "snapshot"]: return "Click and inspect the webpage"
@@ -513,7 +557,7 @@ public enum ToolActivity {
     }
 
     /// Accept only the shell syntax that the display labels can describe.
-    private static func tokens(in command: Substring) -> [ShellToken]? {
+    private static func tokens(in command: Substring, splitNewlines: Bool = false) -> [ShellToken]? {
         var input = command
         var tokens: [ShellToken] = []
         while let first = input.first {
@@ -525,6 +569,11 @@ public enum ToolActivity {
                 input = input.dropFirst(2)
             case ";":
                 tokens.append(.sequence)
+                input = input.dropFirst()
+            case let newline where splitNewlines && (newline == "\n" || newline == "\r\n"):
+                if let last = tokens.last, last != .sequence && last != .then && last != .pipe {
+                    tokens.append(.sequence)
+                }
                 input = input.dropFirst()
             case "|" where !input.hasPrefix("||"):
                 tokens.append(.pipe)

@@ -94,6 +94,7 @@ final class LinuxVM: NSObject, VZVirtualMachineDelegate {
             } else {
                 allocation = memory
             }
+            if saved == nil { try GuestImage.growDiskIfSmaller(files.disk) }
             let address = macAddress
             let attachment: VZNetworkDeviceAttachment
             if networkMode == .followMac {

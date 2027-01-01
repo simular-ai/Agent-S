@@ -245,3 +245,13 @@ struct MemoryWireTests {
         return (String(parts[1]), String(parts[3]))
     }
 }
+
+extension MemoryWireTests {
+    @Test func documentUpdateIsHiddenAndParsed() {
+        var wire = MemoryWire()
+        let pair = markers(in: wire)
+        let payload = ##"{"operations":[{"op":"update_memory","text":"# Preferences\nShort replies"}]}"##
+        _ = wire.consume(.text("OK" + pair.open + payload + pair.close))
+        #expect(wire.finish().operations == [.updateMemory("# Preferences\nShort replies")])
+    }
+}

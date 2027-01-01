@@ -58,7 +58,9 @@ struct AgentSettings: View {
                         OllamaModelSetup(name: model.agentModel)
                     }
                     if model.harness != .sai, model.provider.usesAccount {
-                        LabeledContent("Model", value: "Automatic")
+                        AccountModelPicker(route: AppModel.AccountRoute(model.agent.config), selection: $model.accountModel,
+                                           thinkingLevel: $model.accountThinkingLevel)
+                            .disabled(model.agent.isRunning)
                         if let billing = model.provider.accountBillingLabel {
                             LabeledContent("Billing", value: billing)
                         }
@@ -78,8 +80,8 @@ struct AgentSettings: View {
                     SaiSettings()
                 } else if model.provider == .openRouter {
                     OpenRouterSettings()
-                } else if model.provider == .openAICompatible {
-                    OpenAICompatibleSettings().id(model.selectedAgentID)
+                } else if model.provider.usesOpenAICompatibleProxy {
+                    OpenAICompatibleSettings().id("\(model.selectedAgentID)-\(model.provider.rawValue)")
                 }
             }
             .formStyle(.grouped)
@@ -232,7 +234,7 @@ extension ModelProvider {
         switch self {
         case .claudeAccount: "Uses your Claude plan"
         case .codexAccount: "Uses your ChatGPT plan"
-        case .ollama, .openRouter, .openAICompatible: nil
+        case .ollama, .openRouter, .openAICompatible, .cerebras: nil
         }
     }
 }

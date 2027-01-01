@@ -19,6 +19,7 @@ public sealed partial class MainWindow
 {
     private bool maximized;
     private TakeOverSession? takeOver;
+    private bool takeOverStarting;
     private bool renderingFrame;
     private DateTime lastMove;
     private uint? sharedClipboardSequence;
@@ -27,10 +28,16 @@ public sealed partial class MainWindow
     private static extern uint GetClipboardSequenceNumber();
 
     /// <summary>Take over needs a running WSL Private computer (the Hyper-V prototype allows only bounded agent actions).</summary>
-    private bool CanTakeOver => IsPrivate && PrivateComputer.UsesWsl && privateScreenShown && !busy;
+    private bool CanTakeOver => IsPrivate && PrivateComputer.UsesWsl && privateScreenShown && !busy &&
+        !turns.Values.Any(turn => turn.Owner.Target == ConversationTarget.Private && !CanSharePrivateComputer(turn.Owner));
 
     private void InitializeComputerView()
     {
+        foreach (var tab in new[] { ComputerTab, FilesTab, TasksTab, MemoryTab, GroupContextTab, GroupActionsTab })
+        {
+            tab.Checked += SidebarTabChecked;
+            tab.Unchecked += SidebarTabUnchecked;
+        }
         ScreenSurface.PointerPressed += ScreenPressed;
         ScreenSurface.PointerMoved += ScreenMoved;
         ScreenSurface.PointerReleased += ScreenReleased;
@@ -38,6 +45,7 @@ public sealed partial class MainWindow
         ScreenSurface.PreviewKeyDown += ScreenKeyDown;
         ScreenSurface.CharacterReceived += ScreenCharacter;
         Root.SizeChanged += (_, _) => { FitMaximizedScreen(); ClampPanel(); };
+        PanelScroll.SizeChanged += (_, _) => { if (maximized) FitMaximizedScreen(); };
         Closed += (_, _) =>
         {
             // The visual tree is closing. Release the session without changing controls.
@@ -62,6 +70,7 @@ public sealed partial class MainWindow
             handle.ReleasePointerCapture(e.Pointer);
             AppSettings.Current.ComputerPanelWidth = panelWidth; AppSettings.Current.Save();
         };
+        Grid.SetRowSpan(handle, 2);
         ComputerPanel.Children.Add(handle);
     }
 
@@ -90,10 +99,10 @@ public sealed partial class MainWindow
 
     private void SetMaximized(bool on)
     {
-        if (on && !panelOpen) TogglePanel(this, new RoutedEventArgs());
+        if (on && !panelOpen) ShowComputerPanel();
         maximized = on;
         var hidden = on ? Visibility.Collapsed : Visibility.Visible;
-        SidebarPane.Visibility = ChatPane.Visibility = ContextPanel.Visibility = ContextDivider.Visibility = hidden;
+        SidebarPane.Visibility = ChatPane.Visibility = PanelHeader.Visibility = hidden;
         SidebarColumn.Width = on ? new GridLength(0) : new GridLength(260);
         ChatColumn.MinWidth = on ? 0 : 360;
         ChatColumn.Width = on ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
@@ -126,26 +135,48 @@ public sealed partial class MainWindow
 
     // ---- Take over --------------------------------------------------------------------------------
 
-    private void ToggleTakeOver(object sender, RoutedEventArgs e)
+    private async void ToggleTakeOver(object sender, RoutedEventArgs e)
     {
-        if (TakeOverButton.IsChecked == true) StartTakeOver(); else EndTakeOver();
+        if (TakeOverButton.IsChecked != true) { EndTakeOver(); return; }
+        if (!CanTakeOver || takeOverStarting) { TakeOverButton.IsChecked = false; return; }
+
+        takeOverStarting = true;
+        TakeOverButton.IsEnabled = false;
+        TakeOverSession? pending = null;
+        try
+        {
+            pending = new TakeOverSession();
+            if (!await pending.WaitUntilReady())
+                throw new PrivateComputerException("The desktop is busy. Try Take over again in a moment.");
+            if (windowClosed || !panelOpen || TakeOverButton.IsChecked != true || !CanTakeOver) return;
+            takeOver = pending;
+            pending = null;
+            StartTakeOver(takeOver);
+        }
+        catch (Exception error) { if (!windowClosed) Error(error); }
+        finally
+        {
+            pending?.Dispose();
+            takeOverStarting = false;
+            if (!windowClosed)
+            {
+                TakeOverButton.IsChecked = takeOver is not null;
+                UpdateComputerView();
+            }
+        }
     }
 
-    private void StartTakeOver()
+    private void StartTakeOver(TakeOverSession session)
     {
-        if (takeOver is not null) return;
-        if (!CanTakeOver) { TakeOverButton.IsChecked = false; return; }
-        try { takeOver = new TakeOverSession(); }
-        catch (Exception error) { TakeOverButton.IsChecked = false; Error(error); return; }
         sharedClipboardSequence = null;
-        takeOver.Frame += png =>
+        session.Frame += png =>
         {
             // Drop frames while one is still being drawn, so the view never falls behind.
             if (renderingFrame) return;
             renderingFrame = true;
             if (!DispatcherQueue.TryEnqueue(async () =>
             {
-                try { if (takeOver is not null && IsPrivate) await ShowPrivateScreen(png); }
+                try { if (takeOver == session && IsPrivate) await ShowPrivateScreen(png); }
                 catch (Exception) { /* A bad frame is skipped. */ }
                 finally { renderingFrame = false; }
             })) renderingFrame = false;
@@ -184,7 +215,7 @@ public sealed partial class MainWindow
         ToolTipService.SetToolTip(StatusDot, ComputerState.Text);
         MaximizeButton.Visibility = selected is null ? Visibility.Collapsed : Visibility.Visible;
         TakeOverButton.Visibility = IsPrivate && PrivateComputer.UsesWsl ? Visibility.Visible : Visibility.Collapsed;
-        TakeOverButton.IsEnabled = takeOver is not null || CanTakeOver;
+        TakeOverButton.IsEnabled = !takeOverStarting && (takeOver is not null || CanTakeOver);
         if (takeOver is not null && (!IsPrivate || !privateScreenShown || !panelOpen || !takeOver.IsAlive)) EndTakeOver();
         if (maximized && (selected is null || !panelOpen)) SetMaximized(false);
     }

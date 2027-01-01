@@ -11,7 +11,7 @@ namespace AgentS.Windows;
 /// Windows drives are not mounted and Windows programs cannot be launched from the guest.
 /// Ollama keeps running on the Windows host; the guest only provides the desktop.
 /// </summary>
-internal static class WslComputer
+internal static partial class WslComputer
 {
     public static string Distro => AppIdentity.WslDistro;
 
@@ -80,7 +80,7 @@ internal static class WslComputer
     /// </summary>
     public static async Task<IReadOnlyList<string>> CopyIn(IReadOnlyList<string> files, CancellationToken cancellation)
     {
-        var batch = ".agent-s-attachments-" + Guid.NewGuid().ToString("N");
+        var batch = "work/agent-s-attachments/" + Guid.NewGuid().ToString("N");
         var paths = new List<string>();
         for (var index = 0; index < files.Count; index++)
         {

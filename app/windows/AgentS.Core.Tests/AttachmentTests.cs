@@ -39,6 +39,15 @@ internal static class AttachmentTests
             var sent = JsonSerializer.Deserialize<ChatEntry>(JsonSerializer.Serialize(new ChatEntry { Role = "You", Text = "", Attachments = ["a.png"] }))!;
             check(sent.Attachments is ["a.png"], "A message keeps the names of its attachments");
 
+            const string privateFile = "/home/agent/work/agent-s-attachments/example/0/report.txt";
+            var privateAgent = new Conversation { Target = ConversationTarget.Private, PrivateAttachmentPaths = [privateFile] };
+            var restored = JsonSerializer.Deserialize<Conversation>(JsonSerializer.Serialize(privateAgent))!;
+            var followUp = await ChatAttachments.Prompt(null, "Summarize it", restored.PrivateAttachmentPaths);
+            check(restored.PrivateAttachmentPaths is [privateFile] && followUp.Contains(privateFile, StringComparison.Ordinal),
+                "A Private follow-up can name files staged by an earlier turn after reloading");
+            check(JsonSerializer.Deserialize<Conversation>("{}")!.PrivateAttachmentPaths.Count == 0,
+                "Older chats load with no previously staged Private attachments");
+
             if (HarnessRulesTests.FindCore() is { } path)
             {
                 using var core = new SharedCoreClient(path);

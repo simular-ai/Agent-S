@@ -18,6 +18,9 @@ struct ToolActivityTests {
     @Test func keepsKnownGuestActionsAndFileTitlesGeneric() {
         #expect(ToolActivity.title(tool: "Bash", summary: "web open 'https://example.com/private?a=1&b=2'") == "Open a webpage")
         #expect(ToolActivity.title(tool: "bash", summary: "/usr/local/bin/ui type 7 'private text'") == "Type in an app")
+        #expect(ToolActivity.title(tool: "bash",
+                                   summary: #"ui plan '{"window":"Example","steps":[{"action":"click","target":{"role":"button","name":"Save"},"expect":{"role":"text","name":"Saved"}}]}'"#)
+                == "Run checked screen steps")
         #expect(ToolActivity.title(tool: "Read", summary: "Read /private/test.txt") == "Read a file")
         #expect(ToolActivity.title(tool: "mcp__box__edit_file", summary: "private.txt") == "Edit a file")
         #expect(ToolActivity.title(tool: "Bash", summary: "cat > '/tmp/test file.txt'") == "Write a file")
@@ -35,6 +38,16 @@ struct ToolActivityTests {
         #expect(ToolActivity.detail(input: ["command": launch]) == launch)
         #expect(ToolActivity.title(tool: "Shell", summary: "ui launch") == "Run a terminal command")
         #expect(ToolActivity.title(tool: "Shell", summary: "ui launch --help") == "Run a terminal command")
+    }
+
+    @Test func identifiesActionsInTheSharedBrowser() {
+        #expect(ToolActivity.activityTitle(tool: "Shell", summary: "Inspect",
+                                          detail: "web --visible --tab TAB_ID snapshot") ==
+                "Inspect the webpage · Shared browser")
+        #expect(ToolActivity.title(tool: "Bash", summary: "web --visible tabs https://example.com") ==
+                "List browser tabs · Shared browser")
+        #expect(ToolActivity.title(tool: "Bash", summary: "web --visible --tab TAB_ID read | head") ==
+                "Read a webpage · Shared browser")
     }
 
     @Test func describesBrowserActionsThroughWaitsAndOutputFilters() {
@@ -128,6 +141,33 @@ struct ToolActivityTests {
         #expect(ToolActivity.activityTitle(tool: "browser_navigate", summary: "Open the report", detail: target) == "Open example.test")
         #expect(ToolActivity.activityTitle(tool: "Shell", summary: "web open '\(target)'") == "Open example.test")
         #expect(ToolActivity.activityTitle(tool: "browser_open", summary: "Ignored", detail: "file:///private/report") == "Open a webpage")
+    }
+
+    @Test func describesRecognizedTerminalSequencesAndPipelines() {
+        let cases: [(String, String)] = [
+            ("/bin/zsh -lc 'git status --short && git log -5'", "Check Git status, then read Git history"),
+            ("rg -n 'example search text' /tmp/example | head -n 10", "Search file contents"),
+            ("git status\n\nrg --files", "Check Git status, then find files"),
+            ("git status &&\n  swift test", "Check Git status, then run Swift tests"),
+            ("cat /tmp/example.txt; swift test", "Read a file, then run Swift tests"),
+            ("git status && git diff && git log -5", "Check Git status, then 2 more terminal actions"),
+        ]
+        for (command, expected) in cases {
+            #expect(ToolActivity.activityTitle(tool: "command_execution", summary: "", detail: command) == expected)
+        }
+        #expect(ToolActivity.title(tool: "command_execution", summary: "git status && swift test") == "Run a terminal command")
+    }
+
+    @Test(arguments: [
+        "git status && rm /tmp/example",
+        "git log | grep example /tmp/other-file",
+        "git status || git log",
+        "git status; git log > /tmp/example",
+        "git log | sed -n '1e echo example'",
+        "git status\nexample-command",
+    ])
+    func leavesUnrecognizedTerminalSequencesGeneric(_ command: String) {
+        #expect(ToolActivity.activityTitle(tool: "command_execution", summary: "", detail: command) == "Run a terminal command")
     }
 
     @Test func doesNotExposeTypedTextOrMislabelBroadShellCommands() {

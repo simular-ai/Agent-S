@@ -1,10 +1,11 @@
+import Foundation
 import Testing
 @testable import AgentSCore
 
 @Suite("Claude Code account agents")
 struct ClaudeAccountTests {
     @Test func macUsesNativeCredentialsAndOnlyTheApprovalBridge() {
-        let command = MacClaudeCommand(prompt: "--help", resume: "session", model: "gemma4", provider: .claudeAccount,
+        let command = MacClaudeCommand(prompt: "--help", resume: "session", model: "opus", provider: .claudeAccount,
                                        apiKey: "local-proxy-token", baseURL: "http://127.0.0.1:11434", macToolPath: "/mac")
         let env = command.environment(home: "/Users/example", configDir: "/account", path: "/bin",
                                       approvalToken: "approval-token")
@@ -17,6 +18,7 @@ struct ClaudeAccountTests {
         let args = command.arguments(mcpConfig: #"{"mcpServers":{}}"#)
         #expect(args.contains("--strict-mcp-config"))
         #expect(args.contains("--no-chrome"))
+        #expect(args.drop(while: { $0 != "--model" }).dropFirst().first == "opus")
         #expect(args.drop(while: { $0 != "--tools" }).dropFirst().first == "")
         #expect(args.drop(while: { $0 != "--allowedTools" }).dropFirst().first == MacAgent.mcpCommandTool)
         #expect(args.drop(while: { $0 != "--mcp-config" }).dropFirst().first == #"{"mcpServers":{}}"#)
@@ -45,8 +47,38 @@ struct ClaudeAccountTests {
         #expect(args.suffix(2) == ["--", "Hi"])
     }
 
+    @Test func macStreamsImagesInTheUserMessageWhenResuming() throws {
+        let command = MacClaudeCommand(prompt: "Compare these.\nWhich is lighter?", resume: "session", model: "claude",
+                                       provider: .claudeAccount, apiKey: "", baseURL: "", macToolPath: "/mac")
+        let args = command.arguments(mcpConfig: "{}", streamInput: true)
+        #expect(args.suffix(4) == ["--resume", "session", "--input-format", "stream-json"])
+        #expect(!args.contains(command.prompt))
+        #expect(args.contains("--strict-mcp-config"))
+        #expect(args.drop(while: { $0 != "--tools" }).dropFirst().first == "")
+
+        let images = [
+            ClaudePromptImage(name: "one.png", mimeType: "image/png", data: Data([1, 2, 3])),
+            ClaudePromptImage(name: "two.jpeg", mimeType: "image/jpeg", data: Data([4, 5, 6])),
+        ]
+        let input = try ClaudePromptImage.streamMessage(prompt: command.prompt, images: images)
+        #expect(input.last == 0x0A)
+        #expect(input.filter { $0 == 0x0A }.count == 1)
+        let event = try #require(JSONSerialization.jsonObject(with: input) as? [String: Any])
+        #expect(event["type"] as? String == "user")
+        let message = try #require(event["message"] as? [String: Any])
+        #expect(message["role"] as? String == "user")
+        let content = try #require(message["content"] as? [[String: Any]])
+        #expect(content.map { $0["type"] as? String } == ["text", "text", "image", "text", "image"])
+        #expect(content.first?["text"] as? String == command.prompt)
+        let sources = content.compactMap { $0["source"] as? [String: String] }
+        #expect(sources == [
+            ["type": "base64", "media_type": "image/png", "data": "AQID"],
+            ["type": "base64", "media_type": "image/jpeg", "data": "BAUG"],
+        ])
+    }
+
     @Test func boxUsesNativeCredentialsAndOnlyBoxTools() {
-        let command = BoxClaudeCommand(prompt: "Hi", resume: nil, model: "gemma4", provider: .claudeAccount,
+        let command = BoxClaudeCommand(prompt: "Hi", resume: nil, model: "", provider: .claudeAccount,
                                        apiKey: "local-proxy-token", boxName: nil, baseURL: "http://127.0.0.1:11434")
         let env = command.environment(home: "/Users/example", configDir: "/account", boxToken: "box-key")
         #expect(env["CLAUDE_CONFIG_DIR"] == "/account")
@@ -59,6 +91,7 @@ struct ClaudeAccountTests {
         #expect(args.contains("--strict-mcp-config"))
         #expect(args.contains("--no-chrome"))
         #expect(args.contains("/box-mcp.json"))
+        #expect(args.drop(while: { $0 != "--model" }).dropFirst().first == "default")
         #expect(args.contains(Box.blockedTools.joined(separator: ",")))
         #expect(args.drop(while: { $0 != "--permission-mode" }).dropFirst().first == "dontAsk")
         #expect(args.drop(while: { $0 != "--allowedTools" }).dropFirst().first == "mcp__box__*")

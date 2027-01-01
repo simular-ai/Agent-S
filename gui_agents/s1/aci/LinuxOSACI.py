@@ -382,7 +382,7 @@ subprocess.run(['wmctrl', '-ir', window_id, '-b', 'add,maximized_vert,maximized_
         # TODO: specified duration?
         for k in hold_keys:
             command += f"pyautogui.keyDown({repr(k)}); "
-        command += f"""import pyautogui; pyautogui.click({x}, {y}, clicks={num_clicks}, button={repr(button_type)}); """
+        command += f"""import pyautogui; pyautogui.click({x}, {y}, clicks={int(num_clicks)}, button={repr(button_type)}); """
         for k in hold_keys:
             command += f"pyautogui.keyUp({repr(k)}); "
         # Return pyautoguicode to click on the element
@@ -394,7 +394,7 @@ subprocess.run(['wmctrl', '-ir', window_id, '-b', 'add,maximized_vert,maximized_
         Args:
             app_code:str the code name of the application to switch to from the provided list of open applications
         """
-        return self.app_setup_code.replace("APP_NAME", app_code)
+        return self.app_setup_code.replace("'APP_NAME'", repr(app_code))
 
     @agent_action
     def type(
@@ -527,9 +527,7 @@ subprocess.run(['wmctrl', '-ir', window_id, '-b', 'add,maximized_vert,maximized_
         # Calculate the center of the element
         x = coordinates[0] + sizes[0] // 2
         y = coordinates[1] + sizes[1] // 2
-        return (
-            f"import pyautogui; pyautogui.moveTo({x}, {y}); pyautogui.scroll({clicks})"
-        )
+        return f"import pyautogui; pyautogui.moveTo({x}, {y}); pyautogui.scroll({int(clicks)})"
 
     @agent_action
     def hotkey(self, keys: List):
@@ -537,8 +535,8 @@ subprocess.run(['wmctrl', '-ir', window_id, '-b', 'add,maximized_vert,maximized_
         Args:
             keys:List the keys to press in combination in a list format (e.g. ['ctrl', 'c'])
         """
-        # add quotes around the keys
-        keys = [f"'{key}'" for key in keys]
+        # repr() quotes each key as a Python string literal, escaping \ and '
+        keys = [repr(key) for key in keys]
         return f"import pyautogui; pyautogui.hotkey({', '.join(keys)})"
 
     @agent_action
@@ -549,7 +547,7 @@ subprocess.run(['wmctrl', '-ir', window_id, '-b', 'add,maximized_vert,maximized_
             press_keys:List, list of keys to press in a sequence
         """
 
-        press_keys_str = "[" + ", ".join([f"'{key}'" for key in press_keys]) + "]"
+        press_keys_str = "[" + ", ".join(repr(key) for key in press_keys) + "]"
         command = "import pyautogui; "
         for k in hold_keys:
             command += f"pyautogui.keyDown({repr(k)}); "
@@ -565,7 +563,7 @@ subprocess.run(['wmctrl', '-ir', window_id, '-b', 'add,maximized_vert,maximized_
         Args:
             time:float the amount of time to wait in seconds
         """
-        return f"""import time; time.sleep({time})"""
+        return f"""import time; time.sleep({float(time)})"""
 
     @agent_action
     def done(self):
