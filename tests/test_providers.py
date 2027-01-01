@@ -2,7 +2,11 @@ import os
 import unittest
 from unittest.mock import patch, MagicMock
 from gui_agents.s3.core.mllm import LMMAgent
-from gui_agents.s3.core.engine import LMMEngineOpenAI, LMMEngineAnthropic
+from gui_agents.s3.core.engine import (
+    LMMEngineAnthropic,
+    LMMEngineOpenAI,
+    LMMEngineTrustedRouter,
+)
 from gui_agents.utils import (
     anthropic_supports_temperature,
     extract_anthropic_text,
@@ -91,6 +95,62 @@ class TestProviders(unittest.TestCase):
                 agent.engine.base_url,
                 "https://dashscope.aliyuncs.com/compatible-mode/v1",
             )
+
+    def _trustedrouter_request(self, mock_openai, model, **params):
+        """Run one turn with a screenshot and return the create() arguments"""
+        create = mock_openai.return_value.chat.completions.create
+        create.return_value.choices[0].message.content = "ok"
+        agent = LMMAgent(
+            engine_params={
+                "engine_type": "trustedrouter",
+                "model": model,
+                "base_url": "",
+                "api_key": "",
+                **params,
+            }
+        )
+        self.assertIsInstance(agent.engine, LMMEngineTrustedRouter)
+        agent.add_message("hello", image_content=b"png", role="user")
+        self.assertEqual(agent.get_response(), "ok")
+        return create.call_args.kwargs
+
+    @patch("gui_agents.s3.core.engine.OpenAI")
+    def test_trustedrouter_request(self, mock_openai):
+        """The CLI's empty URL and key fall back to the default URL and env key"""
+        with patch.dict(os.environ, {"TRUSTEDROUTER_API_KEY": "test-key"}):
+            request = self._trustedrouter_request(
+                mock_openai, "google/gemini-3.6-flash"
+            )
+        mock_openai.assert_called_once_with(
+            base_url="https://api.trustedrouter.com/v1",
+            api_key="test-key",
+            default_headers={"X-Title": "Agent S"},
+        )
+        self.assertEqual(request["model"], "google/gemini-3.6-flash")
+        self.assertEqual(request["temperature"], 0.0)
+        self.assertEqual(
+            [part["type"] for part in request["messages"][-1]["content"]],
+            ["text", "image_url"],
+        )
+
+    @patch("gui_agents.s3.core.engine.OpenAI")
+    def test_trustedrouter_temperature(self, mock_openai):
+        """Models without temperature get none unless --model_temperature is set"""
+        for model in ("openai/gpt-6.1-sol", "anthropic/claude-sonnet-5.6"):
+            request = self._trustedrouter_request(mock_openai, model, api_key="k")
+            self.assertNotIn("temperature", request)
+            request = self._trustedrouter_request(
+                mock_openai, model, api_key="k", temperature=1.0
+            )
+            self.assertEqual(request["temperature"], 1.0)
+
+    def test_trustedrouter_missing_key(self):
+        """A missing key is reported before any request"""
+        with patch.dict(os.environ):
+            os.environ.pop("TRUSTEDROUTER_API_KEY", None)
+            engine = LMMEngineTrustedRouter(model="openai/gpt-6.1-sol")
+            with self.assertRaisesRegex(ValueError, "TRUSTEDROUTER_API_KEY"):
+                engine.generate([])
 
     def test_anthropic_supports_temperature(self):
         """Test temperature support detection for Anthropic models."""
