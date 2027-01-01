@@ -10,6 +10,11 @@ import time
 
 import pyautogui
 
+from gui_agents.cli_confirmation import (
+    ActionDecision,
+    confirm_desktop_action,
+    show_permission_dialog,
+)
 from gui_agents.s1.core.AgentS import GraphSearchAgent, UIAgent
 
 current_platform = platform.system().lower()
@@ -136,22 +141,7 @@ logger.addHandler(sdebug_handler)
 platform_os = platform.system()
 
 
-def show_permission_dialog(code: str, action_description: str):
-    """Show a platform-specific permission dialog and return True if approved."""
-    if platform.system() == "Darwin":
-        result = os.system(
-            f'osascript -e \'display dialog "Do you want to execute this action?\n\n{code} which will try to {action_description}" with title "Action Permission" buttons {{"Cancel", "OK"}} default button "OK" cancel button "Cancel"\''
-        )
-        return result == 0
-    elif platform.system() == "Linux":
-        result = os.system(
-            f'zenity --question --title="Action Permission" --text="Do you want to execute this action?\n\n{code}" --width=400 --height=200'
-        )
-        return result == 0
-    return False
-
-
-def run_agent(agent: UIAgent, instruction: str):
+def run_agent(agent: UIAgent, instruction: str, confirm_actions: bool = False):
     global paused
     obs = {}
     traj = "Task:\n" + instruction
@@ -206,14 +196,20 @@ def run_agent(agent: UIAgent, instruction: str):
             continue
 
         else:
-            time.sleep(1.0)
-            print("EXECUTING CODE:", code[0])
-
             # Check for pause state before execution
             while paused:
                 time.sleep(0.1)
 
-            # Ask for permission before executing
+            if confirm_actions:
+                decision = confirm_desktop_action(code[0], info)
+                if decision == ActionDecision.SKIP:
+                    continue
+                if decision == ActionDecision.STOP:
+                    break
+
+            time.sleep(1.0)
+            print("EXECUTING CODE:", code[0])
+
             exec(code[0])
             time.sleep(1.0)
 
@@ -236,6 +232,14 @@ def main():
         type=str,
         default="gpt-4o-mini",
         help="Specify the model to use (e.g., gpt-4o)",
+    )
+    parser.add_argument(
+        "--confirm_actions",
+        "--confirm",
+        dest="confirm_actions",
+        action="store_true",
+        default=False,
+        help="Prompt for confirmation before executing each desktop action",
     )
     args = parser.parse_args()
 
@@ -270,7 +274,7 @@ def main():
         agent.reset()
 
         # Run the agent on your own device
-        run_agent(agent, query)
+        run_agent(agent, query, confirm_actions=args.confirm_actions)
 
         response = input("Would you like to provide another query? (y/n): ")
         if response.lower() != "y":

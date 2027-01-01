@@ -130,6 +130,10 @@ The grounding width and height should match the output coordinate resolution of 
 - **`--max_trajectory_length`**: Maximum number of image turns to keep in trajectory - Default: 8
 - **`--enable_reflection`**: Enable reflection agent to assist the worker agent - Default: True
 - **`--enable_local_env`**: Enable local coding environment for code execution (WARNING: Executes arbitrary code locally) - Default: False
+- **`--confirm_actions`** (alias **`--confirm`**): Prompt before executing each planned desktop action, displaying a concise description and allowing you to execute, skip, or stop the session - Default: False
+
+#### Action Review Mode (`--confirm_actions`)
+All four CLI entry points (`s1`, `s2`, `s2_5`, and `s3`) support `--confirm_actions` (or `--confirm`). When enabled, the CLI prints a concise description and the generated code for each planned desktop action before running it. Declining an action skips only that action, reports that it was skipped, and asks whether to continue or stop the session.
 
 #### Local Coding Environment Details
 The local coding environment enables Agent S3 to execute Python and Bash code directly on your machine. This is particularly useful for:
