@@ -39,14 +39,6 @@ class OpenAIEmbeddingEngine(LMMEngine):
         self.model = embedding_model
         self.api_key = api_key
 
-    @backoff.on_exception(
-        backoff.expo,
-        (
-            APIError,
-            RateLimitError,
-            APIConnectionError,
-        ),
-    )
     def get_embeddings(self, text: str) -> np.ndarray:
         api_key = self.api_key or os.getenv("OPENAI_API_KEY")
         if api_key is None:
@@ -119,14 +111,6 @@ class AzureOpenAIEmbeddingEngine(LMMEngine):
         self.api_version = api_version
         self.endpoint_url = endpoint_url
 
-    @backoff.on_exception(
-        backoff.expo,
-        (
-            APIError,
-            RateLimitError,
-            APIConnectionError,
-        ),
-    )
     def get_embeddings(self, text: str) -> np.ndarray:
         api_key = self.api_key or os.getenv("AZURE_OPENAI_API_KEY")
         if api_key is None:
