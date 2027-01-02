@@ -60,7 +60,7 @@ os.environ["OPENAI_API_KEY"] = "<YOUR_API_KEY>"
 ```
 
 ### Supported Models
-We support Azure OpenAI, Anthropic, Gemini, Open Router, and vLLM inference. See [models.md](../../models.md) for details.
+We support Azure OpenAI, Anthropic, Gemini, Open Router, AI/ML API, and vLLM inference. See [models.md](../../models.md) for details.
 
 ### Grounding Models (Required)
 For optimal performance, we recommend [UI-TARS-1.5-7B](https://huggingface.co/ByteDance-Seed/UI-TARS-1.5-7B) hosted on Hugging Face Inference Endpoints or another provider. See [Hugging Face Inference Endpoints](https://huggingface.co/learn/cookbook/en/enterprise_dedicated_endpoints) for setup instructions.
@@ -102,6 +102,21 @@ agent_s \
     --grounding_width 1920 \
     --grounding_height 1080 \
     --enable_local_env
+```
+
+#### AI/ML API (Optional)
+To run the main model through [AI/ML API](https://aimlapi.com), set `AIMLAPI_API_KEY` and use the `aimlapi` provider. Model names are the ids from `https://api.aimlapi.com/v1/models`:
+
+```bash
+export AIMLAPI_API_KEY=<YOUR_API_KEY>
+agent_s \
+    --provider aimlapi \
+    --model openai/gpt-6.1-sol \
+    --ground_provider huggingface \
+    --ground_url http://localhost:8080 \
+    --ground_model ui-tars-1.5-7b \
+    --grounding_width 1920 \
+    --grounding_height 1080
 ```
 
 ⚠️ **WARNING**: The local coding environment executes arbitrary Python and Bash code locally on your machine. Only use this feature in trusted environments and with trusted inputs.

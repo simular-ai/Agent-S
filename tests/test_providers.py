@@ -181,5 +181,133 @@ class TestProviders(unittest.TestCase):
         self.assertEqual(kwargs["temperature"], 0.0)
 
 
+class TestAIMLAPIProvider(unittest.TestCase):
+    BASE_URL = "https://api.aimlapi.com/v1"
+
+    def setUp(self):
+        self.env = patch.dict(os.environ, {"AIMLAPI_API_KEY": "aiml-test-key"})
+        self.env.start()
+        for name in ("OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_ORG_ID"):
+            os.environ.pop(name, None)
+
+    def tearDown(self):
+        self.env.stop()
+
+    def _generate(self, handler, **engine_params):
+        """Run one generate() call through the real OpenAI client with a mock transport."""
+        import httpx
+        from openai import OpenAI
+
+        params = {"engine_type": "aimlapi", "model": "openai/gpt-6.1-sol"}
+        params.update(engine_params)
+        agent = LMMAgent(engine_params=params)
+        http_client = httpx.Client(
+            transport=httpx.MockTransport(handler), follow_redirects=True
+        )
+
+        def make_client(**kwargs):
+            return OpenAI(http_client=http_client, max_retries=0, **kwargs)
+
+        with patch("gui_agents.s3.core.engine.OpenAI", side_effect=make_client):
+            return agent.engine.generate(
+                [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]
+            )
+
+    @staticmethod
+    def _completion(text="ok"):
+        import httpx
+
+        return httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-1",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "openai/gpt-6.1-sol",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": text},
+                    }
+                ],
+            },
+        )
+
+    def test_aimlapi_init_defaults(self):
+        agent = LMMAgent(
+            engine_params={"engine_type": "aimlapi", "model": "openai/gpt-6.1-sol"}
+        )
+        self.assertIsInstance(agent.engine, LMMEngineOpenAI)
+        self.assertEqual(agent.engine.base_url, self.BASE_URL)
+        self.assertEqual(agent.engine.api_key, "aiml-test-key")
+
+    def test_aimlapi_cli_empty_values(self):
+        """The CLI passes empty strings when --model_url/--model_api_key are unset."""
+        agent = LMMAgent(
+            engine_params={
+                "engine_type": "aimlapi",
+                "model": "openai/gpt-6.1-sol",
+                "base_url": "",
+                "api_key": "",
+            }
+        )
+        self.assertEqual(agent.engine.base_url, self.BASE_URL)
+        self.assertEqual(agent.engine.api_key, "aiml-test-key")
+
+    def test_aimlapi_missing_key(self):
+        del os.environ["AIMLAPI_API_KEY"]
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "sk-openai"}):
+            with self.assertRaises(ValueError) as cm:
+                LMMAgent(engine_params={"engine_type": "aimlapi", "model": "m"})
+        self.assertIn("AIMLAPI_API_KEY", str(cm.exception))
+
+    def test_aimlapi_rejects_foreign_base_url(self):
+        with self.assertRaises(ValueError) as cm:
+            LMMAgent(
+                engine_params={
+                    "engine_type": "aimlapi",
+                    "model": "m",
+                    "base_url": "https://api.aimlapi.com.evil.example/v1",
+                }
+            )
+        self.assertIn("only accepts base_url", str(cm.exception))
+
+    def test_aimlapi_key_sent_only_to_aimlapi_host(self):
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            return self._completion("pong")
+
+        self.assertEqual(self._generate(handler), "pong")
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0].url.host, "api.aimlapi.com")
+        self.assertEqual(seen[0].url.scheme, "https")
+        self.assertEqual(seen[0].url.path, "/v1/chat/completions")
+        self.assertEqual(seen[0].headers["authorization"], "Bearer aiml-test-key")
+
+    def test_aimlapi_key_not_forwarded_on_redirect(self):
+        import httpx
+
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            if request.url.host == "api.aimlapi.com":
+                return httpx.Response(
+                    307,
+                    headers={"location": "https://other.example/v1/chat/completions"},
+                )
+            return self._completion()
+
+        self._generate(handler)
+        foreign = [r for r in seen if r.url.host != "api.aimlapi.com"]
+        self.assertTrue(foreign)
+        for request in foreign:
+            self.assertNotIn("authorization", request.headers)
+            self.assertNotIn("aiml-test-key", str(request.headers))
+
+
 if __name__ == "__main__":
     unittest.main()
