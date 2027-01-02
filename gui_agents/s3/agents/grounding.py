@@ -16,6 +16,26 @@ import logging
 logger = logging.getLogger("desktopenv.agent")
 
 
+def _macos_keys(keys):
+    """Validate the entire sequence before generating any keyboard events."""
+    import pyautogui
+
+    if not isinstance(keys, (list, tuple)):
+        raise ValueError("Expected a sequence of key names")
+    normalized = []
+    for key in keys:
+        if not isinstance(key, str) or not key:
+            raise ValueError(f"Invalid key name: {key!r}")
+        name = key.lower() if len(key) > 1 else key
+        if name in ("cmd", "meta"):
+            name = "command"
+        # PyAutoGUI otherwise silently skips an unsupported modifier.
+        if not pyautogui.isValidKey(name):
+            raise ValueError(f"Unsupported macOS key: {key!r}")
+        normalized.append(name)
+    return normalized
+
+
 class ACI:
     def __init__(self):
         self.notes: List[str] = []
@@ -624,6 +644,8 @@ class OSWorldACI(ACI):
         Args:
             keys:List the keys to press in combination in a list format (e.g. ['ctrl', 'c'])
         """
+        if getattr(self, "platform", None) == "darwin":
+            keys = _macos_keys(keys)
         # repr() quotes each key as a Python string literal, escaping \ and '
         keys = [repr(key) for key in keys]
         return f"import pyautogui; pyautogui.hotkey({', '.join(keys)})"
@@ -636,6 +658,9 @@ class OSWorldACI(ACI):
             press_keys:List, list of keys to press in a sequence
         """
 
+        if getattr(self, "platform", None) == "darwin":
+            hold_keys = _macos_keys(hold_keys)
+            press_keys = _macos_keys(press_keys)
         press_keys_str = "[" + ", ".join(repr(key) for key in press_keys) + "]"
         command = "import pyautogui; "
         for k in hold_keys:
